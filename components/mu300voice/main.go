@@ -1208,7 +1208,23 @@ func main() {
 		})
 	})
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"ok": true, "version": 1, "phone_number": hc.phone, "device_name": "AirSIM QDC507", "agent_kind": "mu300", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true})
+		out := map[string]any{"ok": true, "version": 1, "phone_number": hc.phone, "device_name": "AirSIM QDC507", "agent_kind": "mu300", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true}
+		// App 的 /api/status 会解码 signal_dbm / cellular_state 等字段用于显示信号强度。
+		if raw, err := hc.at("AT+CSQ", 2000); err == nil {
+			if dbm, ok := parseCSQSignal(raw); ok {
+				out["signal_dbm"] = dbm
+			}
+		}
+		if raw, err := hc.at("AT+CREG?", 2000); err == nil {
+			if text, state, ok := parseCREGStatus(raw); ok {
+				out["reg_status_text"] = text
+				out["cellular_state"] = state
+			}
+		}
+		if op := cachedOperator(hc); op != "" {
+			out["operator"] = op
+		}
+		writeJSON(w, 200, out)
 	})
 	// 长轮询：等到 revision 变化或超时才返回，避免 App 端空转高频重连（也避免把
 	// 网关连接数打满）。
@@ -1506,4 +1522,99 @@ func smsDeliveryID(agentID int64, sender, timestamp, content, direction string) 
 	sum := sha256.Sum256([]byte(sender + "\x00" + timestamp + "\x00" + content + "\x00" + direction))
 	// 保留 agent 数字 ID：ack 时要用它去删模组存储里的短信。
 	return fmt.Sprintf("hideck-%d-%s", agentID, hex.EncodeToString(sum[:8]))
+}
+
+// parseCSQSignal 解析 AT+CSQ：rssi 0..31 → dBm = -113 + 2*rssi；99 表示未知。
+func parseCSQSignal(raw string) (int, bool) {
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "+CSQ:") {
+			continue
+		}
+		fields := strings.Split(strings.TrimPrefix(line, "+CSQ:"), ",")
+		if len(fields) == 0 {
+			return 0, false
+		}
+		rssi, err := strconv.Atoi(strings.TrimSpace(fields[0]))
+		if err != nil || rssi < 0 || rssi > 31 {
+			return 0, false
+		}
+		return -113 + 2*rssi, true
+	}
+	return 0, false
+}
+
+// parseCREGStatus 解析 AT+CREG?：stat 1/5 为已注册。
+func parseCREGStatus(raw string) (text, state string, ok bool) {
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "+CREG:") {
+			continue
+		}
+		fields := strings.Split(strings.TrimPrefix(line, "+CREG:"), ",")
+		if len(fields) < 2 {
+			return "", "", false
+		}
+		stat, err := strconv.Atoi(strings.TrimSpace(fields[1]))
+		if err != nil {
+			return "", "", false
+		}
+		switch stat {
+		case 1, 5:
+			return "已注册", "registered", true
+		case 2:
+			return "搜索中", "searching", true
+		case 3:
+			return "注册被拒", "denied", true
+		default:
+			return "未注册", "unregistered", true
+		}
+	}
+	return "", "", false
+}
+
+var operatorCache struct {
+	mu   sync.Mutex
+	at   time.Time
+	name string
+}
+
+// cachedOperator 每 60 秒读一次 AT+COPS?，避免状态轮询频繁占用串口。
+func cachedOperator(c *hideck) string {
+	operatorCache.mu.Lock()
+	defer operatorCache.mu.Unlock()
+	if time.Since(operatorCache.at) < time.Minute {
+		return operatorCache.name
+	}
+	operatorCache.at = time.Now()
+	operatorCache.name = ""
+	raw, err := c.at("AT+COPS?", 2000)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "+COPS:") {
+			continue
+		}
+		fields := strings.Split(strings.TrimPrefix(line, "+COPS:"), ",")
+		if len(fields) >= 3 {
+			name := strings.Trim(strings.TrimSpace(fields[2]), `"`)
+			operatorCache.name = operatorDisplayName(name)
+		}
+	}
+	return operatorCache.name
+}
+
+// operatorDisplayName 把 PLMN 数字映射成可显示的名称。
+func operatorDisplayName(name string) string {
+	switch name {
+	case "46000", "46002", "46004", "46007", "46008":
+		return "中国移动"
+	case "46001", "46006", "46009":
+		return "中国联通"
+	case "46003", "46005", "46011":
+		return "中国电信"
+	}
+	return name
 }
