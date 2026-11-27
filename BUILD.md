@@ -13,13 +13,20 @@ scp airsimd root@192.168.31.1:/tmp/airsimd-new
 启动参数：`--interface br-lan --data /opt/airsim/data --pcm-uplink-gain-db 6`
 环境变量：`AIRSIM_PROFILE=qdc507 AIRSIM_QDC507_UAC=1 AIRSIM_BIND_PORTS=8580,8681,8682`
 
-## 其他自建组件（不在本仓库）
+## 自建组件（本仓库 `components/` 下，均有独立 go.mod）
 
-| 组件 | 源码位置 | 说明 |
+| 组件 | 路径 | 说明 |
 | --- | --- | --- |
-| dj4g-agent | ~/dj4g-agent | 直连模组 AT/短信（替换 hideck） |
-| mu300voice | ~/Doubao/chats/2026-11-26/new-chat-1/mu300voice | App 协议桥（8575） |
-| cloud-media | ~/cloud-media | 云端媒体桥 |
-| relay-shim | ~/relay-shim | relay HTTPS 门面 + 命令快轮询 |
-| api-shim | ~/api-shim | 推送注册改写 |
-| recorder | ~/recorder | 三段式录音 |
+| dj4g-agent | `components/dj4g-agent` | 直连模组 AT/短信（替换 hideck） |
+| mu300voice | `components/mu300voice` | App 协议桥（8575） |
+| cloud-media | `components/cloud-media` | 云端媒体桥（relay WSS ↔ PCM） |
+| relay-shim | `components/relay-shim` | relay HTTPS 门面 + 命令快轮询 + 状态注入 |
+| api-shim | `components/api-shim` | 推送注册改写、长轮询转发 |
+| recorder | `components/recorder` | 三段式录音（混音/对方/自己，按天归档） |
+| airsimtls | `components/airsimtls` | App 的 TLS 入口（9544） |
+
+各自构建（在对应目录内）：
+
+```sh
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o <名字> .
+```

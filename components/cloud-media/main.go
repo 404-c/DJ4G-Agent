@@ -1,0 +1,641 @@
+package main
+
+// 设备侧云端媒体桥：
+// App 在云端模式下会连 relay 的 /v1/calls/<uuid>/connect?role=iphone&token=...；
+// 设备端必须以 role=agent 连同一个会话，relay 才会把 PCM 帧互转。
+// 这里从转发层写出的凭据文件里拿到 uuid/secret，连上 relay，
+// 再把二进制帧与本地 airsimd 的 PCM 端口（8582）对接。
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"math"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+type creds struct {
+	CallUUID  string `json:"call_uuid"`
+	CallID    string `json:"call_id"`
+	Secret    string `json:"call_secret"`
+	ExpiresAt string `json:"expires_at"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+func main() {
+	credPath := flag.String("creds", "/run/airsim-cloud-media.json", "credentials file written by relay shim")
+	base := flag.String("relay", "wss://118.178.109.247", "relay base")
+	pcmAddr := flag.String("pcm", "192.168.31.1:8582", "local airsimd PCM endpoint")
+	pcmSign := flag.Bool("pcm-sign", false, "use AIRSIMVWL1 signed handshake (gateway 8582)")
+	keyPath := flag.String("pcm-keys", "/opt/airsim/data/vowlan-clients.json", "pairing key store")
+	logPath := flag.String("log", "/root/airsim-cloud-media.log", "log file")
+	flag.Parse()
+
+	lf, err := os.OpenFile(*logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		log.Fatalf("open log: %v", err)
+	}
+	defer lf.Close()
+	logger := log.New(lf, "", log.LstdFlags)
+
+	running := ""
+	ended := map[string]bool{}
+	for {
+		time.Sleep(500 * time.Millisecond)
+		c, err := readCreds(*credPath)
+		if err != nil || c.CallUUID == "" || c.Secret == "" {
+			continue
+		}
+		if c.CallUUID == running || ended[c.CallUUID] {
+			continue
+		}
+		if c.UpdatedAt > 0 && time.Now().Unix()-c.UpdatedAt > 180 {
+			continue
+		}
+		running = c.CallUUID
+		logger.Printf("session start call=%s uuid=%s", c.CallID, c.CallUUID)
+		if err := runSession(c, *credPath, *base, *pcmAddr, *pcmSign, *keyPath, logger); err != nil {
+			logger.Printf("session end call=%s err=%v", c.CallID, err)
+		} else {
+			logger.Printf("session end call=%s", c.CallID)
+		}
+		ended[c.CallUUID] = true
+	}
+}
+
+// waitAnswered 轮询本地桥，直到这通 call_id 进入非响铃状态（已接听/已建立）。
+func waitAnswered(callID string, logger *log.Logger) bool {
+	if callID == "" {
+		return true
+	}
+	deadline := time.Now().Add(90 * time.Second)
+	missing := 0
+	client := &http.Client{Timeout: 2 * time.Second}
+	for time.Now().Before(deadline) {
+		resp, err := client.Get("http://127.0.0.1:8575/api/calls/status")
+		if err == nil {
+			var st struct {
+				Active *struct {
+					ID    string `json:"id"`
+					State string `json:"state"`
+				} `json:"active"`
+			}
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			resp.Body.Close()
+			if json.Unmarshal(raw, &st) == nil && st.Active != nil && st.Active.ID == callID {
+				missing = 0
+				switch st.Active.State {
+				case "incoming", "ringing", "dialing":
+					// 还没接通
+				default:
+					logger.Printf("call answered state=%s", st.Active.State)
+					return true
+				}
+			} else {
+				missing++
+				if missing > 20 {
+					logger.Printf("call %s disappeared before answer", callID)
+					return false
+				}
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	logger.Printf("waitAnswered timeout call=%s", callID)
+	return false
+}
+
+func readCreds(path string) (creds, error) {
+	var c creds
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return c, err
+	}
+	err = json.Unmarshal(b, &c)
+	return c, err
+}
+
+func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath string, logger *log.Logger) error {
+	u, err := url.Parse(strings.TrimRight(base, "/") + "/v1/calls/" + c.CallUUID + "/connect")
+	if err != nil {
+		return err
+	}
+	q := u.Query()
+	q.Set("role", "agent")
+	q.Set("token", c.Secret)
+	u.RawQuery = q.Encode()
+
+	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+	ws, resp, err := dialer.Dial(u.String(), nil)
+	if err != nil {
+		code := 0
+		if resp != nil {
+			code = resp.StatusCode
+		}
+		return fmt.Errorf("ws dial %d: %w", code, err)
+	}
+	defer ws.Close()
+	logger.Printf("ws connected %s", u.Redacted())
+
+	// 通话切换后必须放弃旧会话：否则上一通的 uuid 会把桥卡住，新来电没人处理。
+	go func() {
+		for {
+			time.Sleep(1 * time.Second)
+			cc, err := readCreds(credPath)
+			if err != nil || cc.CallUUID != c.CallUUID {
+				logger.Printf("creds changed (%s -> %s), close session", c.CallUUID, cc.CallUUID)
+				ws.Close()
+				return
+			}
+		}
+	}()
+
+	// 先等这通电话真正被接听：airsimd 的 PCM 会话是独占的，
+	// 响铃阶段就抢连接会卡在路由检查里，把后面的接听挡在门外。
+	if !waitAnswered(c.CallID, logger) {
+		return errors.New("call ended before answer")
+	}
+	if !bridgeShouldTakePCM(logger) {
+		return nil
+	}
+	// 云端接听：立刻告诉 App「设备已接听」，避免它音频未就绪就挂断。
+	wsText(ws, "answer_ok")
+	// 原版 agent 的里程碑顺序：answer_ok → pcm_listening → active → pcm_ready → pcm_first_frame。
+	// App 的云端状态机按这个序列推进，缺了中间几帧会一直停在「正在呼叫·尚未接通」。
+	wsText(ws, "pcm_listening")
+	wsText(ws, "active")
+	wsText(ws, "pcm_ready")
+	logger.Printf("sent answer_ok")
+	// 语音路由在响铃阶段已由预热稳定；这里只需给 mavo 桥 300ms 过渡。
+	// 原来固定等 2.5 秒，会让 PCM 晚 3 秒才开始，App 的抖动队列把开头整段丢掉。
+	time.Sleep(300 * time.Millisecond)
+	// App 可能在这段时间里才完成 host/register，连 PCM 前再确认一次归属。
+	if !bridgeShouldTakePCM(logger) {
+		return nil
+	}
+
+	var pcm net.Conn
+	var lastErr error
+	for attempt := 0; attempt < 60; attempt++ {
+		if pcmSign {
+			pcm, lastErr = dialSignedPCM(pcmAddr, keyPath)
+		} else {
+			pcm, lastErr = dialPCM(pcmAddr)
+		}
+		if lastErr == nil {
+			break
+		}
+		if attempt%10 == 0 {
+			logger.Printf("pcm attempt %d: %v", attempt, lastErr)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if pcm == nil {
+		return fmt.Errorf("pcm unavailable: %v", lastErr)
+	}
+	defer pcm.Close()
+	logger.Printf("pcm ready")
+
+	rec := newCloudRecorder()
+	defer rec.finish(logger)
+
+	go func() {
+		for {
+			time.Sleep(1 * time.Second)
+			if !callStillActive(c.CallID) {
+				logger.Printf("call ended locally, closing media session")
+				ws.Close()
+				pcm.Close()
+				return
+			}
+		}
+	}()
+
+	errCh := make(chan error, 2)
+
+	// 手机上行帧进队列；没帧时由发送节拍补静音。
+	upCh := make(chan []byte, 64)
+	var sentFirstDownlink atomic.Bool
+	go func() {
+		for {
+			mt, data, e := ws.ReadMessage()
+			if e != nil {
+				errCh <- fmt.Errorf("ws read: %w", e)
+				return
+			}
+			if mt == websocket.TextMessage {
+				// App 的接听/拒接/挂断是 WSS 文本控制消息，必须本地执行并回状态，
+				// 否则 App 会一直停在「等待 Android」并超时。
+				handleMediaControl(ws, data, logger)
+				continue
+			}
+			if mt != websocket.BinaryMessage || len(data) == 0 {
+				continue
+			}
+			cp := make([]byte, len(data))
+			copy(cp, data)
+			select {
+			case upCh <- cp:
+			default:
+			}
+		}
+	}()
+
+	// 固定 20ms 节拍写上行：模组的语音 DSP 需要主机持续送帧才会打开下行。
+	go func() {
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		silence := make([]byte, 320)
+		// 云端模式下 App 在收到下行前不会发送上行帧，模组 DSP 会一直不打开。
+		// 通话头 3 秒注入低电平正弦音，把语音通路唤醒。
+		toneFrames := 0
+		const toneLimit = 150 // 150 * 20ms = 3s
+		for {
+			select {
+			case <-ticker.C:
+				frame := silence
+				select {
+				case f := <-upCh:
+					frame = f
+				default:
+				}
+				if toneFrames < toneLimit {
+					if f, ok := <-upCh; ok {
+						frame = f
+					} else {
+						frame = makeToneFrame(toneFrames, 800)
+					}
+					toneFrames++
+				}
+				rec.write("uplink", frame)
+				if _, e := pcm.Write(frame); e != nil {
+					errCh <- fmt.Errorf("pcm write: %w", e)
+					return
+				}
+			}
+		}
+	}()
+
+	// 本地下行 → relay
+	go func() {
+		buf := make([]byte, 320)
+		for {
+			if _, e := ioReadFull(pcm, buf); e != nil {
+				errCh <- fmt.Errorf("pcm read: %w", e)
+				return
+			}
+			rec.write("downlink", buf)
+			if sentFirstDownlink.CompareAndSwap(false, true) {
+				wsText(ws, "pcm_first_frame")
+				logger.Printf("sent pcm_first_frame")
+			}
+			if e := wsBinary(ws, buf); e != nil {
+				errCh <- fmt.Errorf("ws write: %w", e)
+				return
+			}
+		}
+	}()
+
+	return <-errCh
+}
+
+// dialSignedPCM 走网关的 AIRSIMVWL1 鉴权：canonical 与签名算法与 airsimd 源码一致。
+func dialSignedPCM(addr, keyPath string) (net.Conn, error) {
+	raw, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	var encoded []string
+	if json.Unmarshal(raw, &encoded) != nil || len(encoded) == 0 {
+		return nil, errors.New("no pairing keys")
+	}
+	emptyHash := sha256.Sum256(nil)
+	var lastErr error
+	for _, enc := range encoded {
+		key, err := base64.RawURLEncoding.DecodeString(enc)
+		if err != nil || len(key) != 32 {
+			continue
+		}
+		nonce := fmt.Sprintf("%d%08x", time.Now().UnixNano(), os.Getpid())
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		canonical := fmt.Sprintf("PCM\n/v1/pcm\n%x\n%s\n%s", emptyHash, ts, nonce)
+		mac := hmac.New(sha256.New, key)
+		mac.Write([]byte(canonical))
+		sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+
+		conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+		// 网关按 (ts, nonce, sig) 解析：首行必须是 AIRSIMVWL1 <ts> <nonce> <sig>。
+		if _, err := fmt.Fprintf(conn, "AIRSIMVWL1 %s %s %s\n", ts, nonce, sig); err != nil {
+			conn.Close()
+			lastErr = err
+			continue
+		}
+		ack := make([]byte, len("AIRSIMREADY"))
+		if _, err := ioReadFull(conn, ack); err != nil || string(ack) != "AIRSIMREADY" {
+			conn.Close()
+			lastErr = fmt.Errorf("signed handshake failed: %v", err)
+			continue
+		}
+		_ = conn.SetDeadline(time.Time{})
+		return conn, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no usable pairing key")
+	}
+	return nil, lastErr
+}
+
+// dialPCM 连本地 PCM 口并完成握手；通话没进入音频阶段时会失败，由调用方重试。
+func dialPCM(addr string) (net.Conn, error) {
+	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	if _, err := conn.Write([]byte("AIRSIMPCM1\n")); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	ready := make([]byte, len("AIRSIMREADY"))
+	if _, err := ioReadFull(conn, ready); err != nil || !bytes.HasPrefix(ready, []byte("AIRSIMREADY")) {
+		conn.Close()
+		return nil, fmt.Errorf("handshake failed: %v", err)
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn, nil
+}
+
+// callStillActive 判断这通电话是否还在进行。
+func callStillActive(callID string) bool {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://127.0.0.1:8575/api/calls/status")
+	if err != nil {
+		return true // 查不到就先不动，避免误挂
+	}
+	defer resp.Body.Close()
+	var st struct {
+		Active *struct {
+			ID string `json:"id"`
+		} `json:"active"`
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if json.Unmarshal(raw, &st) != nil {
+		return true
+	}
+	if st.Active == nil {
+		return false
+	}
+	return st.Active.ID == callID
+}
+
+type cloudRecorder struct {
+	base string
+	up   *os.File
+	down *os.File
+}
+
+func newCloudRecorder() *cloudRecorder {
+	dir := "/opt/airsim/recordings"
+	_ = os.MkdirAll(dir, 0700)
+	base := fmt.Sprintf("%s/cloud-%s", dir, time.Now().Format("20060102-150405"))
+	up, err1 := os.OpenFile(base+".uplink.raw", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	down, err2 := os.OpenFile(base+".downlink.raw", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err1 != nil || err2 != nil {
+		if up != nil {
+			up.Close()
+		}
+		if down != nil {
+			down.Close()
+		}
+		return nil
+	}
+	return &cloudRecorder{base: base, up: up, down: down}
+}
+
+func (r *cloudRecorder) write(direction string, p []byte) {
+	if r == nil {
+		return
+	}
+	if direction == "uplink" {
+		_, _ = r.up.Write(p)
+	} else {
+		_, _ = r.down.Write(p)
+	}
+}
+
+// finish 把两路 raw 交错成 8kHz 立体声 WAV（左上行、右下行）。
+func (r *cloudRecorder) finish(logger *log.Logger) {
+	if r == nil {
+		return
+	}
+	_ = r.up.Close()
+	_ = r.down.Close()
+	up, e1 := os.Open(r.base + ".uplink.raw")
+	down, e2 := os.Open(r.base + ".downlink.raw")
+	if e1 != nil || e2 != nil {
+		return
+	}
+	defer up.Close()
+	defer down.Close()
+	upInfo, _ := up.Stat()
+	downInfo, _ := down.Stat()
+	frames := upInfo.Size() / 2
+	if downInfo.Size()/2 > frames {
+		frames = downInfo.Size() / 2
+	}
+	out, err := os.OpenFile(r.base+".wav", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return
+	}
+	defer out.Close()
+	dataSize := uint32(frames * 4)
+	header := make([]byte, 44)
+	copy(header[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(header[4:8], 36+dataSize)
+	copy(header[8:12], "WAVE")
+	copy(header[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(header[16:20], 16)
+	binary.LittleEndian.PutUint16(header[20:22], 1)
+	binary.LittleEndian.PutUint16(header[22:24], 2)
+	binary.LittleEndian.PutUint32(header[24:28], 8000)
+	binary.LittleEndian.PutUint32(header[28:32], 32000)
+	binary.LittleEndian.PutUint16(header[32:34], 4)
+	binary.LittleEndian.PutUint16(header[34:36], 16)
+	copy(header[36:40], "data")
+	binary.LittleEndian.PutUint32(header[40:44], dataSize)
+	if _, err := out.Write(header); err != nil {
+		return
+	}
+	bufU := make([]byte, 2)
+	bufD := make([]byte, 2)
+	frame := make([]byte, 4)
+	for i := int64(0); i < frames; i++ {
+		if _, err := io.ReadFull(up, bufU); err != nil {
+			bufU[0], bufU[1] = 0, 0
+		}
+		if _, err := io.ReadFull(down, bufD); err != nil {
+			bufD[0], bufD[1] = 0, 0
+		}
+		frame[0], frame[1], frame[2], frame[3] = bufU[0], bufU[1], bufD[0], bufD[1]
+		if _, err := out.Write(frame); err != nil {
+			return
+		}
+	}
+	_ = os.Remove(r.base + ".uplink.raw")
+	_ = os.Remove(r.base + ".downlink.raw")
+	logger.Printf("recording saved %s.wav (%d frames)", r.base, frames)
+}
+
+// handleMediaControl 执行 App 经媒体通道下发的控制动作，并回状态给 App。
+func handleMediaControl(ws *websocket.Conn, data []byte, logger *log.Logger) {
+	var ctl struct {
+		Action   string `json:"action"`
+		CallID   string `json:"call_id"`
+		CallUUID string `json:"call_uuid"`
+	}
+	if json.Unmarshal(data, &ctl) != nil || ctl.Action == "" {
+		return
+	}
+	path, status := "", ""
+	switch ctl.Action {
+	case "answer":
+		path, status = "/api/calls/answer", "answer_ok"
+	case "reject":
+		path, status = "/api/calls/reject", "answer_unavailable"
+	case "end", "hangup":
+		path, status = "/api/calls/hangup", "active"
+	default:
+		return
+	}
+	callID := ctl.CallID
+	if callID == "" {
+		callID = activeCallID()
+	}
+	body := fmt.Sprintf(`{"call_id":%q}`, callID)
+	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:8575"+path, strings.NewReader(body))
+	if err == nil {
+		req.Header.Set("Content-Type", "application/json")
+		resp, e := (&http.Client{Timeout: 12 * time.Second}).Do(req)
+		if e != nil {
+			logger.Printf("media control %s error: %v", ctl.Action, e)
+		} else {
+			out, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+			resp.Body.Close()
+			logger.Printf("media control %s -> %d %s", ctl.Action, resp.StatusCode, truncate(string(out), 160))
+			if resp.StatusCode >= 400 {
+				status = "action_error"
+			}
+		}
+	} else {
+		logger.Printf("media control %s build: %v", ctl.Action, err)
+	}
+	if status != "" {
+		wsText(ws, status)
+	}
+}
+
+func ioReadFull(conn net.Conn, buf []byte) (int, error) {
+	n := 0
+	for n < len(buf) {
+		m, err := conn.Read(buf[n:])
+		if err != nil {
+			return n, err
+		}
+		n += m
+	}
+	return n, nil
+}
+
+// makeToneFrame 生成 20ms、8kHz 的 440Hz 低电平正弦帧。
+func makeToneFrame(index, amplitude int) []byte {
+	frame := make([]byte, 320)
+	const rate = 8000
+	for i := 0; i < 160; i++ {
+		n := index*160 + i
+		v := int(math.Sin(2*math.Pi*440*float64(n)/rate) * float64(amplitude))
+		frame[i*2] = byte(v & 0xff)
+		frame[i*2+1] = byte((v >> 8) & 0xff)
+	}
+	return frame
+}
+
+func activeCallID() string {
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://127.0.0.1:8575/api/calls/status")
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	var st struct {
+		Active *struct {
+			ID string `json:"id"`
+		} `json:"active"`
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if json.Unmarshal(raw, &st) != nil || st.Active == nil {
+		return ""
+	}
+	return st.Active.ID
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
+}
+
+// bridgeShouldTakePCM 依据原版媒体归属协议判断云端桥该不该接管 PCM：
+// 1) iPhone 通过 /api/calls/audio/host/register enabled=true 声明自己接管（VoWLAN）；
+// 2) 接听来自局域网网关而不是 relay 命令。
+// 任一成立就让路，避免和 App 抢唯一的 PCM 端点。
+func bridgeShouldTakePCM(logger *log.Logger) bool {
+	// host 标志带时效：App 异常退出可能留下旧标志，超过 2 分钟视为失效。
+	if fi, err := os.Stat("/run/airsim-audio-host"); err == nil && time.Since(fi.ModTime()) < 2*time.Minute {
+		logger.Printf("iPhone registered as audio host; bridge yields PCM")
+		return false
+	}
+	if src, err := os.ReadFile("/run/airsim-answer-source"); err == nil && strings.TrimSpace(string(src)) == "vowlan" {
+		logger.Printf("answered via VoWLAN; bridge yields PCM")
+		return false
+	}
+	return true
+}
+
+// gorilla/websocket 不允许并发写；answer_ok / pcm_first_frame / PCM 帧 / 状态
+// 来自不同协程，必须串行化，否则会 panic: concurrent write to websocket connection。
+var wsWriteMu sync.Mutex
+
+func wsText(ws *websocket.Conn, status string) {
+	wsWriteMu.Lock()
+	defer wsWriteMu.Unlock()
+	_ = ws.WriteMessage(websocket.TextMessage, []byte(`{"status":"`+status+`"}`))
+}
+
+func wsBinary(ws *websocket.Conn, buf []byte) error {
+	wsWriteMu.Lock()
+	defer wsWriteMu.Unlock()
+	return ws.WriteMessage(websocket.BinaryMessage, buf)
+}

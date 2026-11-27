@@ -1,0 +1,1452 @@
+// mu300voice —— AirSIM agent 的本地 API 适配层（8575）
+//
+// 职责：把 AirSIM iOS/Mac 客户端（经 agent 的 VoWLAN 控制通道转发到 8575）
+// 需要的 /api/calls/* 与 /api/sms/* 翻译成对 hideck（7575）的调用：
+//   - 通话：hideck 的 AT 透传 -> AT+CLCC / ATD / ATA / ATH
+//   - 短信：hideck 的短信 API -> /sms/contacts + /sms/thread + /sms/send
+//
+// AT 一律经 hideck 串行下发，不单独占用模组串口。
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type hideck struct {
+	base   string
+	device string
+	user   string
+	pass   string
+	phone  string
+	mu     sync.Mutex
+	token  string
+	client *http.Client
+}
+
+func (c *hideck) login() error {
+	body, _ := json.Marshal(map[string]string{"username": c.user, "password": c.pass})
+	resp, err := c.client.Post(c.base+"/api/auth/login", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Token string `json:"token"`
+		Code  string `json:"code"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out) != nil {
+		return fmt.Errorf("login response invalid")
+	}
+	if out.Token == "" {
+		return fmt.Errorf("login failed: %s", out.Code)
+	}
+	c.token = out.Token
+	return nil
+}
+
+// do 带鉴权地调用 hideck，返回原始 JSON
+func (c *hideck) do(method, path string, payload any) ([]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.token == "" {
+		if err := c.login(); err != nil {
+			return nil, err
+		}
+	}
+	var body io.Reader
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, c.base+path, body)
+	if err != nil {
+		return nil, err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode == 401 {
+		c.token = ""
+		return nil, fmt.Errorf("hideck unauthorized")
+	}
+	if resp.StatusCode >= 400 {
+		var e struct {
+			Message string `json:"message"`
+			Code    string `json:"code"`
+		}
+		if json.Unmarshal(b, &e) == nil && (e.Message != "" || e.Code != "") {
+			return b, fmt.Errorf("%s %s", e.Code, e.Message)
+		}
+		return b, fmt.Errorf("hideck http %d", resp.StatusCode)
+	}
+	return b, nil
+}
+
+func (c *hideck) at(cmd string, timeoutMs int) (string, error) {
+	b, err := c.do("POST", "/api/devices/"+c.device+"/actions/at", map[string]any{"cmd": cmd, "timeout_ms": timeoutMs})
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Response string `json:"response"`
+		Status   string `json:"status"`
+		Message  string `json:"message"`
+	}
+	if json.Unmarshal(b, &out) != nil {
+		return "", fmt.Errorf("hideck bad response")
+	}
+	if out.Status != "ok" {
+		if out.Message == "" {
+			out.Message = "at command failed"
+		}
+		return "", fmt.Errorf("%s", out.Message)
+	}
+	return out.Response, nil
+}
+
+// ---------- 通话 ----------
+
+type liveCall struct {
+	ID          string
+	Index       int
+	Number      string
+	Direction   string
+	State       string
+	StartedAt   time.Time
+	UpdatedAt   time.Time
+	ConnectedAt time.Time
+}
+
+func (l liveCall) id() string {
+	if l.ID != "" {
+		return l.ID
+	}
+	return fmt.Sprintf("mu300-at%d", l.Index)
+}
+
+var clccLine = regexp.MustCompile(`\+CLCC:\s*(\d+),(\d+),(\d+),(\d+),(\d+),(".*"|[^,]*),(\d+)`)
+
+var clccState = map[string]string{
+	"0": "active", "1": "held", "2": "dialing",
+	"3": "ringing", "4": "incoming", "5": "waiting",
+}
+
+func parseCLCC(resp string) []liveCall {
+	out := []liveCall{}
+	seen := map[string]bool{}
+	now := time.Now().UTC()
+	for _, line := range strings.Split(resp, "\n") {
+		m := clccLine.FindStringSubmatch(strings.TrimSpace(line))
+		if m == nil {
+			continue
+		}
+		idx := 0
+		fmt.Sscanf(m[1], "%d", &idx)
+		number := strings.Trim(strings.TrimSpace(m[6]), `"`)
+		state, ok := clccState[m[3]]
+		if !ok {
+			continue
+		}
+		// 该模组常驻若干 number 为空的幽灵槽位（dir=1 stat=0），过滤掉
+		if number == "" && m[3] != "4" {
+			continue
+		}
+		direction := "incoming"
+		if m[2] == "0" {
+			direction = "outgoing"
+		}
+		// QDC507 会把同一通电话在多个 slot 上重复上报（如 3 与 5 同时出现同一号码），
+		// 若逐个 slot 建记录，App 会看到两条并存、并在某一 slot 短暂消失时误判“通话结束”，
+		// 进而把本地语音链路拆掉。这里按 方向+号码 去重，保留最先出现的 slot。
+		dupKey := direction + "|" + number
+		if _, ok := seen[dupKey]; ok {
+			continue
+		}
+		seen[dupKey] = true
+		out = append(out, liveCall{Index: idx, Number: number, Direction: direction, State: state, StartedAt: now, UpdatedAt: now})
+	}
+	return out
+}
+
+type callBook struct {
+	mu      sync.Mutex
+	history []callRecord
+	seen    map[string]*liveCall
+	miss    map[string]int
+	rev     uint64
+	seq     uint64
+}
+
+type callRecord struct {
+	ID            string  `json:"id"`
+	Index         int     `json:"index"`
+	Direction     string  `json:"direction"`
+	State         string  `json:"state"`
+	Number        string  `json:"number,omitempty"`
+	StartedAt     string  `json:"started_at"`
+	UpdatedAt     string  `json:"updated_at"`
+	EndedAt       *string `json:"ended_at,omitempty"`
+	Missed        bool    `json:"missed"`
+	ConnectedAt   *string `json:"connected_at,omitempty"`
+	SlotIndex     int     `json:"slot_index"`
+	AndroidID     string  `json:"android_id,omitempty"`
+	SourceAgentID string  `json:"source_agent_id,omitempty"`
+	SourceCallID  string  `json:"source_call_id,omitempty"`
+}
+
+func ts(t time.Time) string { return t.Format("2006-01-02T15:04:05Z") }
+
+// update 用最新一次 CLCC 结果刷新通话簿（记录开始/结束时间与历史）
+func (b *callBook) update(calls []liveCall) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.seen == nil {
+		b.seen = map[string]*liveCall{}
+	}
+	present := map[string]bool{}
+	changed := false
+	for i := range calls {
+		id := calls[i].id()
+		present[id] = true
+		if prev, ok := b.seen[id]; ok {
+			if prev.State != calls[i].State || prev.Number != calls[i].Number {
+				changed = true
+				prev.UpdatedAt = calls[i].UpdatedAt
+			}
+			if calls[i].State == "active" && prev.ConnectedAt.IsZero() {
+				prev.ConnectedAt = time.Now()
+			}
+			prev.State = calls[i].State
+			prev.Number = calls[i].Number
+		} else {
+			c := calls[i]
+			if c.State == "active" {
+				c.ConnectedAt = time.Now()
+			}
+			// 模组 slot 会复用：同一 AT 槽位下一通电话的 id 与上一通相同。若 history
+			// 里还留着同 id 的 ended 记录，iOS 会把它当成当前这通“已结束”，直接把
+			// 通话与语音链路拆掉。新通话出现时清掉同 id 的历史残留。
+			kept := b.history[:0]
+			for _, h := range b.history {
+				if h.ID != id {
+					kept = append(kept, h)
+				}
+			}
+			b.history = kept
+			// 每个“新通话”都给唯一 id：iOS 端按 callID 去重/缓存生命周期，模组
+			// slot 复用导致 id 重复时，新通话会被当成上一通的迟到事件而忽略。
+			b.seq++
+			// id 里必须带毫秒时间戳：只靠自增 seq 的话，桥重启后 seq 归零会再次产出
+			// mu300-at3-1 这种和上一轮完全相同的 id，iOS 端缓存的“该 id 已结束”
+			// 会把重启后的新通话直接判为结束。
+			c.ID = fmt.Sprintf("mu300-at%d-%d-%d", c.Index, time.Now().UnixMilli(), b.seq)
+			b.seen[id] = &c
+			changed = true
+		}
+	}
+	if b.miss == nil {
+		b.miss = map[string]int{}
+	}
+	for id, prev := range b.seen {
+		if present[id] {
+			delete(b.miss, id)
+			continue
+		}
+		// AT 轮询偶发漏一行（模组多 slot 交替上报）不应立刻判定通话结束：
+		// 连续两轮都缺失才收尾，避免 App 误拆语音链路。
+		b.miss[id]++
+		if b.miss[id] < 2 {
+			continue
+		}
+		delete(b.miss, id)
+		ended := ts(time.Now().UTC())
+		// 历史记录的 id 必须与通话进行中上报给 App 的唯一 id 一致，
+		// 否则 iOS 用 callID 匹配“已结束”会失败，界面卡在通话中并继续占用麦克风。
+		endID := prev.id()
+		var connected *string
+		if !prev.ConnectedAt.IsZero() {
+			v := ts(prev.ConnectedAt)
+			connected = &v
+		}
+		b.history = append(b.history, callRecord{
+			ID: endID, Index: prev.Index, Direction: prev.Direction, State: "ended",
+			Number: prev.Number, StartedAt: ts(prev.StartedAt), UpdatedAt: ended, EndedAt: &ended,
+			Missed: prev.State == "incoming", ConnectedAt: connected, AndroidID: endID,
+			SourceAgentID: "mu300-at", SourceCallID: endID,
+		})
+		if len(b.history) > 30 {
+			b.history = b.history[len(b.history)-30:]
+		}
+		delete(b.seen, id)
+		changed = true
+	}
+	if changed {
+		b.rev++
+	}
+}
+
+// ack 删除 App 已经本地确认过的历史记录。ID 对不上就原样保留，
+// 避免误删正在通话或刚结束未同步的记录。
+func (b *callBook) ack(ids []string) int {
+	if len(ids) == 0 {
+		return 0
+	}
+	drop := map[string]bool{}
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" {
+			drop[id] = true
+		}
+	}
+	if len(drop) == 0 {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	kept := b.history[:0]
+	removed := 0
+	for _, h := range b.history {
+		if drop[h.ID] || (h.AndroidID != "" && drop[h.AndroidID]) {
+			removed++
+			continue
+		}
+		kept = append(kept, h)
+	}
+	b.history = kept
+	if removed > 0 {
+		b.rev++
+	}
+	return removed
+}
+
+func (b *callBook) snapshot() ([]callRecord, []liveCall, uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	live := []liveCall{}
+	for _, c := range b.seen {
+		live = append(live, *c)
+	}
+	sort.Slice(live, func(i, j int) bool { return live[i].Index < live[j].Index })
+	var active *callRecord
+	for i := range live {
+		switch live[i].State {
+		case "active", "dialing", "ringing", "incoming", "held", "waiting":
+			var connected *string
+			if !live[i].ConnectedAt.IsZero() {
+				v := ts(live[i].ConnectedAt)
+				connected = &v
+			}
+			active = &callRecord{
+				ID: live[i].id(), Index: live[i].Index, Direction: live[i].Direction, State: live[i].State,
+				Number: live[i].Number, StartedAt: ts(live[i].StartedAt), UpdatedAt: ts(live[i].UpdatedAt),
+				ConnectedAt: connected, AndroidID: live[i].id(), SourceAgentID: "mu300-at", SourceCallID: live[i].id(),
+			}
+		}
+		if active != nil {
+			break
+		}
+	}
+	hist := append([]callRecord(nil), b.history...)
+	// 同一 id 不允许同时出现在“进行中”和“历史已结束”里：iOS 用 callID 匹配结束事件，
+	// 只要历史里有一条同 id 的 ended，就会把真正在通话中的那通判为已结束。
+	liveIDs := map[string]bool{}
+	for i := range live {
+		liveIDs[live[i].id()] = true
+	}
+	out := []callRecord{}
+	for i := len(hist) - 1; i >= 0; i-- {
+		if liveIDs[hist[i].ID] {
+			continue
+		}
+		out = append(out, hist[i])
+	}
+	if active != nil {
+		out = append([]callRecord{*active}, out...)
+	}
+	return out, live, b.rev
+}
+
+// ---------- 短信 ----------
+
+type smsItem struct {
+	Sender     string `json:"sender"`
+	Content    string `json:"content"`
+	Code       string `json:"code,omitempty"`
+	Timestamp  string `json:"timestamp"`
+	DeliveryID string `json:"delivery_id,omitempty"`
+	Direction  string `json:"direction,omitempty"`
+	SimSlot    string `json:"sim_slot,omitempty"`
+	AgentID    string `json:"source_agent_id,omitempty"`
+}
+
+type hideckSMS struct {
+	ID        int64  `json:"id"`
+	Peer      string `json:"peer"`
+	Sender    string `json:"sender"`
+	Recipient string `json:"recipient"`
+	Content   string `json:"content"`
+	Type      int    `json:"type"`
+	Timestamp string `json:"timestamp"`
+}
+
+type hideckContact struct {
+	Peer        string `json:"peer"`
+	LastSMSID   int64  `json:"last_sms_id"`
+	LastContent string `json:"last_content"`
+	Unread      int    `json:"unread_count"`
+}
+
+var smsCode = regexp.MustCompile(`\b(\d{4,8})\b`)
+
+func (c *hideck) smsContacts() ([]hideckContact, error) {
+	b, err := c.do("GET", "/api/sms/contacts?device_id="+c.device, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out []hideckContact
+	if json.Unmarshal(b, &out) != nil {
+		return nil, fmt.Errorf("hideck contacts invalid")
+	}
+	return out, nil
+}
+
+func (c *hideck) smsThread(peer string) ([]hideckSMS, error) {
+	// peer 可能是 +86 开头的国际格式，直接拼进 query 时 '+' 会被服务端解码成空格，
+	// 导致线程永远查不到（表现为除 10086 外的短信都收不到）。必须转义。
+	b, err := c.do("GET", "/api/sms/thread?device_id="+c.device+"&peer="+url.QueryEscape(peer)+"&limit=50", nil)
+	if err != nil {
+		return nil, err
+	}
+	var out []hideckSMS
+	if json.Unmarshal(b, &out) != nil {
+		return nil, fmt.Errorf("hideck thread invalid")
+	}
+	return out, nil
+}
+
+// smsDelete 永久删除一条 Hideck 历史（规格：只删历史，不动设备槽位）。
+func (c *hideck) smsDelete(id string) error {
+	_, err := c.do("DELETE", "/api/sms/messages/"+id, nil)
+	return err
+}
+
+// smsDeleteThread 删除某个号码的整段会话历史。
+func (c *hideck) smsDeleteThread(peer string) error {
+	_, err := c.do("DELETE", "/api/sms/thread?device_id="+c.device+"&peer="+url.QueryEscape(peer), nil)
+	return err
+}
+
+func (c *hideck) smsSend(phone, message string) error {
+	_, err := c.do("POST", "/api/sms/send", map[string]any{"phone": phone, "message": message, "device_id": c.device})
+	return err
+}
+
+// ---------- 模组短信直读（hideck 的 /api/sms 在本机一直返回空，短信其实都在
+// 模组 SM 存储里，只能走 AT+CMGL 读；CMGF=1 文本模式下中文正文是 UCS2 hex） ----------
+
+type moduleSMS struct {
+	Index     int
+	Status    string
+	Sender    string
+	Timestamp string
+	Body      string
+}
+
+var cmglLine = regexp.MustCompile(`^\+CMGL:\s*(\d+),\s*"([^"]*)",\s*"([^"]*)",\s*(?:"[^"]*"|),\s*"([^"]*)"`)
+
+func decodeSMSBody(body string) string {
+	trimmed := strings.TrimSpace(body)
+	if len(trimmed)%2 != 0 || len(trimmed) == 0 {
+		return trimmed
+	}
+	for _, r := range trimmed {
+		if !strings.ContainsRune("0123456789ABCDEFabcdef", r) {
+			return trimmed
+		}
+	}
+	raw := make([]byte, len(trimmed)/2)
+	for i := 0; i < len(raw); i++ {
+		v, err := strconv.ParseUint(trimmed[i*2:i*2+2], 16, 8)
+		if err != nil {
+			return trimmed
+		}
+		raw[i] = byte(v)
+	}
+	var b strings.Builder
+	for i := 0; i+1 < len(raw); i += 2 {
+		r := rune(raw[i])<<8 | rune(raw[i+1])
+		if r == 0 {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func parseCMGL(raw string) []moduleSMS {
+	out := []moduleSMS{}
+	lines := strings.Split(raw, "\n")
+	for i := 0; i < len(lines); i++ {
+		m := cmglLine.FindStringSubmatch(strings.TrimSpace(lines[i]))
+		if m == nil {
+			continue
+		}
+		idx, _ := strconv.Atoi(m[1])
+		item := moduleSMS{Index: idx, Status: m[2], Sender: m[3], Timestamp: m[4]}
+		if i+1 < len(lines) {
+			item.Body = decodeSMSBody(lines[i+1])
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func gsmTimestamp(v string) string {
+	layout := "06/01/02,15:04:05"
+	base := v
+	tzMinutes := 0
+	if len(v) >= 5 {
+		sign := v[len(v)-3]
+		if sign == '+' || sign == '-' {
+			q, err := strconv.Atoi(v[len(v)-2:])
+			if err == nil {
+				tzMinutes = q * 15
+				if sign == '-' {
+					tzMinutes = -tzMinutes
+				}
+			}
+			base = v[:len(v)-3]
+		}
+	}
+	t, err := time.ParseInLocation(layout, base, time.FixedZone("GSM", tzMinutes*60))
+	if err != nil {
+		return time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	}
+	return t.UTC().Format("2006-01-02T15:04:05Z")
+}
+
+func (c *hideck) moduleSMSList() ([]moduleSMS, error) {
+	if _, err := c.at("AT+CMGF=1", 4000); err != nil {
+		return nil, err
+	}
+	raw, err := c.at(`AT+CMGL="ALL"`, 9000)
+	if err != nil {
+		return nil, err
+	}
+	return parseCMGL(raw), nil
+}
+
+func toSMS(app *hideckSMS) smsItem {
+	direction := "incoming"
+	if app.Type == 2 {
+		direction = "outgoing"
+	}
+	sender := app.Sender
+	if app.Type == 2 && strings.TrimSpace(app.Recipient) != "" {
+		// 已发送记录的联系人应是收件人，不能回退成设备名 DJ4G。
+		sender = app.Recipient
+	}
+	if sender == "" {
+		sender = app.Peer
+	}
+	item := smsItem{
+		Sender: sender, Content: app.Content, Timestamp: normalizeTS(app.Timestamp),
+		DeliveryID: fmt.Sprintf("hideck-%d", app.ID), Direction: direction,
+		SimSlot: "SIM 1", AgentID: "mu300-at",
+	}
+	if m := smsCode.FindStringSubmatch(app.Content); m != nil {
+		item.Code = m[1]
+	}
+	return item
+}
+
+func normalizeTS(v string) string {
+	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05Z07:00", "2006-01-02T15:04:05", "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, v); err == nil {
+			return t.UTC().Format("2006-01-02T15:04:05Z")
+		}
+	}
+	return time.Now().UTC().Format("2006-01-02T15:04:05Z")
+}
+
+// ---------- HTTP ----------
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+type server struct {
+	hc       *hideck
+	book     *callBook
+	mu       sync.Mutex
+	cAt      time.Time
+	cRes     []liveCall
+	cErr     string
+	smsMu    sync.Mutex
+	smsAt    time.Time
+	smsCache []smsItem
+	smsSet   *smsSettingsStore
+}
+
+func (s *server) refreshCalls() ([]liveCall, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if time.Since(s.cAt) < 500*time.Millisecond {
+		return s.cRes, s.cErr
+	}
+	raw, err := s.hc.at("AT+CLCC", 4000)
+	if err != nil {
+		s.cRes, s.cErr, s.cAt = []liveCall{}, "无法读取通话状态: "+err.Error(), time.Now()
+		return s.cRes, s.cErr
+	}
+	s.cRes, s.cErr, s.cAt = parseCLCC(raw), "", time.Now()
+	return s.cRes, s.cErr
+}
+
+func queryUint(r *http.Request, name string) uint64 {
+	v, err := strconv.ParseUint(strings.TrimSpace(r.URL.Query().Get(name)), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+func (s *server) callStatusPayload() map[string]any {
+	live, errText := s.refreshCalls()
+	s.book.update(live)
+	history, _, rev := s.book.snapshot()
+	var active any
+	for i := range history {
+		if history[i].State == "active" || history[i].State == "dialing" || history[i].State == "ringing" || history[i].State == "incoming" || history[i].State == "held" {
+			active = history[i]
+			break
+		}
+	}
+	// 同时给 agent 自带 luci 面板使用的兼容字段
+	compat := []map[string]any{}
+	for _, c := range history {
+		compat = append(compat, map[string]any{"id": c.ID, "number": c.Number, "state": c.State, "direction": c.Direction})
+	}
+	persistRevision(sessionBase + rev)
+	return map[string]any{
+		"active":          active,
+		"history":         history,
+		"calls":           compat,
+		"polling":         true,
+		"event_driven":    true,
+		"poll_interval_s": 2,
+		"last_poll_error": errText,
+		"revision":        sessionBase + rev,
+	}
+}
+
+func (s *server) handleCallsStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, s.callStatusPayload())
+}
+
+// sessionBase 取“启动时刻毫秒数”与上一轮基线的较大值，保证重启后 revision 仍单调、
+// 客户端光标永远不会领先于服务端（否则会退化成立即返回、空转）。
+var sessionBase uint64
+var lastPersist uint64
+
+const baseStatePath = "/var/lib/mu300voice.revbase"
+
+// persistRevision 把“已经发给客户端的最大 revision”落盘。
+// 重启时基准取 max(现在, 落盘值)，保证 revision 单调、客户端游标不会领先。
+func persistRevision(v uint64) {
+	if v <= lastPersist+2 {
+		return
+	}
+	lastPersist = v
+	_ = os.WriteFile(baseStatePath, []byte(fmt.Sprintf("%d", v)), 0o644)
+}
+
+func initSessionBase() {
+	sessionBase = uint64(time.Now().UnixMilli())
+	if b, err := os.ReadFile(baseStatePath); err == nil {
+		var v uint64
+		if _, err := fmt.Sscanf(strings.TrimSpace(string(b)), "%d", &v); err == nil && v > sessionBase {
+			sessionBase = v
+		}
+	}
+	sessionBase += 1000 // 留一点余量，避免同毫秒重启
+	_ = os.MkdirAll("/var/lib", 0o755)
+	_ = os.WriteFile(baseStatePath, []byte(fmt.Sprintf("%d", sessionBase)), 0o644)
+}
+
+var dialNumber = regexp.MustCompile(`^[+0-9*#]{3,20}$`)
+
+func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Number      string `json:"number"`
+		OperationID string `json:"operation_id"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	if dec.Decode(&in) != nil {
+		writeJSON(w, 200, map[string]any{"error": "通话请求格式无效"})
+		return
+	}
+	number := strings.NewReplacer(" ", "", "-", "", "(", "", ")", "").Replace(strings.TrimSpace(in.Number))
+	if !dialNumber.MatchString(number) {
+		writeJSON(w, 200, map[string]any{"error": "请输入有效电话号码"})
+		return
+	}
+	// 已有在途通话时先挂断，避免模块把两通都置为“保持”（表现为接通没声）。
+	if status := s.callStatusPayload(); status["active"] != nil {
+		_, _ = s.hc.at("AT+CHUP", 5000)
+		time.Sleep(400 * time.Millisecond)
+	}
+	if _, err := s.hc.at("ATD"+number+";", 20000); err != nil {
+		rememberOperation(in.OperationID, "")
+		writeJSON(w, 200, map[string]any{"error": "拨号失败: " + err.Error()})
+		return
+	}
+	id := "mu300-at-out"
+	deadline := time.Now().Add(800 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		time.Sleep(300 * time.Millisecond)
+		raw, err := s.hc.at("AT+CLCC", 3000)
+		if err != nil {
+			continue
+		}
+		for _, c := range parseCLCC(raw) {
+			if c.Direction == "outgoing" && (c.Number == number || c.Number == "") {
+				id = c.id()
+				deadline = time.Now()
+				break
+			}
+		}
+	}
+	// 让通话簿登记这通电话，取回它分配的唯一 id；App 之后在 /api/calls/status
+	// 看到的 id 必须与回执一致，否则会被当作另一通电话而拒绝接管。
+	recordID := ""
+	bookDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(bookDeadline) {
+		_ = s.callStatusPayload()
+		s.book.mu.Lock()
+		for _, c := range s.book.seen {
+			if c.Direction == "outgoing" && c.Number == number {
+				recordID = c.ID
+				break
+			}
+		}
+		s.book.mu.Unlock()
+		if recordID != "" {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	if recordID == "" {
+		recordID = id
+	}
+	rememberOperation(in.OperationID, recordID)
+	log.Printf("dial %s -> %s", number, recordID)
+	writeJSON(w, 200, map[string]any{
+		"dialing": true, "operation_id": in.OperationID,
+		"android_id": recordID, "backend_id": recordID, "call_id": recordID,
+	})
+}
+
+func (s *server) handleControl(action string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			CallID string `json:"call_id"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+		_ = dec.Decode(&in)
+		cmd, field := "ATA", "answered"
+		if action == "answer" {
+			// App 的早期提交会同时打 relay 和局域网两条通道；第二条 ATA 必然 ERROR，
+			// 而 App 会把 ERROR 当失败并马上挂断。同一 call_id 的重复应答直接返回成功。
+			if last, ok := recentlyAnswered(in.CallID); ok {
+				log.Printf("answer %s already active (%s), idempotent ok", in.CallID, last.Format("15:04:05"))
+				writeJSON(w, 200, map[string]any{field: true, "backend_id": in.CallID, "call_id": in.CallID, "already_active": true})
+				return
+			}
+			// 云端模式对呼出电话也会发一次 answer；对正在拨号的呼出发 ATA
+			// 会得到 NO CARRIER 并把呼叫打断（表现为「打不了电话」）。
+			if st := s.callStatusPayload(); st != nil {
+				if rec, ok := st["active"].(callRecord); ok && rec.Direction == "outgoing" {
+					log.Printf("answer %s skipped: outgoing call state=%s", in.CallID, rec.State)
+					writeJSON(w, 200, map[string]any{field: true, "backend_id": in.CallID, "call_id": in.CallID, "skipped": "outgoing"})
+					return
+				}
+			}
+		}
+		// 记录接听来源：局域网（App 直接打网关）还是云端（relay 命令经 fast poller 下发）。
+		// 云端媒体桥据此决定是否接管音频管道，避免和 VoWLAN 的 App PCM 抢同一个端点。
+		source := "vowlan"
+		if strings.EqualFold(r.Header.Get("X-AirSIM-Command-Source"), "cloud") {
+			source = "cloud"
+		}
+		if action == "answer" {
+			_ = os.WriteFile("/run/airsim-answer-source", []byte(source), 0644)
+			if source == "cloud" {
+				// 云端接听说明 iPhone 不是音频宿主：清掉上一通遗留的 host 标志，
+				// 否则云端媒体桥会误判为 VoWLAN 而让路，导致没声音。
+				_ = os.Remove("/run/airsim-audio-host")
+			}
+			log.Printf("answer source=%s call=%s", source, in.CallID)
+			// 接听前先拉起 UAC 预热：采集从接通瞬间开始，避免开头几百毫秒丢失。
+			go func() {
+				req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:8598/prewarm", nil)
+				if err != nil {
+					return
+				}
+				if resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req); err == nil {
+					resp.Body.Close()
+				}
+			}()
+		}
+		switch action {
+		case "hangup":
+			cmd, field = "ATH", "hung_up"
+		case "reject":
+			cmd, field = "ATH", "rejected"
+		}
+		resp, err := s.hc.at(cmd, 8000)
+		if err != nil {
+			// 部分模组在“响铃中拒绝”时不认 ATH，会静默失败，呼叫方那边继续听到振铃。
+			// 记下原始错误并用 CHUP 兜底一次，避免用户以为已经挂断。
+			log.Printf("%s %s %s failed: %v; fallback AT+CHUP", action, in.CallID, cmd, err)
+			// 接听失败绝不能兜底挂断：重复的 answer 命令会以 ERROR 失败，
+			// 此时通话其实已经接通，CHUP 会把用户刚接起来的电话挂掉。
+			if action == "answer" {
+				writeJSON(w, 200, map[string]any{"error": "通话操作失败: " + err.Error()})
+				return
+			}
+			if _, err2 := s.hc.at("AT+CHUP", 8000); err2 != nil {
+				log.Printf("%s %s AT+CHUP failed: %v", action, in.CallID, err2)
+				writeJSON(w, 200, map[string]any{"error": "通话操作失败: " + err.Error()})
+				return
+			}
+			resp = "CHUP"
+		}
+		if action == "answer" {
+			markAnswered(in.CallID)
+		}
+		log.Printf("%s %s ok (%s)", action, in.CallID, strings.TrimSpace(resp))
+		writeJSON(w, 200, map[string]any{field: true, "backend_id": in.CallID, "call_id": in.CallID})
+	}
+}
+
+func (s *server) moduleSMSItems(force bool) ([]smsItem, error) {
+	s.smsMu.Lock()
+	defer s.smsMu.Unlock()
+	if !force && time.Since(s.smsAt) < 10*time.Second {
+		return s.smsCache, nil
+	}
+	mods, err := s.hc.moduleSMSList()
+	if err != nil {
+		return nil, err
+	}
+	items := make([]smsItem, 0, len(mods))
+	for _, m := range mods {
+		items = append(items, smsItem{
+			Sender: m.Sender, Content: m.Body, Timestamp: gsmTimestamp(m.Timestamp),
+			DeliveryID: fmt.Sprintf("sm-%d", m.Index), Direction: "incoming",
+			SimSlot: "SIM 1", AgentID: "mu300-at",
+		})
+	}
+	s.smsCache, s.smsAt = items, time.Now()
+	return items, nil
+}
+
+// ---------- 短信设置（auto_cleanup_me） ----------
+
+const smsSettingsPath = "/root/mu300voice-sms-settings.json"
+
+type smsSettingsStore struct {
+	mu   sync.Mutex
+	Auto bool
+}
+
+func loadSMSSettings() *smsSettingsStore {
+	st := &smsSettingsStore{Auto: true}
+	if b, err := os.ReadFile(smsSettingsPath); err == nil {
+		var v struct {
+			AutoCleanup *bool `json:"auto_cleanup_me"`
+		}
+		if json.Unmarshal(b, &v) == nil && v.AutoCleanup != nil {
+			st.Auto = *v.AutoCleanup
+		}
+	}
+	return st
+}
+
+func (st *smsSettingsStore) get() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.Auto
+}
+
+func (st *smsSettingsStore) set(v bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.Auto = v
+	b, _ := json.Marshal(map[string]bool{"auto_cleanup_me": v})
+	_ = os.WriteFile(smsSettingsPath, b, 0600)
+}
+
+func (s *server) handleSMS(w http.ResponseWriter, r *http.Request) {
+	all := []smsItem{}
+	// Hideck 统一以 PDU 模式接收并持久化短信；不要再直读模组切换 CMGF，
+	// 否则新回复可能落在文本模式，被 Hideck 当成完整 TPDU 而解析失败。
+	contacts, contactErr := s.hc.smsContacts()
+	if contactErr == nil {
+		for i, ct := range contacts {
+			if i >= 20 {
+				break
+			}
+			thread, err := s.hc.smsThread(ct.Peer)
+			if err != nil {
+				continue
+			}
+			for j := range thread {
+				all = append(all, toSMS(&thread[j]))
+			}
+		}
+	}
+	if len(all) == 0 && contactErr != nil {
+		writeJSON(w, 502, map[string]any{"error": contactErr.Error()})
+		return
+	}
+	seen := make(map[string]bool, len(all))
+	unique := all[:0]
+	for _, item := range all {
+		key := item.Sender + "\x00" + item.Content + "\x00" + item.Timestamp
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		unique = append(unique, item)
+	}
+	sort.SliceStable(unique, func(i, j int) bool { return unique[i].Timestamp < unique[j].Timestamp })
+	writeJSON(w, 200, unique)
+}
+
+func (s *server) handleSMSStatus(w http.ResponseWriter, r *http.Request) {
+	contacts, err := s.hc.smsContacts()
+	if err != nil {
+		writeJSON(w, 200, map[string]any{"auto_cleanup_me": true, "count": 0, "last_poll_error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"auto_cleanup_me": true, "count": len(contacts), "last_poll_error": ""})
+}
+
+func (s *server) handleSMSSend(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Phone   string `json:"phone"`
+		Message string `json:"message"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&in) != nil {
+		writeJSON(w, 200, map[string]any{"error": "短信内容格式无效"})
+		return
+	}
+	phone := strings.NewReplacer(" ", "", "-", "", "(", "", ")", "").Replace(strings.TrimSpace(in.Phone))
+	if !dialNumber.MatchString(phone) || strings.TrimSpace(in.Message) == "" {
+		writeJSON(w, 200, map[string]any{"error": "号码或短信内容无效"})
+		return
+	}
+	if err := s.hc.smsSend(phone, in.Message); err != nil {
+		writeJSON(w, 200, map[string]any{"error": "发送失败: " + err.Error()})
+		return
+	}
+	runes := len([]rune(in.Message))
+	segments := (runes + 66) / 67
+	if segments < 1 {
+		segments = 1
+	}
+	log.Printf("sms -> %s (%d 字)", phone, runes)
+	writeJSON(w, 200, map[string]any{"sent": true, "segments": segments})
+}
+
+func main() {
+	listen := flag.String("listen", "127.0.0.1:8575", "listen address")
+	base := flag.String("hideck", "http://127.0.0.1:7575", "hideck base url")
+	device := flag.String("device", "DJ4G", "hideck device id")
+	user := flag.String("user", "admin", "hideck web username")
+	passFile := flag.String("pass-file", "/etc/mu300voice/pass", "hideck web password file")
+	phone := flag.String("phone", "", "本机号码（用于 /api/health）")
+	flag.Parse()
+
+	pass := os.Getenv("MU300VOICE_PASS")
+	if pass == "" {
+		if b, err := os.ReadFile(*passFile); err == nil {
+			pass = strings.TrimSpace(string(b))
+		}
+	}
+	if pass == "" {
+		log.Fatal("hideck password not provided")
+	}
+
+	hc := &hideck{base: strings.TrimRight(*base, "/"), device: *device, user: *user, pass: pass, phone: *phone,
+		client: &http.Client{Timeout: 45 * time.Second}}
+	if err := hc.login(); err != nil {
+		log.Printf("initial login failed: %v", err)
+	}
+	initSessionBase()
+	s := &server{hc: hc, book: &callBook{}, smsSet: loadSMSSettings()}
+
+	cloudAgentTarget, _ := url.Parse("http://127.0.0.1:8576")
+	cloudAgentProxy := httputil.NewSingleHostReverseProxy(cloudAgentTarget)
+	cloudAgentProxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		log.Printf("cloud agent proxy %s failed: %v", r.URL.Path, err)
+		writeJSON(w, 502, map[string]any{"error": "cloud_agent_unavailable"})
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"ok": true, "version": 1, "transport": "vowlan", "phone_number": hc.phone, "agent_kind": "mu300", "device_name": "AirSIM QDC507", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true})
+	})
+	mux.HandleFunc("/api/debug/end", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ID string `json:"id"`
+		}
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 512)).Decode(&in)
+		if in.ID == "" {
+			writeJSON(w, 200, map[string]any{"error": "缺少 id"})
+			return
+		}
+		now := ts(time.Now().UTC())
+		s.book.mu.Lock()
+		s.book.history = append(s.book.history, callRecord{ID: in.ID, Index: 0, Direction: "outgoing", State: "ended", StartedAt: now, UpdatedAt: now, EndedAt: &now, AndroidID: in.ID})
+		for k, v := range s.book.seen {
+			if v.id() == in.ID {
+				delete(s.book.seen, k)
+			}
+		}
+		s.book.rev++
+		s.book.mu.Unlock()
+		writeJSON(w, 200, map[string]any{"ok": true})
+	})
+	mux.HandleFunc("/api/calls/status", s.handleCallsStatus)
+	mux.HandleFunc("/api/calls/early-media", func(w http.ResponseWriter, r *http.Request) {
+		callID := r.URL.Query().Get("call_id")
+		live, _ := s.refreshCalls()
+		s.book.update(live)
+		history, _, _ := s.book.snapshot()
+		for _, c := range history {
+			if c.ID != callID {
+				continue
+			}
+			if c.Direction == "outgoing" && (c.State == "dialing" || c.State == "alerting" || c.State == "ringing") {
+				writeJSON(w, 200, map[string]any{
+					"call_id": callID, "native_early_media": true, "state": c.State,
+				})
+				return
+			}
+			writeJSON(w, 410, map[string]any{"error": "no early media", "state": c.State})
+			return
+		}
+		writeJSON(w, 404, map[string]any{"error": "call not found"})
+	})
+	mux.HandleFunc("/api/calls/dial", s.handleDial)
+	mux.HandleFunc("/api/calls/answer", s.handleControl("answer"))
+	mux.HandleFunc("/api/calls/hangup", s.handleControl("hangup"))
+	mux.HandleFunc("/api/calls/reject", s.handleControl("reject"))
+	mux.HandleFunc("/api/calls/dtmf", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Digit string `json:"digit"`
+		}
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 512)).Decode(&in)
+		if in.Digit == "" {
+			writeJSON(w, 200, map[string]any{"error": "缺少按键"})
+			return
+		}
+		if _, err := s.hc.at("AT+VTS="+in.Digit, 4000); err != nil {
+			writeJSON(w, 200, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+	})
+	mux.HandleFunc("/api/calls/audio/record", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Action string `json:"action"`
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 512)).Decode(&in) != nil || (in.Action != "start" && in.Action != "stop") {
+			writeJSON(w, 200, map[string]any{"recording": false, "error": "invalid recording action"})
+			return
+		}
+		req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, "http://127.0.0.1:8593/"+in.Action, nil)
+		resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+		if err != nil {
+			writeJSON(w, 502, map[string]any{"recording": false, "error": err.Error()})
+			return
+		}
+		defer resp.Body.Close()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	})
+	mux.HandleFunc("/api/calls/operation", func(w http.ResponseWriter, r *http.Request) {
+		op := r.URL.Query().Get("operation_id")
+		callID, ok := lookupOperation(op)
+		if !ok || callID == "" {
+			// 未确认或拨号被拒：协议要求身份字段留空、状态 unknown。
+			status := "unknown"
+			if ok {
+				status = "rejected"
+			}
+			writeJSON(w, 200, map[string]any{"version": 1, "operation_id": op, "status": status, "call_state": "unknown"})
+			return
+		}
+		payload := s.callStatusPayload()
+		if active, isCall := payload["active"].(callRecord); isCall && active.ID == callID {
+			writeJSON(w, 200, map[string]any{
+				"version": 1, "operation_id": op, "status": "confirmed",
+				"android_id": callID, "backend_id": callID,
+				"call_state": operationCallState(active.State),
+			})
+			return
+		}
+		if history, isHist := payload["history"].([]callRecord); isHist {
+			for _, h := range history {
+				if h.ID != callID {
+					continue
+				}
+				ended := ""
+				if h.EndedAt != nil {
+					ended = *h.EndedAt
+				}
+				writeJSON(w, 200, map[string]any{
+					"version": 1, "operation_id": op, "status": "confirmed",
+					"android_id": callID, "backend_id": callID,
+					"call_state": "ended", "ended_at": ended,
+				})
+				return
+			}
+		}
+		// 已确认但当前查不到该通话：不能带身份声称 unknown，否则网关拒绝签名。
+		writeJSON(w, 200, map[string]any{"version": 1, "operation_id": op, "status": "unknown", "call_state": "unknown"})
+	})
+	mux.HandleFunc("/api/calls/audio/mute", func(w http.ResponseWriter, r *http.Request) {
+		// 麦克风静音由 App 本地执行；这里只确认状态，避免 App 收到 404。
+		var in struct {
+			Muted bool `json:"muted"`
+		}
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&in)
+		writeJSON(w, 200, map[string]any{"ok": true, "muted": in.Muted})
+	})
+	mux.HandleFunc("/api/calls/audio/host/warmup", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"ok": true, "audio_available": true, "warmed_up": true})
+	})
+	mux.HandleFunc("/api/calls/audio/host/register", func(w http.ResponseWriter, r *http.Request) {
+		// App 用 enabled 声明是否由 iPhone 接管音频（VoWLAN 通话时 enabled=true）。
+		// 云端媒体桥据此让路，避免抢占唯一的 PCM 端点——这是原版协议里的媒体归属信号。
+		var in struct {
+			Enabled bool `json:"enabled"`
+		}
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&in)
+		if in.Enabled {
+			_ = os.WriteFile("/run/airsim-audio-host", []byte("iphone"), 0644)
+		} else {
+			_ = os.Remove("/run/airsim-audio-host")
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "audio_available": true, "registered": true})
+	})
+	mux.HandleFunc("/api/calls/audio/host/config", func(w http.ResponseWriter, r *http.Request) {
+		// 字段按 iOS MaVoAudioHostConfig 的真实 CodingKeys 输出：缺 vendor_id/product_id/
+		// location_id/route_ready 会让 App 端解码直接失败（进而反复重拉）。
+		writeJSON(w, 200, map[string]any{
+			"ok":                   true,
+			"audio_available":      true,
+			"vendor_id":            0x2c7c,
+			"product_id":           0x0125,
+			"location_id":          0x001d0000,
+			"route_ready":          true,
+			"route_session_ready":  true,
+			"route_running":        true,
+			"route_error":          "",
+			"statistics_available": false,
+			"pcm_host":             "airsim.example.com",
+			"pcm_port":             9545,
+			"channels":             1,
+			"frame_ms":             20,
+			"warmed_up":            true,
+			"audio_tls":            true,
+			"codec":                "pcm_s16le",
+			"sample_rate":          8000,
+			"frame_bytes":          320,
+			"mode":                 "local",
+		})
+	})
+	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"ok": true, "version": 1, "phone_number": hc.phone, "device_name": "AirSIM QDC507", "agent_kind": "mu300", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true})
+	})
+	// 长轮询：等到 revision 变化或超时才返回，避免 App 端空转高频重连（也避免把
+	// 网关连接数打满）。
+	mux.HandleFunc("/api/calls/events", func(w http.ResponseWriter, r *http.Request) {
+		after := queryUint(r, "after")
+		timeout := queryUint(r, "timeout_ms")
+		if timeout == 0 || timeout > 25000 {
+			timeout = 25000
+		}
+		deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
+		for {
+			payload := s.callStatusPayload()
+			if rev, _ := payload["revision"].(uint64); rev > after || !time.Now().Before(deadline) {
+				writeJSON(w, 200, payload)
+				return
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+	})
+	mux.HandleFunc("/api/events", func(w http.ResponseWriter, r *http.Request) {
+		after := queryUint(r, "after")
+		timeout := queryUint(r, "timeout_ms")
+		if timeout == 0 || timeout > 25000 {
+			timeout = 25000
+		}
+		deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
+		for {
+			call := s.callStatusPayload()
+			rev, _ := call["revision"].(uint64)
+			if rev > after || !time.Now().Before(deadline) {
+				writeJSON(w, 200, map[string]any{
+					"revision": rev, "sms_revision": 1, "sms_pending": 0, "call": call,
+				})
+				return
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+	})
+	// App 在处理云端来电前会调用这里，把云端 call_id/call_uuid 映射到本地在途通话。
+	// 缺少该接口时 App 会报「当前网关缺少云端与局域网通话身份映射接口」并拒绝接听。
+	mux.HandleFunc("/api/calls/resolve", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			CallID     string `json:"call_id"`
+			CallUUID   string `json:"call_uuid"`
+			Generation string `json:"generation"`
+		}
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in)
+		payload := s.callStatusPayload()
+		data, _ := json.Marshal(payload)
+		var probe struct {
+			Active *struct {
+				ID string `json:"id"`
+			} `json:"active"`
+		}
+		_ = json.Unmarshal(data, &probe)
+		if probe.Active == nil {
+			writeJSON(w, 409, map[string]any{"error": "call not found"})
+			return
+		}
+		if in.CallID != "" && probe.Active.ID != "" && probe.Active.ID != in.CallID {
+			writeJSON(w, 409, map[string]any{"error": "call identity mismatch"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(200)
+		_, _ = w.Write(data)
+	})
+
+	mux.HandleFunc("/api/sms", s.handleSMS)
+	mux.HandleFunc("/api/sms/status", s.handleSMSStatus)
+	mux.HandleFunc("/api/sms/send", s.handleSMSSend)
+	mux.HandleFunc("/api/sms/ack", func(w http.ResponseWriter, r *http.Request) {
+		// App 在本地保存成功后提交已送达的 id。开启「读取后自动清理模块短信」时，
+		// 这里同步删除 Hideck 的历史，避免两端各留一份、删了又回来。
+		var in struct {
+			IDs []string `json:"ids"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&in)
+		// 默认开启「读取后自动清理模块短信」；App 里关掉开关即停止删除。
+		deleted, failed := 0, 0
+		if s.smsSet.get() {
+			for _, id := range in.IDs {
+				num := strings.TrimPrefix(strings.TrimSpace(id), "hideck-")
+				if num == "" {
+					continue
+				}
+				if err := s.hc.smsDelete(num); err != nil {
+					failed++
+					continue
+				}
+				deleted++
+			}
+			if deleted > 0 {
+				log.Printf("sms ack: deleted %d, failed %d", deleted, failed)
+			}
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "deleted": deleted})
+	})
+	mux.HandleFunc("/api/sms/refresh", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]any{"ok": true}) })
+	mux.HandleFunc("/api/sms/settings", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPatch || r.Method == http.MethodPost {
+			var in struct {
+				AutoCleanup *bool `json:"auto_cleanup_me"`
+			}
+			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in) == nil && in.AutoCleanup != nil {
+				s.smsSet.set(*in.AutoCleanup)
+				log.Printf("sms settings: auto_cleanup_me=%v", *in.AutoCleanup)
+			}
+		}
+		writeJSON(w, 200, map[string]any{"auto_cleanup_me": s.smsSet.get()})
+	})
+	mux.HandleFunc("/api/sms/clear-module", func(w http.ResponseWriter, r *http.Request) {
+		// 真清空：逐个会话删除 Hideck 历史。
+		contacts, err := s.hc.smsContacts()
+		if err != nil {
+			writeJSON(w, 502, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		deleted := 0
+		for _, ct := range contacts {
+			if err := s.hc.smsDeleteThread(ct.Peer); err != nil {
+				continue
+			}
+			deleted++
+		}
+		log.Printf("sms clear-module: threads=%d", deleted)
+		writeJSON(w, 200, map[string]any{"ok": true, "threads": deleted})
+	})
+	// 云端注册、心跳状态与模式由完整官方 Agent 侧车处理；其余本地 API 仍走本桥。
+	for _, path := range []string{"/api/push/register", "/api/push/status", "/api/push/heartbeat", "/api/push/mode"} {
+		mux.HandleFunc(path, cloudAgentProxy.ServeHTTP)
+	}
+	mux.HandleFunc("/api/calls/history/ack", func(w http.ResponseWriter, r *http.Request) {
+		// iOS 删除通话记录后调用这里，之前是空实现，导致记录被下一次 /api/calls/status 原样带回。
+		var in struct {
+			IDs []string `json:"ids"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&in)
+		removed := s.book.ack(in.IDs)
+		writeJSON(w, 200, map[string]any{"ok": true, "removed": removed})
+	})
+	mux.HandleFunc("/api/sim/identity", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"phone_number": hc.phone})
+	})
+	mux.HandleFunc("/api/sim/signal", func(w http.ResponseWriter, r *http.Request) {
+		resp, err := hc.at("AT+CSQ", 4000)
+		if err != nil {
+			writeJSON(w, 502, map[string]any{"error": err.Error()})
+			return
+		}
+		rssi, ber := -1, -1
+		if i := strings.Index(resp, "+CSQ:"); i >= 0 {
+			fields := strings.FieldsFunc(resp[i+5:], func(c rune) bool { return c == ',' || c == '\n' || c == '\r' || c == ' ' })
+			if len(fields) >= 2 {
+				rssi, _ = strconv.Atoi(strings.TrimSpace(fields[0]))
+				ber, _ = strconv.Atoi(strings.TrimSpace(fields[1]))
+			}
+		}
+		if rssi < 0 || rssi > 31 {
+			writeJSON(w, 502, map[string]any{"error": "csq unavailable", "raw": strings.TrimSpace(resp)})
+			return
+		}
+		level := rssi * 5 / 31
+		if level > 5 {
+			level = 5
+		}
+		writeJSON(w, 200, map[string]any{
+			"rssi": rssi, "ber": ber, "level": level,
+			"dbm":            -113 + 2*rssi,
+			"observed_at_ms": time.Now().UnixMilli(),
+		})
+	})
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
+	srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second}
+	log.Printf("mu300voice listening on %s (hideck %s, device %s)", *listen, hc.base, hc.device)
+	log.Fatal(srv.ListenAndServe())
+}
+
+var (
+	answeredMu sync.Mutex
+	answeredAt = map[string]time.Time{}
+
+	opMu  sync.Mutex
+	opLog = map[string]string{} // operation_id -> call_id（空串表示拨号被拒）
+	opSeq []string
+)
+
+func rememberOperation(op, callID string) {
+	if op == "" {
+		return
+	}
+	opMu.Lock()
+	opLog[op] = callID
+	opSeq = append(opSeq, op)
+	if len(opSeq) > 32 {
+		delete(opLog, opSeq[0])
+		opSeq = opSeq[1:]
+	}
+	opMu.Unlock()
+}
+
+func lookupOperation(op string) (string, bool) {
+	opMu.Lock()
+	defer opMu.Unlock()
+	v, ok := opLog[op]
+	return v, ok
+}
+
+func operationCallState(state string) string {
+	switch state {
+	case "dialing":
+		return "dialing"
+	case "ringing", "incoming", "waiting", "alerting":
+		return "alerting"
+	case "active":
+		return "active"
+	case "held":
+		return "held"
+	default:
+		return "unknown"
+	}
+}
+
+func markAnswered(callID string) {
+	if callID == "" {
+		return
+	}
+	answeredMu.Lock()
+	answeredAt[callID] = time.Now()
+	answeredMu.Unlock()
+}
+
+// recentlyAnswered 判断同一通电话是否已在 15 秒内应答成功过。
+func recentlyAnswered(callID string) (time.Time, bool) {
+	answeredMu.Lock()
+	defer answeredMu.Unlock()
+	t, ok := answeredAt[callID]
+	if !ok || time.Since(t) > 15*time.Second {
+		return time.Time{}, false
+	}
+	return t, true
+}
