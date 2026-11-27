@@ -221,7 +221,9 @@ type callRecord struct {
 	SourceCallID  string  `json:"source_call_id,omitempty"`
 }
 
-func ts(t time.Time) string { return t.Format("2006-01-02T15:04:05Z") }
+// ts 统一输出 UTC RFC3339；t.Format(...Z) 会把本地时间直接当 UTC 写出，
+// 造成 connected_at 比 started_at 快 8 小时、App 算出负时长显示“未记录”。
+func ts(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05Z") }
 
 // update 用最新一次 CLCC 结果刷新通话簿（记录开始/结束时间与历史）
 func (b *callBook) update(calls []liveCall) {
