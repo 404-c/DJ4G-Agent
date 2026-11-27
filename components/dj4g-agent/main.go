@@ -6,7 +6,7 @@ package main
 // 阶段 1（本文件）：认证、AT 透传、短信读取（CMGL PDU 解码 + 长短信重组）。
 
 import (
-	"context"
+	"bytes"
 	"crypto/sha1"
 	"encoding/binary"
 	"encoding/hex"
@@ -32,21 +32,227 @@ var (
 	token  = "dj4g-local"
 )
 
-// ---------- AT ----------
+// ---------- AT（常驻串口 + URC 驱动） ----------
 
-var atMu sync.Mutex
-
-func at(cmd string, timeout time.Duration) (string, error) {
-	atMu.Lock()
-	defer atMu.Unlock()
-	return atLocked(cmd, timeout)
+// serialModem 常驻占用 AT 串口：一条读循环同时处理命令响应和 +CMTI 等 URC。
+// 之前每条命令 fork 一个 /root/atcmd 的写法无法接收 URC，新短信只能靠轮询，
+// 既慢又会因为“扫完就清空”误删消息；这里改成和 hideck 一样的常驻会话。
+type serialModem struct {
+	f       *os.File
+	mu      sync.Mutex // 命令互斥
+	rmu     sync.Mutex // 响应状态
+	lines   []string
+	done    chan struct{}
+	active  bool
+	echoing string
 }
 
-func atLocked(cmd string, timeout time.Duration) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, *atBin, *serial, cmd, fmt.Sprintf("%d", timeout.Milliseconds())).Output()
-	return string(out), err
+var modem *serialModem
+
+func isFinalLine(line string) bool {
+	switch line {
+	case "OK", "ERROR", "NO CARRIER":
+		return true
+	}
+	return strings.HasPrefix(line, "+CME ERROR") || strings.HasPrefix(line, "+CMS ERROR")
+}
+
+func isURCLine(line string) bool {
+	return strings.HasPrefix(line, "+CMTI:") || strings.HasPrefix(line, "+CMT:")
+}
+
+func openModem(dev string) error {
+	// raw 模式：否则 tty 行规程会缓冲 URC 并回显命令。
+	exec.Command("stty", "-F", dev, "raw", "-echo").Run()
+	f, err := os.OpenFile(dev, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	modem = &serialModem{f: f}
+	go modem.readLoop()
+	return nil
+}
+
+func (m *serialModem) readLoop() {
+	// 按字节解析：CMGS 的 ">" 提示不带换行，必须单独识别。
+	buf := make([]byte, 512)
+	var acc []byte
+	for {
+		n, err := m.f.Read(buf)
+		if n > 0 {
+			acc = append(acc, buf[:n]...)
+			for {
+				if len(acc) > 0 && acc[0] == '>' {
+					m.deliver(">")
+					acc = acc[1:]
+					for len(acc) > 0 && (acc[0] == ' ' || acc[0] == '\r') {
+						acc = acc[1:]
+					}
+					continue
+				}
+				i := bytes.IndexByte(acc, '\n')
+				if i < 0 {
+					break
+				}
+				line := strings.TrimRight(string(acc[:i]), "\r")
+				acc = acc[i+1:]
+				if line == "" {
+					continue
+				}
+				m.deliver(line)
+			}
+		}
+		if err != nil {
+			time.Sleep(200 * time.Millisecond)
+			if n == 0 {
+				continue
+			}
+		}
+	}
+}
+
+func (m *serialModem) deliver(line string) {
+	if m.echoing != "" && line == m.echoing {
+		return
+	}
+	if isURCLine(line) {
+		handleURC(line)
+		return
+	}
+	m.rmu.Lock()
+	if m.active {
+		m.lines = append(m.lines, line)
+		if isFinalLine(line) {
+			if m.done != nil {
+				select {
+				case <-m.done:
+				default:
+					close(m.done)
+				}
+			}
+			m.active = false
+		}
+	}
+	m.rmu.Unlock()
+}
+
+func (m *serialModem) cmd(text string, timeout time.Duration) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cmdLocked(text, timeout)
+}
+
+func (m *serialModem) cmdLocked(text string, timeout time.Duration) (string, error) {
+	m.rmu.Lock()
+	m.lines = nil
+	m.done = make(chan struct{})
+	m.active = true
+	m.echoing = text
+	m.rmu.Unlock()
+	if _, err := m.f.WriteString(text + "\r"); err != nil {
+		m.rmu.Lock()
+		m.active = false
+		m.rmu.Unlock()
+		return "", err
+	}
+	select {
+	case <-m.done:
+	case <-time.After(timeout):
+		m.rmu.Lock()
+		m.active = false
+		m.rmu.Unlock()
+		return "", fmt.Errorf("AT timeout: %s", text)
+	}
+	m.rmu.Lock()
+	out := strings.Join(m.lines, "\n")
+	m.rmu.Unlock()
+	if strings.HasPrefix(out, "ERROR") || strings.Contains(out, "+CME ERROR") || strings.Contains(out, "+CMS ERROR") {
+		return out, fmt.Errorf("AT error: %s", firstLineOf(out))
+	}
+	return out, nil
+}
+
+func firstLineOf(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+// sendCMGS：AT+CMGS=<len> → 等 > 提示 → 发 PDU+CtrlZ → 等 OK。
+func (m *serialModem) sendCMGS(pdu string, timeout time.Duration) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rmu.Lock()
+	m.lines = nil
+	m.done = make(chan struct{})
+	m.active = true
+	m.echoing = ""
+	m.rmu.Unlock()
+	// 3GPP 27.005：CMGS 的 <length> 是 TPDU 长度，不含 SMSC 部分
+	// （1 字节 SMSC 长度 + SMSC 内容），否则模组回 +CMS ERROR: 304。
+	total := len(pdu) / 2
+	smscLen := 0
+	if len(pdu) >= 2 {
+		if v, perr := strconv.ParseUint(pdu[:2], 16, 8); perr == nil {
+			smscLen = int(v)
+		}
+	}
+	cmgsLen := total - 1 - smscLen
+	if cmgsLen <= 0 {
+		return "", fmt.Errorf("bad pdu length")
+	}
+	if _, err := m.f.WriteString(fmt.Sprintf("AT+CMGS=%d\r", cmgsLen)); err != nil {
+		return "", err
+	}
+	deadline := time.Now().Add(timeout)
+	prompted := false
+	for time.Now().Before(deadline) && !prompted {
+		time.Sleep(20 * time.Millisecond)
+		m.rmu.Lock()
+		for _, ln := range m.lines {
+			if ln == ">" {
+				prompted = true
+			}
+		}
+		m.rmu.Unlock()
+	}
+	if !prompted {
+		m.rmu.Lock()
+		m.active = false
+		m.rmu.Unlock()
+		return "", fmt.Errorf("no CMGS prompt")
+	}
+	m.rmu.Lock()
+	m.lines = nil
+	m.done = make(chan struct{})
+	m.rmu.Unlock()
+	if _, err := m.f.Write(append([]byte(pdu), 0x1a)); err != nil {
+		return "", err
+	}
+	select {
+	case <-m.done:
+	case <-time.After(timeout):
+		m.rmu.Lock()
+		m.active = false
+		m.rmu.Unlock()
+		return "", fmt.Errorf("CMGS timeout")
+	}
+	m.rmu.Lock()
+	out := strings.Join(m.lines, "\n")
+	m.rmu.Unlock()
+	if !strings.Contains(out, "OK") {
+		return out, fmt.Errorf("send failed: %s", firstLineOf(out))
+	}
+	return out, nil
+}
+
+// at / atOK 保持原签名，供 HTTP 透传和其余逻辑复用。
+func at(cmd string, timeout time.Duration) (string, error) {
+	if modem == nil {
+		return "", fmt.Errorf("modem not open")
+	}
+	return modem.cmd(cmd, timeout)
 }
 
 func atOK(cmd string, timeout time.Duration) (string, error) {
@@ -55,9 +261,69 @@ func atOK(cmd string, timeout time.Duration) (string, error) {
 		return out, err
 	}
 	if !strings.Contains(out, "OK") && !strings.Contains(out, ">") {
-		return out, fmt.Errorf("AT error: %s", strings.TrimSpace(out))
+		return out, fmt.Errorf("AT error: %q", truncate(out, 120))
 	}
 	return out, nil
+}
+
+// handleURC 处理模组主动上报：+CMTI 新短信立即读取入库。
+func handleURC(line string) {
+	switch {
+	case strings.HasPrefix(line, "+CMTI:"):
+		if i := strings.LastIndexByte(line, ','); i >= 0 {
+			if idx, err := strconv.Atoi(strings.TrimSpace(line[i+1:])); err == nil {
+				go ingestSMSAt(idx)
+				return
+			}
+		}
+	case strings.HasPrefix(line, "+CMT:"):
+		// CNMI 2,2 模式会直接带 PDU
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) == 2 {
+			fields := strings.Split(parts[1], ",")
+			if len(fields) >= 2 {
+				go ingestPDU(strings.TrimSpace(strings.Join(fields[1:], ",")))
+				return
+			}
+		}
+	}
+	log.Printf("urc: %s", truncate(line, 120))
+}
+
+func ingestSMSAt(idx int) {
+	out, err := at(fmt.Sprintf("AT+CMGR=%d", idx), 3*time.Second)
+	if err != nil || !strings.Contains(out, "+CMGR:") {
+		log.Printf("cmgr %d failed: %v (%q)", idx, err, truncate(out, 80))
+		return
+	}
+	pdu := ""
+	for _, ln := range strings.Split(out, "\n") {
+		if isHexPDU(strings.TrimSpace(ln)) {
+			pdu = strings.TrimSpace(ln)
+			break
+		}
+	}
+	if pdu == "" {
+		at(fmt.Sprintf("AT+CMGD=%d", idx), 2*time.Second)
+		return
+	}
+	ingestPDU(pdu)
+	at(fmt.Sprintf("AT+CMGD=%d", idx), 2*time.Second)
+}
+
+func ingestPDU(pdu string) {
+	m, derr := decodePDU(pdu)
+	if derr != nil {
+		log.Printf("pdu decode failed: %v raw=%q", derr, truncate(pdu, 80))
+		return
+	}
+	m.simIndex = -1
+	log.Printf("smtrace pdu=%s content=%q", truncate(pdu, 160), truncate(m.Content, 40))
+	if db.add(m) {
+		log.Printf("sms +%s %s %q", m.Peer, m.Timestamp, truncate(m.Content, 40))
+	}
+	db.merge()
+	db.save()
 }
 
 // ---------- SMS 存储 ----------
@@ -490,20 +756,9 @@ func encodeSubmit(number, text string) []string {
 }
 
 func sendSMS(number, text string) error {
-	if _, err := atOK("AT", 3*time.Second); err != nil {
-		return err
-	}
-	atMu.Lock()
-	defer atMu.Unlock()
 	for _, pdu := range encodeSubmit(number, text) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		out, err := exec.CommandContext(ctx, "/root/atsend", *serial, pdu).Output()
-		cancel()
-		if err != nil {
-			return fmt.Errorf("atsend: %v %s", err, strings.TrimSpace(string(out)))
-		}
-		if !strings.Contains(string(out), "OK") && !strings.Contains(string(out), "+CMGS") {
-			return fmt.Errorf("send failed: %s", strings.TrimSpace(string(out)))
+		if _, err := modem.sendCMGS(pdu, 30*time.Second); err != nil {
+			return fmt.Errorf("cms: %v", err)
 		}
 	}
 	return nil
@@ -522,7 +777,7 @@ func pollSMS() {
 	}
 	// 扫到“找齐 used 条”为止（最多 60 个槽位）：既不会漏掉稀疏槽位，
 	// 常见情况（消息在 1-3 号槽）又只需几条命令。
-	found := scanSMSUntil(1, 60, used)
+	found := scanSMSUntil(0, 60, used)
 	_ = found
 	// 扫完就清空 SIM 存储（1,4 = 删除全部）。即使一条都没解析出来也要清：
 	// 模组偶尔残留“计数为 1 但 CMGR 返回空”的幽灵槽位，不清掉会让每轮都
@@ -625,31 +880,33 @@ func main() {
 	db.load()
 	log.Printf("dj4g-agent starting: serial=%s at=%s listen=%s device=%s", *serial, *atBin, *listen, *device)
 
+	if err := openModem(*serial); err != nil {
+		log.Fatalf("open modem %s: %v", *serial, err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	// 关闭回显：否则 AT+CMGR 的响应里会带命令回显，解析器会把回显当成 PDU。
+	if out, err := atOK("ATE0", 3*time.Second); err != nil {
+		log.Printf("ATE0 failed: %v (%q)", err, strings.TrimSpace(out))
+	}
 	// 明确使用 SIM 存储：模组默认存储可能漂移到 ME（空），导致读不到新短信。
 	if out, err := atOK(`AT+CPMS="SM","SM","SM"`, 5*time.Second); err != nil {
 		log.Printf("CPMS set failed: %v (%q)", err, strings.TrimSpace(out))
 	}
+	// 新短信上报：2=存储到 SIM 后上报 +CMTI；1=不直接送 +CMT。
+	if out, err := atOK("AT+CNMI=2,1,0,0,0", 5*time.Second); err != nil {
+		log.Printf("CNMI set failed: %v (%q)", err, strings.TrimSpace(out))
+	}
 	if out, err := atOK("AT", 3*time.Second); err != nil {
 		log.Printf("AT self-test failed: %v (%q)", err, strings.TrimSpace(out))
 	} else {
-		log.Printf("AT self-test ok")
+		log.Printf("AT ready (persistent session, URC-driven)")
 	}
+	// 启动时补扫一次（处理重启期间可能漏掉的短信），之后只做低频兜底。
 	pollSMS()
 	go func() {
-		tick := 0
 		for {
-			time.Sleep(1 * time.Second)
-			tick++
-			// +CMTI / +CMT 会在下一次命令的响应里带出来；每秒一条 AT 探询
-			// 既便宜又能做到 1-2 秒内发现新短信。
-			out, err := at("AT", 1*time.Second)
-			if err == nil && (strings.Contains(out, "+CMTI") || strings.Contains(out, "+CMT:")) {
-				pollSMS()
-				continue
-			}
-			if tick%10 == 0 {
-				pollSMS()
-			}
+			time.Sleep(60 * time.Second)
+			pollSMS()
 		}
 	}()
 
@@ -745,4 +1002,18 @@ func smsStorageUsed() int {
 		return n
 	}
 	return 1
+}
+
+// isHexPDU 判断一行是否是合法的十六进制 PDU（跳过 AT 命令回显、+CMGR/OK 等）。
+func isHexPDU(line string) bool {
+	if len(line) < 2 || len(line)%2 != 0 {
+		return false
+	}
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }

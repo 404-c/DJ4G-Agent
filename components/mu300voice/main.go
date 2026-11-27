@@ -297,7 +297,7 @@ func (b *callBook) update(calls []liveCall) {
 			ID: endID, Index: prev.Index, Direction: prev.Direction, State: "ended",
 			Number: prev.Number, StartedAt: ts(prev.StartedAt), UpdatedAt: ended, EndedAt: &ended,
 			Missed: prev.State == "incoming", ConnectedAt: connected, AndroidID: endID,
-			SourceAgentID: "mu300-at", SourceCallID: endID,
+			SourceAgentID: localAgentID, SourceCallID: endID,
 		})
 		if len(b.history) > 30 {
 			b.history = b.history[len(b.history)-30:]
@@ -363,7 +363,7 @@ func (b *callBook) snapshot() ([]callRecord, []liveCall, uint64) {
 			active = &callRecord{
 				ID: live[i].id(), Index: live[i].Index, Direction: live[i].Direction, State: live[i].State,
 				Number: live[i].Number, StartedAt: ts(live[i].StartedAt), UpdatedAt: ts(live[i].UpdatedAt),
-				ConnectedAt: connected, AndroidID: live[i].id(), SourceAgentID: "mu300-at", SourceCallID: live[i].id(),
+				ConnectedAt: connected, AndroidID: live[i].id(), SourceAgentID: localAgentID, SourceCallID: live[i].id(),
 			}
 		}
 		if active != nil {
@@ -576,7 +576,7 @@ func toSMS(app *hideckSMS) smsItem {
 	item := smsItem{
 		Sender: sender, Content: app.Content, Timestamp: normalizeTS(app.Timestamp),
 		DeliveryID: fmt.Sprintf("hideck-%d", app.ID), Direction: direction,
-		SimSlot: "SIM 1", AgentID: "mu300-at",
+		SimSlot: "SIM 1", AgentID: localAgentID,
 	}
 	if m := smsCode.FindStringSubmatch(app.Content); m != nil {
 		item.Code = m[1]
@@ -677,6 +677,10 @@ var sessionBase uint64
 var lastPersist uint64
 
 const baseStatePath = "/var/lib/mu300voice.revbase"
+
+// localAgentID 必须与网关/云端心跳的 agent_id 一致：App 按来源归属短信和通话，
+// 用自造的 "mu300-at" 会让消息在 App 侧找不到归属而不显示。
+const localAgentID = "mu300-kHoOhtmKQ3kifVRLt_WC3A"
 
 // persistRevision 把“已经发给客户端的最大 revision”落盘。
 // 重启时基准取 max(现在, 落盘值)，保证 revision 单调、客户端游标不会领先。
@@ -1235,7 +1239,7 @@ func main() {
 			rev, _ := call["revision"].(uint64)
 			if rev > after || !time.Now().Before(deadline) {
 				writeJSON(w, 200, map[string]any{
-					"revision": rev, "sms_revision": 1, "sms_pending": 0, "call": call,
+					"revision": rev, "sms_revision": smsRev(), "sms_pending": smsPending(), "call": call,
 				})
 				return
 			}
@@ -1449,4 +1453,39 @@ func recentlyAnswered(callID string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return t, true
+}
+
+var (
+	smsMu       sync.Mutex
+	smsLastSeen        = -1
+	smsRevision uint64 = 1
+)
+
+// smsPending 返回 Agent 侧待同步的短信条数；App 靠它决定是否拉取 /api/sms。
+func smsPending() int {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://127.0.0.1:7577/api/sms/status")
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Count int `json:"count"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out) != nil {
+		return 0
+	}
+	return out.Count
+}
+
+// smsRev 在待同步条数变化时递增，让 App 的事件轮询感知到“有新短信”。
+func smsRev() uint64 {
+	n := smsPending()
+	smsMu.Lock()
+	defer smsMu.Unlock()
+	if n != smsLastSeen {
+		smsLastSeen = n
+		smsRevision++
+	}
+	return smsRevision
 }
