@@ -577,7 +577,7 @@ func toSMS(app *hideckSMS) smsItem {
 	}
 	item := smsItem{
 		Sender: sender, Content: app.Content, Timestamp: normalizeTS(app.Timestamp),
-		DeliveryID: smsDeliveryID(sender, app.Timestamp, app.Content, direction), Direction: direction,
+		DeliveryID: smsDeliveryID(app.ID, sender, app.Timestamp, app.Content, direction), Direction: direction,
 		SimSlot: "SIM 1", AgentID: localAgentID,
 	}
 	if m := smsCode.FindStringSubmatch(app.Content); m != nil {
@@ -1296,7 +1296,11 @@ func main() {
 		deleted, failed := 0, 0
 		if s.smsSet.get() {
 			for _, id := range in.IDs {
-				num := strings.TrimPrefix(strings.TrimSpace(id), "hideck-")
+				rest := strings.TrimPrefix(strings.TrimSpace(id), "hideck-")
+				num := rest
+				if i := strings.IndexByte(rest, '-'); i > 0 {
+					num = rest[:i]
+				}
 				if num == "" {
 					continue
 				}
@@ -1495,7 +1499,8 @@ func smsRev() uint64 {
 // smsDeliveryID 生成全局唯一且稳定的投递 ID。
 // 不能用 agent 的数值 ID：agent 重启后 ID 会从头再来，App 会把它当成
 // 以前删除过的旧消息而过滤掉（表现为“发出去的短信不显示”）。
-func smsDeliveryID(sender, timestamp, content, direction string) string {
+func smsDeliveryID(agentID int64, sender, timestamp, content, direction string) string {
 	sum := sha256.Sum256([]byte(sender + "\x00" + timestamp + "\x00" + content + "\x00" + direction))
-	return "hideck-" + hex.EncodeToString(sum[:12])
+	// 保留 agent 数字 ID：ack 时要用它去删模组存储里的短信。
+	return fmt.Sprintf("hideck-%d-%s", agentID, hex.EncodeToString(sum[:8]))
 }

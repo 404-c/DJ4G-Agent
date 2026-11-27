@@ -128,6 +128,9 @@ func ingestPDU(memory string, index int, pduHex string) {
 			memory: memory, simIndex: index,
 			slots: []smsSlot{{Memory: memory, Index: index}},
 		})
+		// 内容已进持久化库，立即释放模组槽位：模组存储只有 73 条，
+		// 不释放会塞满导致新短信收不到；App 从我们的库拉取，不受影响。
+		go func() { _ = deleteSMSAt(memory, index) }()
 		return
 	}
 	key := fragKey(sender, concat.Ref)
@@ -141,6 +144,7 @@ func ingestPDU(memory string, index int, pduHex string) {
 	if _, exists := g.Parts[concat.Seq]; !exists {
 		g.Parts[concat.Seq] = text
 		g.Slots = append(g.Slots, smsSlot{Memory: memory, Index: index})
+		go func() { _ = deleteSMSAt(memory, index) }()
 		if g.Timestamp.IsZero() || ts.Before(g.Timestamp) {
 			g.Timestamp = ts
 		}
