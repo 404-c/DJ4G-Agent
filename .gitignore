@@ -1,0 +1,4 @@
+# 构建产物
+*.arm64
+airsimd
+airsim-mu300d
