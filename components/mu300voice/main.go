@@ -221,9 +221,9 @@ type callRecord struct {
 	SourceCallID  string  `json:"source_call_id,omitempty"`
 }
 
-// ts 统一输出 UTC RFC3339；t.Format(...Z) 会把本地时间直接当 UTC 写出，
-// 造成 connected_at 比 started_at 快 8 小时、App 算出负时长显示“未记录”。
-func ts(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05Z") }
+// ts 统一输出中国时间（+08:00）RFC3339。以前用 "…Z" 会把本地时间当 UTC
+// 写出，导致 connected_at 比 ended_at 快 8 小时、App 显示“通话时长未记录”。
+func ts(t time.Time) string { return t.In(time.Local).Format(time.RFC3339) }
 
 // update 用最新一次 CLCC 结果刷新通话簿（记录开始/结束时间与历史）
 func (b *callBook) update(calls []liveCall) {
@@ -591,10 +591,11 @@ func toSMS(app *hideckSMS) smsItem {
 func normalizeTS(v string) string {
 	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05Z07:00", "2006-01-02T15:04:05", "2006-01-02 15:04:05"} {
 		if t, err := time.Parse(layout, v); err == nil {
-			return t.UTC().Format("2006-01-02T15:04:05Z")
+			// 统一输出中国时间，和通话记录、App 显示保持一致。
+			return t.In(time.Local).Format(time.RFC3339)
 		}
 	}
-	return time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	return time.Now().In(time.Local).Format(time.RFC3339)
 }
 
 // ---------- HTTP ----------
