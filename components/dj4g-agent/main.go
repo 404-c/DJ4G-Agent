@@ -338,8 +338,9 @@ type smsMessage struct {
 	ref       int    // 长短信引用号（内部用）
 	total     int    // 长短信总片数（内部用）
 	key       string
-	memory    string // SM / ME
-	simIndex  int    // 模组存储索引，删除时用
+	memory    string    // SM / ME
+	simIndex  int       // 模组存储索引，删除时用
+	slots     []smsSlot // 长短信合并后：所有分片槽位
 }
 
 type store struct {
@@ -505,9 +506,17 @@ func (s *store) deleteByID(id int64, del func(string, int) error) bool {
 	if target == nil {
 		return false
 	}
-	if target.simIndex >= 0 && del != nil {
-		if err := del(target.memory, target.simIndex); err != nil {
-			return false
+	if del != nil {
+		if len(target.slots) > 0 {
+			for _, slot := range target.slots {
+				if err := del(slot.Memory, slot.Index); err != nil {
+					return false
+				}
+			}
+		} else if target.simIndex >= 0 {
+			if err := del(target.memory, target.simIndex); err != nil {
+				return false
+			}
 		}
 	}
 	s.mu.Lock()
@@ -696,11 +705,11 @@ func main() {
 	if out, err := atOK("AT+CNMI=2,1,0,0,0", 5*time.Second); err != nil {
 		log.Printf("CNMI set failed: %v (%q)", err, strings.TrimSpace(out))
 	}
-	// 文本模式（与 AirSIM module-agent 一致）：模组负责 PDU 编解码。
-	if err := smsInit(); err != nil {
-		log.Printf("sms text mode init failed: %v", err)
+	// 接收用 PDU 模式（能拿 UDH 分片信息做长短信重组）；发送时临时切文本模式。
+	if out, err := atOK("AT+CMGF=0", 3*time.Second); err != nil {
+		log.Printf("CMGF=0 failed: %v (%q)", err, strings.TrimSpace(out))
 	} else {
-		log.Printf("sms text mode ready (CMGF=1, CSCS=UCS2)")
+		log.Printf("sms receive mode: PDU (CMGF=0)")
 	}
 	if out, err := atOK("AT", 3*time.Second); err != nil {
 		log.Printf("AT self-test failed: %v (%q)", err, strings.TrimSpace(out))
@@ -708,12 +717,13 @@ func main() {
 		log.Printf("AT ready (persistent session, URC-driven)")
 	}
 	// 启动时全量校准一次（SM+ME），之后低频兜底；实时性由 +CMTI 保证。
-	refreshSMS()
+	readAllSMS()
 	log.Printf("sms refresh done, %d message(s)", len(db.list()))
 	go func() {
 		for {
 			time.Sleep(60 * time.Second)
-			refreshSMS()
+			readAllSMS()
+			flushStaleFragments()
 		}
 	}()
 

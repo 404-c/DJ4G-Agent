@@ -10,6 +10,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -575,7 +577,7 @@ func toSMS(app *hideckSMS) smsItem {
 	}
 	item := smsItem{
 		Sender: sender, Content: app.Content, Timestamp: normalizeTS(app.Timestamp),
-		DeliveryID: fmt.Sprintf("hideck-%d", app.ID), Direction: direction,
+		DeliveryID: smsDeliveryID(sender, app.Timestamp, app.Content, direction), Direction: direction,
 		SimSlot: "SIM 1", AgentID: localAgentID,
 	}
 	if m := smsCode.FindStringSubmatch(app.Content); m != nil {
@@ -1488,4 +1490,12 @@ func smsRev() uint64 {
 		smsRevision++
 	}
 	return smsRevision
+}
+
+// smsDeliveryID 生成全局唯一且稳定的投递 ID。
+// 不能用 agent 的数值 ID：agent 重启后 ID 会从头再来，App 会把它当成
+// 以前删除过的旧消息而过滤掉（表现为“发出去的短信不显示”）。
+func smsDeliveryID(sender, timestamp, content, direction string) string {
+	sum := sha256.Sum256([]byte(sender + "\x00" + timestamp + "\x00" + content + "\x00" + direction))
+	return "hideck-" + hex.EncodeToString(sum[:12])
 }
