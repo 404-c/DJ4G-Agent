@@ -895,28 +895,6 @@ func (s *server) handleControl(action string) http.HandlerFunc {
 	}
 }
 
-func (s *server) moduleSMSItems(force bool) ([]smsItem, error) {
-	s.smsMu.Lock()
-	defer s.smsMu.Unlock()
-	if !force && time.Since(s.smsAt) < 10*time.Second {
-		return s.smsCache, nil
-	}
-	mods, err := s.hc.moduleSMSList()
-	if err != nil {
-		return nil, err
-	}
-	items := make([]smsItem, 0, len(mods))
-	for _, m := range mods {
-		items = append(items, smsItem{
-			Sender: m.Sender, Content: m.Body, Timestamp: gsmTimestamp(m.Timestamp),
-			DeliveryID: fmt.Sprintf("sm-%d", m.Index), Direction: "incoming",
-			SimSlot: "SIM 1", AgentID: "mu300-at",
-		})
-	}
-	s.smsCache, s.smsAt = items, time.Now()
-	return items, nil
-}
-
 // ---------- 短信设置（auto_cleanup_me） ----------
 
 const smsSettingsPath = "/root/mu300voice-sms-settings.json"

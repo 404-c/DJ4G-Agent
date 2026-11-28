@@ -8,7 +8,6 @@ package main
 import (
 	"bytes"
 	"crypto/sha1"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -549,37 +548,6 @@ func (s *store) deleteByID(id int64, del func(string, int) error) bool {
 
 var gsm7 = []rune("@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞ\x1bÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà")
 
-func decodeSCTS(b []byte) string {
-	if len(b) < 7 {
-		return time.Now().UTC().Format(time.RFC3339)
-	}
-	dec := func(x byte) int { return int(x&0x0f)*10 + int(x>>4) }
-	year := 2000 + dec(b[0])
-	month, day := dec(b[1]), dec(b[2])
-	hour, min, sec := dec(b[3]), dec(b[4]), dec(b[5])
-	// GSM 03.40：时区是“低半字节为十位”的两位 BCD，符号位在十位数字的 bit3。
-	raw := b[6]
-	tens := int(raw & 0x0f)
-	ones := int(raw >> 4)
-	neg := tens&0x08 != 0
-	tens &= 0x07
-	tz := tens*10 + ones
-	if neg {
-		tz = -tz
-	}
-	loc := time.FixedZone("SCTS", tz*15*60)
-	t := time.Date(year, time.Month(month), day, hour, min, sec, 0, loc)
-	return t.Format(time.RFC3339)
-}
-
-func decodeUCS2(b []byte) string {
-	var sb strings.Builder
-	for i := 0; i+1 < len(b); i += 2 {
-		sb.WriteRune(rune(binary.BigEndian.Uint16(b[i : i+2])))
-	}
-	return sb.String()
-}
-
 func unpack7(data []byte, length int) string {
 	var out []rune
 	var buffer uint32
@@ -597,48 +565,6 @@ func unpack7(data []byte, length int) string {
 		out = append(out, gsm7[buffer&0x7f])
 	}
 	return string(out)
-}
-
-func decodeAddress(b []byte, pos int) (string, int, error) {
-	if pos >= len(b) {
-		return "", pos, fmt.Errorf("addr overrun")
-	}
-	n := int(b[pos])
-	pos++
-	if pos >= len(b) {
-		return "", pos, fmt.Errorf("toa overrun")
-	}
-	toa := b[pos]
-	pos++
-	// 只有 type-of-number == 5 才是字母数字；0xA1 等国内号码也带 bit7。
-	if (toa & 0x70) == 0x50 {
-		// alphanumeric: n is number of semi-octets, bytes = (n+1)/2
-		bytes := (n + 1) / 2
-		if pos+bytes > len(b) {
-			return "", pos, fmt.Errorf("alnum overrun")
-		}
-		s := unpack7(b[pos:pos+bytes], n*4/7)
-		return s, pos + bytes, nil
-	}
-	digits := (n + 1) / 2
-	if pos+digits > len(b) {
-		return "", pos, fmt.Errorf("digits overrun")
-	}
-	var sb strings.Builder
-	for i := 0; i < digits; i++ {
-		v := b[pos+i]
-		sb.WriteByte('0' + v&0x0f)
-		if i*2+1 < n {
-			sb.WriteByte('0' + v>>4)
-		}
-	}
-	num := sb.String()
-	num = strings.TrimRight(num, "F")
-	kind := (toa >> 4) & 0x07
-	if kind == 1 { // international
-		return "+" + num, pos + digits, nil
-	}
-	return num, pos + digits, nil
 }
 
 func hash(s string) string {

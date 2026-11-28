@@ -255,3 +255,14 @@ docs/                   实施证据、验收边界与历史设计
 当前设备的联网切换布局未匹配，且没有可用 BlueZ 控制器，这两项保持禁用。
 完整功能、冲突处理、局限与离线验证见
 [develop 设备扩展](docs/DEVELOP_DEVICE_EXTENSIONS.md)。
+
+## 目录说明（2026-11 集成版之后）
+
+- `cmd/airsim-integrated/`：**实际运行的单进程实现**（DJ4G-Agent），
+  包含 agent/网关接入/TLS/兼容层/录音/云端命令与媒体/推送/来电短信推送/语音路由守护。
+- `internal/gatewayd/`：AirSIM 网关（由原 `cmd/airsim-mu300d` 迁入，`cmd/airsim-mu300d`
+  保留独立入口用于对照构建）。
+- `internal/cloudagent/`：原大疆 cloud-agent 源码（8576 推送注册/状态，进程内运行）。
+- `components/`：早期各自独立进程的源码（dj4g-agent、mu300voice、airsimtls、api-shim、
+  recorder、relay-shim、cloud-media）。**仅作历史参考**，运行代码以 `cmd/airsim-integrated` 为准；
+  两者如需同步修改请先确认再动。

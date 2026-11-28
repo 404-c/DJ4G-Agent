@@ -606,17 +606,6 @@ func sendSMSLocal(number, message string, logger *log.Logger) (map[string]any, e
 	return result, nil
 }
 
-func readJSONFile(path string) (map[string]any, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var out map[string]any
-	err = json.Unmarshal(raw, &out)
-	return out, err
-}
-
-// 把 /v2/events/call 里的 call_uuid / call_secret 落盘，供设备侧云端媒体桥使用。
 func recordCloudMedia(path string, body []byte, logger *log.Logger) {
 	if path != "/v2/events/call" || len(body) == 0 {
 		return
