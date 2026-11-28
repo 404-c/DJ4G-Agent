@@ -219,14 +219,20 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	}
 	defer pcm.Close()
 	logger.Printf("pcm ready")
-	// 里程碑帧可能被 relay 丢掉个别帧（实测 ACTIVE 偶发丢失 → App 不从云端
-	// 媒体状态机激活 → 下行 0 帧）。PCM 就绪后再补发 2 秒 ACTIVE（幂等），
-	// 确保 App 一定进入通话状态。
+	// 里程碑帧可能被 relay 丢掉，或 App 的 media peer 在帧发出后才建立
+	// （来电接听时 PEER_CONNECTED/OWNER_CLAIMED 晚于首轮帧）。PCM 就绪后
+	// 连续 3 秒每 250ms 重发整组里程碑（幂等），确保新 peer 一定拿到完整序列。
 	go func() {
-		deadline := time.Now().Add(2 * time.Second)
+		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
-			time.Sleep(300 * time.Millisecond)
-			wsText(ws, "active")
+			time.Sleep(250 * time.Millisecond)
+			for _, m := range []string{"answer_ok", "pcm_listening", "active", "pcm_ready"} {
+				wsText(ws, m)
+				time.Sleep(20 * time.Millisecond)
+			}
+			if downlinkStarted.Load() {
+				wsText(ws, "pcm_first_frame")
+			}
 		}
 	}()
 
