@@ -232,6 +232,10 @@ func (b *callBook) update(calls []liveCall) {
 			c.ID = fmt.Sprintf("mu300-at%d-%d-%d", c.Index, time.Now().UnixMilli(), b.seq)
 			b.seen[id] = &c
 			changed = true
+			// 新来电：触发云端 VoIP 推送（CallKit 锁屏来电）。
+			if c.Direction == "incoming" && (c.State == "incoming" || c.State == "ringing" || c.State == "waiting") {
+				go pushIncomingCall(c.ID, c.Number)
+			}
 		}
 	}
 	if b.miss == nil {
