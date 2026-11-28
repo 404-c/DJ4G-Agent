@@ -801,6 +801,17 @@ func (s *server) handleControl(action string) http.HandlerFunc {
 			}
 			// 云端模式对呼出电话也会发一次 answer；对正在拨号的呼出发 ATA
 			// 会得到 NO CARRIER 并把呼叫打断（表现为「打不了电话」）。
+			// 但「接听来源」必须记录：云端媒体桥靠它判断是否接管音频管道，
+			// 呼出时若留下上一通 VoWLAN 的来源，云端就会让出管道导致没声音。
+			source := "vowlan"
+			if strings.EqualFold(r.Header.Get("X-AirSIM-Command-Source"), "cloud") {
+				source = "cloud"
+			}
+			_ = os.WriteFile("/run/airsim-answer-source", []byte(source), 0644)
+			if source == "cloud" {
+				_ = os.Remove("/run/airsim-audio-host")
+			}
+			log.Printf("answer source=%s call=%s", source, in.CallID)
 			if st := s.callStatusPayload(); st != nil {
 				if rec, ok := st["active"].(callRecord); ok && rec.Direction == "outgoing" {
 					log.Printf("answer %s skipped: outgoing call state=%s", in.CallID, rec.State)
@@ -809,20 +820,7 @@ func (s *server) handleControl(action string) http.HandlerFunc {
 				}
 			}
 		}
-		// 记录接听来源：局域网（App 直接打网关）还是云端（relay 命令经 fast poller 下发）。
-		// 云端媒体桥据此决定是否接管音频管道，避免和 VoWLAN 的 App PCM 抢同一个端点。
-		source := "vowlan"
-		if strings.EqualFold(r.Header.Get("X-AirSIM-Command-Source"), "cloud") {
-			source = "cloud"
-		}
 		if action == "answer" {
-			_ = os.WriteFile("/run/airsim-answer-source", []byte(source), 0644)
-			if source == "cloud" {
-				// 云端接听说明 iPhone 不是音频宿主：清掉上一通遗留的 host 标志，
-				// 否则云端媒体桥会误判为 VoWLAN 而让路，导致没声音。
-				_ = os.Remove("/run/airsim-audio-host")
-			}
-			log.Printf("answer source=%s call=%s", source, in.CallID)
 			// 接听前先拉起 UAC 预热：采集从接通瞬间开始，避免开头几百毫秒丢失。
 			go func() {
 				req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:8598/prewarm", nil)

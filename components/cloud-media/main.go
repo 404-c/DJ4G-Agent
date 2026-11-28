@@ -617,9 +617,13 @@ func bridgeShouldTakePCM(logger *log.Logger) bool {
 		logger.Printf("iPhone registered as audio host; bridge yields PCM")
 		return false
 	}
-	if src, err := os.ReadFile("/run/airsim-answer-source"); err == nil && strings.TrimSpace(string(src)) == "vowlan" {
-		logger.Printf("answered via VoWLAN; bridge yields PCM")
-		return false
+	// 接听来源同样带时效：否则上一通 VoWLAN 留下的信号会让后面的云端通话
+	// 一直让出音频管道（表现为云端“模块未确认接听”、没有声音）。
+	if fi, err := os.Stat("/run/airsim-answer-source"); err == nil && time.Since(fi.ModTime()) < 5*time.Minute {
+		if src, err := os.ReadFile("/run/airsim-answer-source"); err == nil && strings.TrimSpace(string(src)) == "vowlan" {
+			logger.Printf("answered via VoWLAN; bridge yields PCM")
+			return false
+		}
 	}
 	return true
 }
