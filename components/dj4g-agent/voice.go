@@ -736,7 +736,7 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	id := "mu300-at-out"
 	deadline := time.Now().Add(800 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		time.Sleep(300 * time.Millisecond)
+		// 先查一次再睡：ATD 返回后 CLCC 通常已能看到呼出，白等 300ms 纯属延迟。
 		raw, err := s.hc.at("AT+CLCC", 3000)
 		if err != nil {
 			continue
@@ -747,6 +747,9 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 				deadline = time.Now()
 				break
 			}
+		}
+		if time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
 		}
 	}
 	// 让通话簿登记这通电话，取回它分配的唯一 id；App 之后在 /api/calls/status
@@ -766,7 +769,7 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 		if recordID != "" {
 			break
 		}
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
 	if recordID == "" {
 		recordID = id
