@@ -68,12 +68,18 @@ func pushIncomingSMS(m *smsMessage) {
 		body, _ := json.Marshal(payload)
 		client := &http.Client{Timeout: 12 * time.Second}
 		url := strings.TrimRight(reg.RelayURL, "/") + "/v1/events/sms"
-		resp, err := client.Post(url, "application/json", bytes.NewReader(body))
-		if err != nil {
-			log.Printf("sms push failed: %v", err)
+		for attempt := 0; attempt < 3; attempt++ {
+			if attempt > 0 {
+				time.Sleep(time.Duration(1<<attempt) * time.Second)
+			}
+			resp, err := client.Post(url, "application/json", bytes.NewReader(body))
+			if err != nil {
+				log.Printf("sms push attempt %d failed: %v", attempt+1, err)
+				continue
+			}
+			resp.Body.Close()
+			log.Printf("sms push -> %d (%s)", resp.StatusCode, fmt.Sprintf("%s", truncate(m.Content, 24)))
 			return
 		}
-		defer resp.Body.Close()
-		log.Printf("sms push -> %d (%s)", resp.StatusCode, fmt.Sprintf("%s", truncate(m.Content, 24)))
 	}()
 }

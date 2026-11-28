@@ -81,12 +81,18 @@ func pushIncomingCall(callID, number string) {
 		body, _ := json.Marshal(payload)
 		client := &http.Client{Timeout: 12 * time.Second}
 		url := strings.TrimRight(reg.RelayURL, "/") + "/v2/events/call"
-		resp, err := client.Post(url, "application/json", bytes.NewReader(body))
-		if err != nil {
-			log.Printf("call push failed: %v", err)
+		for attempt := 0; attempt < 3; attempt++ {
+			if attempt > 0 {
+				time.Sleep(time.Duration(1<<attempt) * time.Second)
+			}
+			resp, err := client.Post(url, "application/json", bytes.NewReader(body))
+			if err != nil {
+				log.Printf("call push attempt %d failed: %v", attempt+1, err)
+				continue
+			}
+			resp.Body.Close()
+			log.Printf("incoming call push -> %d (%s)", resp.StatusCode, number)
 			return
 		}
-		defer resp.Body.Close()
-		log.Printf("incoming call push -> %d (%s)", resp.StatusCode, number)
 	}()
 }

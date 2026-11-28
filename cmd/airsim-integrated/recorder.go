@@ -95,6 +95,10 @@ func (r *recorder) stop() (string, error) {
 	}
 	_ = os.Remove(s.base + ".uplink.raw")
 	_ = os.Remove(s.base + ".downlink.raw")
+	if path == "" {
+		log.Printf("recording skipped (no audio)")
+		return "", nil
+	}
 	r.mu.Lock()
 	r.lastPath = path
 	r.mu.Unlock()
@@ -373,6 +377,12 @@ func mixWAV(base string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if upInfo.Size() == 0 && downInfo.Size() == 0 {
+		// 整段没有任何音频（未接通/空会话）：不生成 44 字节的空 WAV。
+		_ = os.Remove(base + ".uplink.raw")
+		_ = os.Remove(base + ".downlink.raw")
+		return "", nil
+	}
 	frames := max(upInfo.Size(), downInfo.Size()) / 2
 	if frames > int64(^uint32(0)-36)/4 {
 		return "", errors.New("recording exceeds WAV size limit")
@@ -467,6 +477,12 @@ func writeMonoFromRaw(path, rawPath string) {
 func writeMonoFromRawGain(path, rawPath string, gain int) {
 	raw, err := os.ReadFile(rawPath)
 	if err != nil {
+		return
+	}
+	// 没有音频数据（未接通/无会话）时不生成 44 字节的空 WAV，
+	// 避免录音目录堆满无效文件。
+	if len(raw) == 0 {
+		_ = os.Remove(rawPath)
 		return
 	}
 	if gain > 1 {
