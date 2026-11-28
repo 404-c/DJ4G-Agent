@@ -88,8 +88,12 @@ func httpServer(addr, target string, tlsCfg *tls.Config) *http.Server {
 	inner := makeProxy(target)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w, code: 200}
+		start := time.Now()
 		inner.ServeHTTP(rec, r)
-		log.Printf("%s %s %s -> %d", addr, r.Method, r.URL.Path, rec.code)
+		// 只在出错或慢请求时打日志：App 会高频轮询，成功请求全记会刷爆 logread。
+		if rec.code >= 400 || time.Since(start) > 2*time.Second {
+			log.Printf("%s %s %s -> %d (%s)", addr, r.Method, r.URL.Path, rec.code, time.Since(start))
+		}
 	})
 	srv := &http.Server{
 		Addr:              addr,
@@ -105,7 +109,6 @@ func httpServer(addr, target string, tlsCfg *tls.Config) *http.Server {
 			log.Fatalf("%s: %v", addr, err)
 		}
 	}()
-	time.Sleep(2 * time.Second)
 	log.Printf("airsim-tls: HTTPS %s -> %s", addr, target)
 	return srv
 }

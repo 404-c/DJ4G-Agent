@@ -423,7 +423,11 @@ func (a *agent) routes(logger *log.Logger) http.Handler {
 		a.debug.add("http", "request/response", request.Method+" "+request.URL.RequestURI(),
 			"request:\n"+requestBody+"\nresponse:\n"+responseBody,
 			fields)
-		logger.Printf("%s %s %s", request.Method, request.URL.Path, duration)
+		// App 每秒会轮询多次 /api/push/status；成功且快速的请求不写日志，
+		// 避免刷爆系统日志（只保留错误与慢请求）。
+		if capturedResponse.status >= 400 || duration > time.Second {
+			logger.Printf("%s %s %s -> %d", request.Method, request.URL.Path, duration, capturedResponse.status)
+		}
 	})
 }
 
