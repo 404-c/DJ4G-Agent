@@ -35,3 +35,9 @@ airsim-cloud-agent 8576
 - 服务号（10086）在通话列表显示「SIM 未记录」（App infoLine 逻辑）
 - 详情页「SIM 1」重复一行
 - 挂断时偶发「Agent 未确认通话已结束」提示（通话已正常结束，约 0.3s 确认竞态）
+
+## 架构合并（2026-11-28）
+
+mu300voice 已合并进 dj4g-agent：单进程同时监听 7577（AT/短信）与 8575（App 协议），
+AT 走进程内直连，不再有 HTTP 跳转。`/etc/init.d/mu300voice` 已 stop+disable，
+`/root/rollback-to-dj4g.sh` 已同步更新为合并版。
