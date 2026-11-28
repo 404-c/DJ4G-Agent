@@ -30,3 +30,16 @@ scp airsimd root@192.168.31.1:/tmp/airsimd-new
 ```sh
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o <名字> .
 ```
+
+## 云端 relay 端口（19446）防火墙
+
+`/etc/init.d/airsim-relay-shim` 的 `sync_firewall()` 维护 `AIRSIM_SHIM` 链，
+只放行 127.0.0.1、路由器自身、当前 WAN IP。**必须再加局域网段**，
+否则在家连 Wi-Fi 时 App 走云端模式（relay_url = airsim.example.com:19446，
+局域网 DNS 解析到 192.168.31.1）会被 DROP：
+
+```sh
+iptables -A AIRSIM_SHIM -s 192.168.31.0/24 -j ACCEPT
+```
+
+已写入 init 脚本，重启保留。
