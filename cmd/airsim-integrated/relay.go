@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/gorilla/websocket"
 	"io"
 	"log"
 	"net"
@@ -137,6 +138,9 @@ func runRelay() {
 		log.Fatalf("listen: %v", err)
 	}
 	go fastCommandPoller(logger)
+	// WebSocket 命令通道：relay 有新命令立刻推送，省掉最多 150ms 轮询延迟；
+	// HTTP 轮询保留为断线兜底。
+	go commandSocketLoop(logger)
 
 	logger.Printf("relay-shim listening on %s -> %s", *listen, base)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
@@ -359,8 +363,9 @@ func commandSeen(id string) bool {
 func fastCommandPoller(logger *log.Logger) {
 	client := &http.Client{Timeout: 8 * time.Second}
 	for {
-		// 150ms 轮询：云端拨号/接听/挂断命令的下发延迟进一步压到 0.15 秒。
-		time.Sleep(150 * time.Millisecond)
+		// WebSocket 命令通道为主（即时下发）；HTTP 轮询降为 500ms 兜底，
+		// 覆盖 WS 断线重连期间以及 relay 未推送的历史命令。
+		time.Sleep(500 * time.Millisecond)
 
 		// 始终轮询：呼出（dial）发生在通话建立之前，没有 creds 文件也得能拉到命令。
 		var push struct {
@@ -404,111 +409,123 @@ func fastCommandPoller(logger *log.Logger) {
 			continue
 		}
 		for _, cmd := range out.Commands {
-			typ, _ := cmd["type"].(string)
-			id, _ := cmd["command_id"].(string)
-			// relay 在没收到 complete 时会重复投递同一条命令；
-			// 同一条只执行一次，否则重复 ATA 会把已接通的通话打断。
-			if id != "" && commandSeen(id) {
-				completeCommand(client, push.DeviceID, push.DeviceSecret, agentID, id, logger)
-				continue
+			handleRelayCommand(cmd, client, pushIdentity{DeviceID: push.DeviceID, DeviceSecret: push.DeviceSecret}, agentID, logger)
+		}
+
+	}
+}
+
+// pushIdentity 是 relay 命令执行所需的设备凭据。
+type pushIdentity struct {
+	DeviceID     string
+	DeviceSecret string
+}
+
+// handleRelayCommand 执行一条 relay 命令（HTTP 轮询与 WebSocket 下发共用）。
+func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdentity, agentID string, logger *log.Logger) {
+	typ, _ := cmd["type"].(string)
+	id, _ := cmd["command_id"].(string)
+	// relay 在没收到 complete 时会重复投递同一条命令；
+	// 同一条只执行一次，否则重复 ATA 会把已接通的通话打断。
+	if id != "" && commandSeen(id) {
+		completeCommand(client, push.DeviceID, push.DeviceSecret, agentID, id, logger)
+		return
+	}
+	switch typ {
+	case "call_control":
+		act, _ := cmd["action"].(string)
+		cid, _ := cmd["call_id"].(string)
+		uuid, _ := cmd["call_uuid"].(string)
+		// relay 的 call 对象里带的是 App 侧通话身份（outgoing-<uuid>）；
+		// 顶层 call_id 可能是模组本地的 mu300-at1-...，用它补报状态 App 匹配不上。
+		if c, ok := cmd["call"].(map[string]any); ok {
+			if v, _ := c["call_id"].(string); v != "" {
+				cid = v
 			}
-			switch typ {
-			case "call_control":
-				act, _ := cmd["action"].(string)
-				cid, _ := cmd["call_id"].(string)
-				uuid, _ := cmd["call_uuid"].(string)
-				// relay 的 call 对象里带的是 App 侧通话身份（outgoing-<uuid>）；
-				// 顶层 call_id 可能是模组本地的 mu300-at1-...，用它补报状态 App 匹配不上。
-				if c, ok := cmd["call"].(map[string]any); ok {
-					if v, _ := c["call_id"].(string); v != "" {
-						cid = v
+			if v, _ := c["call_uuid"].(string); v != "" {
+				uuid = v
+			}
+			logger.Printf("call_control %s: relay call_id=%v uuid=%v gen=%v", act, c["call_id"], c["call_uuid"], c["generation"])
+		}
+		var gen uint64
+		if v, ok := cmd["generation"].(float64); ok {
+			gen = uint64(v)
+		}
+		res, err := execCallAction(act, cid, logger)
+		if err != nil {
+			completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "failed", nil, err.Error(), logger)
+		} else {
+			// 先补 call-state 再完成命令：App 对 end 的确认逻辑是
+			// 「收到 Agent 的终态」才算成功。之前先 complete 再异步发
+			// call-state，终态晚到 600ms，App 直接报「Agent 未确认」。
+			if uuid == "" {
+				// 命令里没带 call_uuid 时，用云端媒体凭据文件里的当前通话身份。
+				if raw, e := os.ReadFile("/run/airsim-cloud-media.json"); e == nil {
+					var c struct {
+						CallID   string `json:"call_id"`
+						CallUUID string `json:"call_uuid"`
 					}
-					if v, _ := c["call_uuid"].(string); v != "" {
-						uuid = v
-					}
-					logger.Printf("call_control %s: relay call_id=%v uuid=%v gen=%v", act, c["call_id"], c["call_uuid"], c["generation"])
-				}
-				var gen uint64
-				if v, ok := cmd["generation"].(float64); ok {
-					gen = uint64(v)
-				}
-				res, err := execCallAction(act, cid, logger)
-				if err != nil {
-					completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "failed", nil, err.Error(), logger)
-				} else {
-					// 先补 call-state 再完成命令：App 对 end 的确认逻辑是
-					// 「收到 Agent 的终态」才算成功。之前先 complete 再异步发
-					// call-state，终态晚到 600ms，App 直接报「Agent 未确认」。
-					if uuid == "" {
-						// 命令里没带 call_uuid 时，用云端媒体凭据文件里的当前通话身份。
-						if raw, e := os.ReadFile("/run/airsim-cloud-media.json"); e == nil {
-							var c struct {
-								CallID   string `json:"call_id"`
-								CallUUID string `json:"call_uuid"`
-							}
-							if json.Unmarshal(raw, &c) == nil && c.CallUUID != "" {
-								uuid = c.CallUUID
-								if cid == "" {
-									cid = c.CallID
-								}
-							}
-						}
-					}
-					if uuid != "" {
-						phase := "ended"
-						if act == "answer" {
-							phase = "active"
-						}
-						postCallState(push, agentID, cid, uuid, gen, phase, logger)
-					}
-					if act == "end" || act == "reject" {
-						if res == nil {
-							res = map[string]any{}
-						}
-						for k, v := range endConfirmation(logger) {
-							res[k] = v
-						}
-					}
-					completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "completed", res, "", logger)
-				}
-			case "dial":
-				number, _ := cmd["number"].(string)
-				res, err := dialLocal(number, logger)
-				if err != nil {
-					completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "failed", nil, err.Error(), logger)
-				} else {
-					completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "completed", res, "", logger)
-					// 原版 agent 在 dial 命令里拿到云通话凭据后立即启动云端媒体；
-					// 不写这份凭据，呼出电话就没有云端音频通路。
-					if c, ok := cmd["call"].(map[string]any); ok {
-						dir, _ := c["direction"].(string)
-						uuid, _ := c["call_uuid"].(string)
-						secret, _ := c["call_secret"].(string)
-						cid, _ := c["call_id"].(string)
-						if dir == "outgoing" && uuid != "" && secret != "" {
-							// 云端桥要拿本地 call_id 去轮询通话状态：relay 侧是
-							// outgoing-<uuid>，和模组本地的 mu300-at1-... 对不上，
-							// 会导致桥永远等不到 active、App 卡在「等待确认接听」。
-							if localID, _ := res["call_id"].(string); localID != "" {
-								cid = localID
-							}
-							writeCloudMediaCreds(cid, uuid, secret, logger)
+					if json.Unmarshal(raw, &c) == nil && c.CallUUID != "" {
+						uuid = c.CallUUID
+						if cid == "" {
+							cid = c.CallID
 						}
 					}
 				}
-			case "send_sms":
-				number, _ := cmd["number"].(string)
-				message, _ := cmd["message"].(string)
-				res, err := sendSMSLocal(number, message, logger)
-				if err != nil {
-					completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "failed", nil, err.Error(), logger)
-				} else {
-					completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "completed", res, "", logger)
+			}
+			if uuid != "" {
+				phase := "ended"
+				if act == "answer" {
+					phase = "active"
 				}
-			default:
-				logger.Printf("fast poll: unhandled command type=%s id=%s", typ, id)
+				postCallState(push, agentID, cid, uuid, gen, phase, logger)
+			}
+			if act == "end" || act == "reject" {
+				if res == nil {
+					res = map[string]any{}
+				}
+				for k, v := range endConfirmation(logger) {
+					res[k] = v
+				}
+			}
+			completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "completed", res, "", logger)
+		}
+	case "dial":
+		number, _ := cmd["number"].(string)
+		res, err := dialLocal(number, logger)
+		if err != nil {
+			completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "failed", nil, err.Error(), logger)
+		} else {
+			completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "completed", res, "", logger)
+			// 原版 agent 在 dial 命令里拿到云通话凭据后立即启动云端媒体；
+			// 不写这份凭据，呼出电话就没有云端音频通路。
+			if c, ok := cmd["call"].(map[string]any); ok {
+				dir, _ := c["direction"].(string)
+				uuid, _ := c["call_uuid"].(string)
+				secret, _ := c["call_secret"].(string)
+				cid, _ := c["call_id"].(string)
+				if dir == "outgoing" && uuid != "" && secret != "" {
+					// 云端桥要拿本地 call_id 去轮询通话状态：relay 侧是
+					// outgoing-<uuid>，和模组本地的 mu300-at1-... 对不上，
+					// 会导致桥永远等不到 active、App 卡在「等待确认接听」。
+					if localID, _ := res["call_id"].(string); localID != "" {
+						cid = localID
+					}
+					writeCloudMediaCreds(cid, uuid, secret, logger)
+				}
 			}
 		}
+	case "send_sms":
+		number, _ := cmd["number"].(string)
+		message, _ := cmd["message"].(string)
+		res, err := sendSMSLocal(number, message, logger)
+		if err != nil {
+			completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "failed", nil, err.Error(), logger)
+		} else {
+			completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "completed", res, "", logger)
+		}
+	default:
+		logger.Printf("fast poll: unhandled command type=%s id=%s", typ, id)
 	}
 }
 
@@ -701,11 +718,7 @@ func proxyWebSocket(w http.ResponseWriter, r *http.Request, upHost string, logge
 }
 
 // postCallState 用命令自带的身份向 relay 补报通话状态，消除界面与音频的延迟。
-func postCallState(push struct {
-	DeviceID     string `json:"device_id"`
-	DeviceSecret string `json:"device_secret"`
-	AgentID      string `json:"android_agent_id"`
-}, agentID, callID, callUUID string, generation uint64, phase string, logger *log.Logger) {
+func postCallState(push pushIdentity, agentID, callID, callUUID string, generation uint64, phase string, logger *log.Logger) {
 	body, _ := json.Marshal(map[string]any{
 		"agent_id": agentID, "event": "call_state",
 		"device_id": push.DeviceID, "device_secret": push.DeviceSecret,
@@ -752,11 +765,7 @@ func postCallState(push struct {
 }
 
 // postCallStateOnce 发送一次 call-state；与 postCallState 共用身份拼装逻辑。
-func postCallStateOnce(push struct {
-	DeviceID     string `json:"device_id"`
-	DeviceSecret string `json:"device_secret"`
-	AgentID      string `json:"android_agent_id"`
-}, agentID, callID, callUUID string, generation uint64, phase string, logger *log.Logger) {
+func postCallStateOnce(push pushIdentity, agentID, callID, callUUID string, generation uint64, phase string, logger *log.Logger) {
 	body, _ := json.Marshal(map[string]any{
 		"agent_id": agentID, "event": "call_state",
 		"device_id": push.DeviceID, "device_secret": push.DeviceSecret,
@@ -800,4 +809,83 @@ func writeCloudMediaCreds(callID, callUUID, secret string, logger *log.Logger) {
 		return
 	}
 	logger.Printf("cloud media creds (outgoing): call=%s uuid=%s", callID, callUUID)
+}
+
+// commandSocketLoop 通过 relay 的 WebSocket 命令通道接收命令（即时下发）。
+// 连接参数与 cloud-agent 相同：Authorization: Bearer <device_secret>，路径带 agent_id。
+func commandSocketLoop(logger *log.Logger) {
+	backoff := 3 * time.Second
+	for {
+		var push struct {
+			DeviceID     string `json:"device_id"`
+			DeviceSecret string `json:"device_secret"`
+			AgentID      string `json:"android_agent_id"`
+		}
+		raw, err := os.ReadFile("/opt/airsim/data/push.json")
+		if err != nil || json.Unmarshal(raw, &push) != nil || push.DeviceID == "" || push.DeviceSecret == "" {
+			time.Sleep(5 * time.Second)
+			continue
+		}
+		agentID := push.AgentID
+		if agentID == "" {
+			agentID = "mu300-kHoOhtmKQ3kifVRLt_WC3A"
+		}
+		url := "wss://118.178.109.247/v2/devices/" + url.PathEscape(push.DeviceID) +
+			"/commands/connect?agent_id=" + url.QueryEscape(agentID)
+		h := http.Header{}
+		h.Set("Authorization", "Bearer "+push.DeviceSecret)
+		dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+		conn, _, err := dialer.Dial(url, h)
+		if err != nil {
+			logger.Printf("command ws: dial failed: %v (retry %s)", err, backoff)
+			time.Sleep(backoff)
+			if backoff < 60*time.Second {
+				backoff *= 2
+			}
+			continue
+		}
+		backoff = 3 * time.Second
+		logger.Printf("command ws: connected")
+		client := &http.Client{Timeout: 20 * time.Second}
+		stop := make(chan struct{})
+		go func() {
+			ticker := time.NewTicker(20 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-ticker.C:
+					if err := conn.WriteControl(websocket.PingMessage, []byte("keepalive"), time.Now().Add(5*time.Second)); err != nil {
+						_ = conn.Close()
+						return
+					}
+				}
+			}
+		}()
+		conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+		conn.SetPongHandler(func(string) error {
+			conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+			return nil
+		})
+		for {
+			_, payload, err := conn.ReadMessage()
+			if err != nil {
+				break
+			}
+			conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+			var cmd map[string]any
+			if json.Unmarshal(payload, &cmd) != nil || cmd["type"] == nil {
+				continue
+			}
+			go handleRelayCommand(cmd, client, pushIdentity{DeviceID: push.DeviceID, DeviceSecret: push.DeviceSecret}, agentID, logger)
+		}
+		close(stop)
+		_ = conn.Close()
+		logger.Printf("command ws: disconnected, reconnect in %s", backoff)
+		time.Sleep(backoff)
+		if backoff < 60*time.Second {
+			backoff *= 2
+		}
+	}
 }
