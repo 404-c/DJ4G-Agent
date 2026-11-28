@@ -126,9 +126,21 @@ func main() {
 				if json.Unmarshal(body, &payload) == nil {
 					if _, ok := payload["relay_url"]; ok {
 						payload["relay_url"] = "https://airsim.example.com:19446"
-						if nb, err := json.Marshal(payload); err == nil {
-							body = nb
-						}
+					}
+					// 云端 agent 的注册是整体替换：App 注册 APNs token 时不带
+					// android_device_name，会把网关注册的名字清空，App 就只能
+					// 显示兜底的「Android 手机」。这里统一补上设备身份字段。
+					if v, _ := payload["android_device_name"].(string); strings.TrimSpace(v) == "" {
+						payload["android_device_name"] = "DJ-4G"
+					}
+					if v, _ := payload["android_manufacturer"].(string); strings.TrimSpace(v) == "" {
+						payload["android_manufacturer"] = "ZTE"
+					}
+					if v, _ := payload["android_model"].(string); strings.TrimSpace(v) == "" {
+						payload["android_model"] = "MU300"
+					}
+					if nb, err := json.Marshal(payload); err == nil {
+						body = nb
 					}
 				}
 			}
