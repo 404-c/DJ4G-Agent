@@ -28,7 +28,7 @@ func runRelay() {
 	tlsKey := fs.String("tls-key", "/etc/acme/airsim.example.com_ecc/airsim.example.com.key", "TLS private key")
 	upstream := fs.String("upstream", "https://118.178.109.247", "relay base URL")
 	logPath := fs.String("log", "/root/airsim-relay-shim.log", "request log")
-	slot := fs.String("slot", "SIM 1", "sim_slot value to inject when missing")
+	slot := fs.String("slot", "DJ-4G", "sim_slot value to inject when missing")
 	_ = fs.Parse(nil)
 
 	lf, err := os.OpenFile(*logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
@@ -166,7 +166,7 @@ func injectHeartbeat(body []byte) ([]byte, bool) {
 		phone = mu300Phone()
 	}
 	slot := map[string]any{
-		"id": "sim1", "label": "SIM 1", "number": phone,
+		"id": "sim1", "label": "DJ-4G", "number": phone,
 		"default": true, "slot_index": 0,
 		"is_default_voice": true, "is_default_sms": true,
 	}

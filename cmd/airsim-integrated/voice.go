@@ -580,7 +580,7 @@ func toSMS(app *hideckSMS) smsItem {
 	item := smsItem{
 		Sender: sender, Content: app.Content, Timestamp: normalizeTS(app.Timestamp),
 		DeliveryID: smsDeliveryID(app.ID, sender, app.Timestamp, app.Content, direction), Direction: direction,
-		SimSlot: "SIM 1", AgentID: localAgentID,
+		SimSlot: "DJ-4G", AgentID: localAgentID,
 	}
 	if m := smsCode.FindStringSubmatch(app.Content); m != nil {
 		item.Code = m[1]
