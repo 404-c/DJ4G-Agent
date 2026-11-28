@@ -61,6 +61,7 @@ func pushIncomingSMS(m *smsMessage) {
 			"sender":        m.Sender,
 			"content":       m.Content,
 			"timestamp":     ts,
+			"sim_slot":      "DJ-4G",
 		}
 		if code != "" {
 			payload["code"] = code

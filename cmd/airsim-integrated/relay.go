@@ -167,7 +167,7 @@ func injectHeartbeat(body []byte) ([]byte, bool) {
 	}
 	slot := map[string]any{
 		"id": "sim1", "label": "DJ-4G", "number": phone,
-		"default": true, "slot_index": 0,
+		"default": true,
 		"is_default_voice": true, "is_default_sms": true,
 	}
 	if sig, ok := moduleSignalForHeartbeat(); ok {
