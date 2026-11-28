@@ -233,7 +233,9 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	errCh := make(chan error, 2)
 
 	// 手机上行帧进队列；没帧时由发送节拍补静音。
-	upCh := make(chan []byte, 64)
+	// 上行只保留少量最新帧：网络抖动会让手机帧成串到达，若逐帧排队发送
+	// 会累积成数百毫秒甚至 1 秒的延迟（听感就是“非常卡”）。实时优先。
+	upCh := make(chan []byte, 4)
 	var sentFirstDownlink atomic.Bool
 	go func() {
 		for {
@@ -253,9 +255,20 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 			}
 			cp := make([]byte, len(data))
 			copy(cp, data)
-			select {
-			case upCh <- cp:
-			default:
+			for {
+				select {
+				case upCh <- cp:
+					cp = nil
+				default:
+				}
+				if cp == nil {
+					break
+				}
+				// 队列满：丢最旧的一帧再塞新帧（实时优先）。
+				select {
+				case <-upCh:
+				default:
+				}
 			}
 		}
 	}()
@@ -268,21 +281,29 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 		// 云端模式下 App 在收到下行前不会发送上行帧，模组 DSP 会一直不打开。
 		// 通话头 3 秒注入低电平正弦音，把语音通路唤醒。
 		toneFrames := 0
-		const toneLimit = 150 // 150 * 20ms = 3s
+		const toneLimit = 100 // 100 * 20ms = 2s
 		for {
 			select {
 			case <-ticker.C:
-				frame := silence
-				select {
-				case f := <-upCh:
-					frame = f
-				default:
+				var frame []byte
+				// 清空队列，只保留最新帧：队列为空才补静音。
+			drain:
+				for {
+					select {
+					case f := <-upCh:
+						frame = f
+					default:
+						break drain
+					}
+				}
+				if frame == nil {
+					frame = silence
 				}
 				if toneFrames < toneLimit {
 					if f, ok := <-upCh; ok {
 						frame = f
 					} else {
-						frame = makeToneFrame(toneFrames, 800)
+						frame = makeToneFrame(toneFrames, 2)
 					}
 					toneFrames++
 				}
