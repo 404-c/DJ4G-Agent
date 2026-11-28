@@ -304,7 +304,7 @@ var (
 func mu300Hardware() (string, string) {
 	hwMu.Lock()
 	defer hwMu.Unlock()
-	if time.Since(hwAt) < 10*time.Minute {
+	if time.Since(hwAt) < 30*time.Second {
 		return hwMfr, hwMdl
 	}
 	client := &http.Client{Timeout: 2 * time.Second}

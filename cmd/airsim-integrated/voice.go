@@ -83,7 +83,7 @@ func lastLineValue(raw string) string {
 func (c *hideck) deviceInfo() devInfo {
 	c.infoMu.Lock()
 	defer c.infoMu.Unlock()
-	if c.info.imei != "" && time.Since(c.infoAt) < 10*time.Minute {
+	if c.info.imei != "" && time.Since(c.infoAt) < 30*time.Second {
 		return c.info
 	}
 	var d devInfo
@@ -170,7 +170,7 @@ func parseCNUM(raw string) string {
 func (c *hideck) number() string {
 	c.numMu.Lock()
 	defer c.numMu.Unlock()
-	if c.numVal != "" && time.Since(c.numAt) < 5*time.Minute {
+	if c.numVal != "" && time.Since(c.numAt) < 30*time.Second {
 		return c.numVal
 	}
 	if raw, err := c.at("AT+CNUM", 2000); err == nil {
