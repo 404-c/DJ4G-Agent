@@ -216,6 +216,16 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	}
 	defer pcm.Close()
 	logger.Printf("pcm ready")
+	// 里程碑帧可能被 relay 丢掉个别帧（实测 ACTIVE 偶发丢失 → App 不从云端
+	// 媒体状态机激活 → 下行 0 帧）。PCM 就绪后再补发 2 秒 ACTIVE（幂等），
+	// 确保 App 一定进入通话状态。
+	go func() {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			time.Sleep(300 * time.Millisecond)
+			wsText(ws, "active")
+		}
+	}()
 
 	rec := newCloudRecorder()
 	defer rec.finish(logger)

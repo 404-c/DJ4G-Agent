@@ -197,6 +197,7 @@ func parseCLCC(resp string) []liveCall {
 
 type callBook struct {
 	mu      sync.Mutex
+	forced  map[string]time.Time
 	history []callRecord
 	seen    map[string]*liveCall
 	miss    map[string]int
@@ -236,6 +237,11 @@ func (b *callBook) update(calls []liveCall) {
 	changed := false
 	for i := range calls {
 		id := calls[i].id()
+		// 刚被用户挂断的呼叫：CLCC 可能残留几十毫秒，忽略它避免把
+		// 已结束的通话重新变成在途（App 会一直等不到终态）。
+		if t, ok := b.forced[id]; ok && time.Since(t) < 3*time.Second {
+			continue
+		}
 		present[id] = true
 		if prev, ok := b.seen[id]; ok {
 			if prev.State != calls[i].State || prev.Number != calls[i].Number {
@@ -312,6 +318,41 @@ func (b *callBook) update(calls []liveCall) {
 	if changed {
 		b.rev++
 	}
+}
+
+// forceEnd 用户显式挂断后立即结束在途通话：不依赖 2 秒的 CLCC 轮询，
+// 让 App 在命令 ACK 前就能从事件流看到终态，避免「Agent 未确认通话结束」。
+func (b *callBook) forceEnd() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.seen) == 0 {
+		return
+	}
+	ended := ts(time.Now())
+	for id, prev := range b.seen {
+		endID := prev.id()
+		var connected *string
+		if !prev.ConnectedAt.IsZero() {
+			v := ts(prev.ConnectedAt)
+			connected = &v
+		}
+		b.history = append(b.history, callRecord{
+			ID: endID, Index: prev.Index, Direction: prev.Direction, State: "ended",
+			Number: prev.Number, StartedAt: ts(prev.StartedAt), UpdatedAt: ended, EndedAt: &ended,
+			Missed: prev.State == "incoming", ConnectedAt: connected, AndroidID: endID,
+			SourceAgentID: localAgentID, SourceCallID: endID,
+		})
+		if len(b.history) > 30 {
+			b.history = b.history[len(b.history)-30:]
+		}
+		if b.forced == nil {
+			b.forced = map[string]time.Time{}
+		}
+		// 必须在删除 seen 之前记录，否则 update() 会把 CLCC 残留的呼叫重新加回来。
+		b.forced[id] = time.Now()
+		delete(b.seen, id)
+	}
+	b.rev++
 }
 
 // ack 删除 App 已经本地确认过的历史记录。ID 对不上就原样保留，
@@ -872,6 +913,10 @@ func (s *server) handleControl(action string) http.HandlerFunc {
 		}
 		if action == "answer" {
 			markAnswered(in.CallID)
+		}
+		if action == "hangup" || action == "reject" {
+			// App 挂断后要立刻看到终态，否则报「Agent 未确认通话结束」。
+			s.book.forceEnd()
 		}
 		log.Printf("%s %s ok (%s)", action, in.CallID, strings.TrimSpace(resp))
 		writeJSON(w, 200, map[string]any{field: true, "backend_id": in.CallID, "call_id": in.CallID})
