@@ -38,3 +38,22 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o dj4
 ```
 
 部署：替换 `/root/dj4g-agent`，`/etc/init.d/dj4g-agent restart`。
+
+## 合并说明（2026-11-28）
+
+原 `mu300voice`（App 协议层，8575）已合并进本进程：`voice.go` 复用同一条常驻串口，
+`hideck` 客户端的 HTTP 调用改为进程内直连（AT 透传、短信收发、删除）。
+
+一个进程同时监听：
+
+- `127.0.0.1:7577` — hideck 兼容的 AT/短信接口（保留兼容）
+- `127.0.0.1:8575` — App 协议（拨号/接听/挂断/通话簿/事件/媒体归属/推送代理）
+
+启动参数：
+
+```
+/root/dj4g-agent -listen 127.0.0.1:7577 -serial /dev/ttyUSB2 \
+  -at-bin /root/atcmd -voice-listen 127.0.0.1:8575 -phone +8613800000000
+```
+
+旧 `/etc/init.d/mu300voice` 已 stop + disable；`components/mu300voice` 仅作源码历史保留。

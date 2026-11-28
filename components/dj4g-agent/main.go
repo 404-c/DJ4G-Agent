@@ -25,11 +25,13 @@ import (
 )
 
 var (
-	listen = flag.String("listen", "0.0.0.0:7576", "listen address")
-	serial = flag.String("serial", "/dev/ttyUSB3", "AT serial device")
-	atBin  = flag.String("at-bin", "/root/atcmd", "AT helper binary")
-	device = flag.String("device", "DJ4G", "device id exposed to the voice bridge")
-	token  = "dj4g-local"
+	listen      = flag.String("listen", "0.0.0.0:7576", "listen address")
+	serial      = flag.String("serial", "/dev/ttyUSB3", "AT serial device")
+	atBin       = flag.String("at-bin", "/root/atcmd", "AT helper binary")
+	device      = flag.String("device", "DJ4G", "device id exposed to the voice bridge")
+	voiceListen = flag.String("voice-listen", "127.0.0.1:8575", "voice/App protocol listen address (merged mu300voice)")
+	phone       = flag.String("phone", "", "本机号码（用于 App 健康检查/身份）")
+	token       = "dj4g-local"
 )
 
 // ---------- AT（常驻串口 + URC 驱动） ----------
@@ -790,5 +792,7 @@ func main() {
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "count": len(db.list())})
 	})
+	// App 协议层（原 mu300voice）同进程启动，共用这条常驻串口。
+	go runVoiceServer(*voiceListen, *phone)
 	log.Fatal(http.ListenAndServe(*listen, mux))
 }
