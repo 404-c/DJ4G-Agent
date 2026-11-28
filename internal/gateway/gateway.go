@@ -221,7 +221,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/v1/health" {
 		w.Header().Set("Content-Type", "application/json")
 		capable, number, battery := g.agentIdentity(r.Context())
-		health := map[string]any{"ok": true, "version": 1, "transport": "vowlan", "agent_id": g.id, "identity_proof": Sign(key, "AIRSIM-HEALTH1\n"+nonce+"\n"+g.id), "canonical_call_ids": capable, "phone_number": number, "agent_kind": "standalone", "device_name": "AirSIM-DJ-4G", "manufacturer": "ZTE", "model": "MU300", "battery": map[string]any{"percent": 100, "charging": true, "observed_at_ms": time.Now().UnixMilli()}}
+		health := map[string]any{"ok": true, "version": 1, "transport": "vowlan", "agent_id": g.id, "identity_proof": Sign(key, "AIRSIM-HEALTH1\n"+nonce+"\n"+g.id), "canonical_call_ids": capable, "phone_number": number, "agent_kind": "standalone", "device_name": "DJ-4G", "manufacturer": "ZTE", "model": "MU300", "battery": map[string]any{"percent": 100, "charging": true, "observed_at_ms": time.Now().UnixMilli()}}
 		if g.watchBackend != nil {
 			health["watch_direct_version"] = 2
 		}
