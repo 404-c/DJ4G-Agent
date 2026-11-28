@@ -168,6 +168,77 @@ func proxyStream(dst net.Conn, src io.Reader, r *recorder, direction string, ski
 	_ = dst.Close()
 }
 
+// proxyPacedDownlink 把网关下行按 20ms 匀速转发给 App：
+// 先攒 3 帧（60ms）吸收 USB/网关抖动，窗口缺帧时重复上一帧隐藏。
+// VoWLAN / 自建 TLS 直连都走这条代理，效果和云端媒体桥一致。
+func proxyPacedDownlink(dst net.Conn, src io.Reader, r *recorder) {
+	prefix := make([]byte, len(ready))
+	if _, err := io.ReadFull(src, prefix); err != nil {
+		return
+	}
+	if _, err := dst.Write(prefix); err != nil {
+		return
+	}
+	ch := make(chan []byte, 32)
+	go func() {
+		buf := make([]byte, 320)
+		for {
+			if _, err := io.ReadFull(src, buf); err != nil {
+				close(ch)
+				return
+			}
+			cp := make([]byte, len(buf))
+			copy(cp, buf)
+			r.write("downlink", cp)
+			for {
+				select {
+				case ch <- cp:
+					cp = nil
+				default:
+				}
+				if cp == nil {
+					break
+				}
+				select {
+				case <-ch:
+				default:
+				}
+			}
+		}
+	}()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	var last []byte
+	started := false
+	for range ticker.C {
+		if !started {
+			if len(ch) < 3 {
+				continue
+			}
+			started = true
+		}
+		var frame []byte
+		select {
+		case f, ok := <-ch:
+			if !ok {
+				_ = dst.Close()
+				return
+			}
+			last = f
+			frame = f
+		default:
+			frame = last
+		}
+		if frame == nil {
+			continue
+		}
+		if _, err := dst.Write(frame); err != nil {
+			_ = dst.Close()
+			return
+		}
+	}
+}
+
 func handlePCM(client net.Conn, r *recorder) {
 	id := r.openPCM()
 	defer r.closePCM(id)
@@ -205,7 +276,7 @@ func handlePCM(client net.Conn, r *recorder) {
 	}()
 	go func() {
 		defer wg.Done()
-		proxyStream(client, backend, r, "downlink", true)
+		proxyPacedDownlink(client, backend, r)
 	}()
 	wg.Wait()
 }
