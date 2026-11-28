@@ -248,7 +248,6 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	// 上行只保留少量最新帧：网络抖动会让手机帧成串到达，若逐帧排队发送
 	// 会累积成数百毫秒甚至 1 秒的延迟（听感就是“非常卡”）。实时优先。
 	upCh := make(chan []byte, 4)
-	var sentFirstDownlink atomic.Bool
 	go func() {
 		for {
 			mt, data, e := ws.ReadMessage()
@@ -383,7 +382,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 			if frame == nil {
 				continue
 			}
-			if sentFirstDownlink.CompareAndSwap(false, true) {
+			if downlinkStarted.CompareAndSwap(false, true) {
 				wsText(ws, "pcm_first_frame")
 				logger.Printf("sent pcm_first_frame")
 			}
@@ -634,6 +633,17 @@ func handleMediaControl(ws *websocket.Conn, data []byte, logger *log.Logger) {
 	if status != "" {
 		wsText(ws, status)
 	}
+	// App 每次重建媒体 peer（OWNER_CLAIMED）后，之前发过的里程碑帧对它都丢了。
+	// 收到 answer 控制消息时把整组里程碑补发一遍，确保新 peer 拿到完整序列。
+	if ctl.Action == "answer" {
+		for _, s := range []string{"pcm_listening", "active", "pcm_ready"} {
+			wsText(ws, s)
+			time.Sleep(20 * time.Millisecond)
+		}
+		if downlinkStarted.Load() {
+			wsText(ws, "pcm_first_frame")
+		}
+	}
 }
 
 func ioReadFull(conn net.Conn, buf []byte) (int, error) {
@@ -721,6 +731,9 @@ func bridgeShouldTakePCM(callID string, logger *log.Logger) bool {
 // gorilla/websocket 不允许并发写；answer_ok / pcm_first_frame / PCM 帧 / 状态
 // 来自不同协程，必须串行化，否则会 panic: concurrent write to websocket connection。
 var wsWriteMu sync.Mutex
+
+// downlinkStarted 标记是否已经送出过首个下行帧（重发里程碑时用）。
+var downlinkStarted atomic.Bool
 
 func wsText(ws *websocket.Conn, status string) {
 	wsWriteMu.Lock()
