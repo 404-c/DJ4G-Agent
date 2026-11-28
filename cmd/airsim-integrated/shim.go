@@ -65,8 +65,8 @@ func runShimStub() {
 			number, _ := health["phone_number"].(string)
 			health["sim_slots"] = []any{map[string]any{
 				"id": "sim1", "label": "SIM 1", "number": number,
-				"default": true,
-				"signal":  map[string]any{"level": level, "observed_at_ms": sig.observedAtMS},
+				"default": true, "slot_index": 0,
+				"signal": map[string]any{"level": level, "observed_at_ms": sig.observedAtMS},
 			}}
 			health["signal_dbm"] = sig.dbm
 			health["signal_observed_at_ms"] = sig.observedAtMS
