@@ -1357,6 +1357,10 @@ func runVoiceServer(listen, phone string) {
 			"mode":                 "local",
 		})
 	})
+	mux.HandleFunc("/api/system/power", func(w http.ResponseWriter, r *http.Request) {
+		// 移植自作者 agent 的 /api/system/power：只读 sysfs 的温度/电源遥测。
+		vWriteJSON(w, 200, cachedPower())
+	})
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		out := map[string]any{"ok": true, "version": 1, "phone_number": hc.number(), "device_name": "DJ-4G", "agent_kind": "standalone", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true}
 		// App 的 /api/status 会解码 signal_dbm / cellular_state 等字段用于显示信号强度。
