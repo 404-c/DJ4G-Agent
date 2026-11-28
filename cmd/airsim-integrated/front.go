@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -84,6 +85,17 @@ type statusRecorder struct {
 
 func (r *statusRecorder) WriteHeader(c int) { r.code = c; r.ResponseWriter.WriteHeader(c) }
 
+// handshakeQuietLog 过滤公网扫描器常见的 "TLS handshake error"，
+// 避免日志被无关连接刷屏（真实客户端仍会记录非握手类错误）。
+type handshakeQuietLog struct{}
+
+func (handshakeQuietLog) Write(b []byte) (int, error) {
+	if strings.Contains(string(b), "TLS handshake error") {
+		return len(b), nil
+	}
+	return os.Stderr.Write(b)
+}
+
 func httpServer(addr, target string, tlsCfg *tls.Config) *http.Server {
 	inner := makeProxy(target)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -103,6 +115,7 @@ func httpServer(addr, target string, tlsCfg *tls.Config) *http.Server {
 		WriteTimeout:      120 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		TLSConfig:         tlsCfg,
+		ErrorLog:          log.New(handshakeQuietLog{}, "", 0),
 	}
 	go func() {
 		if err := srv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
