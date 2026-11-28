@@ -169,7 +169,7 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 
 	// 预热在响铃阶段就完成了路由检查与采集启动；拿到就直接用。
 	// 否则下面的 adb/route 探测会白等 2-3 秒，正是「接通后开头缺失」的主因。
-	preOut, preIn, preCapErr, prePlayErr, preCleanup, warmed := TakeQDC507Prewarm()
+	preOut, preIn, preCapErr, prePlayErr, preCleanup, warmed := takePrewarmWithWait(selfTest)
 	if warmed {
 		log.Printf("[pcm] using prewarmed capture/playback (route checks skipped)")
 	} else if !selfTest {
@@ -349,4 +349,23 @@ func qdc507ADBPresent() error {
 		return nil
 	}
 	return errors.New("adb transport for 1-1.2 not found")
+}
+
+// takePrewarmWithWait 先等一小段预热：云端桥和守护脚本同时被"接通"事件唤醒，
+// 桥可能先连上 PCM。若此时立即自己启动采集，随后守护的预热会重建语音路由，
+// 把会话的采集设备重置掉（表现为接通瞬间 session closed、整通没声音）。
+// 最多等 2 秒拿预热；拿不到再走原来的探测/自启动路径。
+func takePrewarmWithWait(selfTest bool) (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.Buffer, func(), bool) {
+	out, in, ce, pe, cl, ok := TakeQDC507Prewarm()
+	if ok || selfTest {
+		return out, in, ce, pe, cl, ok
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+		if out, in, ce, pe, cl, ok = TakeQDC507Prewarm(); ok {
+			return out, in, ce, pe, cl, ok
+		}
+	}
+	return out, in, ce, pe, cl, false
 }
