@@ -1255,7 +1255,12 @@ func main() {
 		deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
 		for {
 			payload := s.callStatusPayload()
-			if rev, _ := payload["revision"].(uint64); rev > after || !time.Now().Before(deadline) {
+			// after != rev 时立即返回：
+			//  - rev > after：有新数据
+			//  - rev < after：App 用了无效游标（如 18446744073709551615），
+			//    此时应立刻给当前状态，否则 App 要等满整个长轮询超时（25 秒），
+			//    界面会一直停在「尚未接通」。
+			if rev, _ := payload["revision"].(uint64); rev != after || !time.Now().Before(deadline) {
 				writeJSON(w, 200, payload)
 				return
 			}
@@ -1276,7 +1281,8 @@ func main() {
 		for {
 			call := s.callStatusPayload()
 			rev, _ := call["revision"].(uint64)
-			if rev > after || !time.Now().Before(deadline) {
+			// rev != after 立即返回（含 App 用无效游标 MAX 的情况，见 /api/calls/events）。
+			if rev != after || !time.Now().Before(deadline) {
 				writeJSON(w, 200, map[string]any{
 					"revision": rev, "sms_revision": smsRev(), "sms_pending": smsPending(), "call": call,
 				})
