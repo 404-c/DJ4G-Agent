@@ -61,7 +61,9 @@ func runCloudMedia() {
 	running := ""
 	ended := map[string]bool{}
 	for {
-		time.Sleep(500 * time.Millisecond)
+		// 100ms 轮询：凭据落盘后桥要尽快连 relay，原来 500ms 会让云端接通
+		// 白等最多半秒。
+		time.Sleep(100 * time.Millisecond)
 		c, err := readCreds(*credPath)
 		if err != nil || c.CallUUID == "" || c.Secret == "" {
 			continue
@@ -190,7 +192,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	}
 	// 语音路由在响铃阶段已由预热稳定；这里只需给 mavo 桥 300ms 过渡。
 	// 原来固定等 2.5 秒，会让 PCM 晚 3 秒才开始，App 的抖动队列把开头整段丢掉。
-	time.Sleep(150 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
 	// App 可能在这段时间里才完成 host/register，连 PCM 前再确认一次归属。
 	if !bridgeShouldTakePCM(c.CallID, logger) {
 		return nil
