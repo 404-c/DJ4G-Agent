@@ -118,7 +118,7 @@ func waitAnswered(callID string, logger *log.Logger) bool {
 				}
 			}
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(120 * time.Millisecond)
 	}
 	logger.Printf("waitAnswered timeout call=%s", callID)
 	return false
@@ -189,7 +189,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	}
 	// 语音路由在响铃阶段已由预热稳定；这里只需给 mavo 桥 300ms 过渡。
 	// 原来固定等 2.5 秒，会让 PCM 晚 3 秒才开始，App 的抖动队列把开头整段丢掉。
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(150 * time.Millisecond)
 	// App 可能在这段时间里才完成 host/register，连 PCM 前再确认一次归属。
 	if !bridgeShouldTakePCM(c.CallID, logger) {
 		return nil
@@ -209,7 +209,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 		if attempt%10 == 0 {
 			logger.Printf("pcm attempt %d: %v", attempt, lastErr)
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(250 * time.Millisecond)
 	}
 	if pcm == nil {
 		return fmt.Errorf("pcm unavailable: %v", lastErr)
