@@ -118,6 +118,7 @@ func ingestSMS(m *smsMessage) {
 		return
 	}
 	log.Printf("sms +%s %s %q", m.Peer, m.Timestamp, truncate(m.Content, 40))
+	pushIncomingSMS(m)
 }
 
 // deleteSMSAt 删除模组存储里的单条短信（App ack 后调用）。
