@@ -220,13 +220,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/v1/health" {
 		w.Header().Set("Content-Type", "application/json")
-		capable, number, battery := g.agentIdentity(r.Context())
-		health := map[string]any{"ok": true, "version": 1, "transport": "vowlan", "agent_id": g.id, "identity_proof": Sign(key, "AIRSIM-HEALTH1\n"+nonce+"\n"+g.id), "canonical_call_ids": capable, "phone_number": number, "agent_kind": "standalone", "device_name": "DJ-4G", "manufacturer": "ZTE", "model": "MU300", "battery": map[string]any{"percent": 100, "charging": true, "observed_at_ms": time.Now().UnixMilli()}}
+		capable, number, _ := g.agentIdentity(r.Context())
+		// 模组没有电池：不再上报 battery，App 那行会显示「电量待刷新」。
+		health := map[string]any{"ok": true, "version": 1, "transport": "vowlan", "agent_id": g.id, "identity_proof": Sign(key, "AIRSIM-HEALTH1\n"+nonce+"\n"+g.id), "canonical_call_ids": capable, "phone_number": number, "agent_kind": "standalone", "device_name": "DJ-4G", "manufacturer": "ZTE", "model": "MU300"}
 		if g.watchBackend != nil {
 			health["watch_direct_version"] = 2
-		}
-		if battery != nil {
-			health["battery"] = battery
 		}
 		json.NewEncoder(w).Encode(health)
 		return

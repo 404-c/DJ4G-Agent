@@ -156,7 +156,6 @@ func injectHeartbeat(body []byte) ([]byte, bool) {
 	if ev, _ := hb["event"].(string); ev != "agent_heartbeat" {
 		return nil, false
 	}
-	now := time.Now().UnixMilli()
 	phone, _ := hb["phone_number"].(string)
 	if phone == "" {
 		phone = mu300Phone()
@@ -179,24 +178,8 @@ func injectHeartbeat(body []byte) ([]byte, bool) {
 		hb["cellular_registration"] = "已注册"
 	}
 	hb["sim_slots"] = []any{slot}
-	// 模组没有电池，恒定的 100%·正在充电没有意义。把蜂窝信号映射成
-	// 「电量」显示（App 这一行在旧构建里写死叫电量），charging 置 false。
-	batteryPercent := 100
-	if sig, ok := moduleSignalForHeartbeat(); ok {
-		switch {
-		case sig.dbm >= -79:
-			batteryPercent = 100
-		case sig.dbm >= -89:
-			batteryPercent = 75
-		case sig.dbm >= -99:
-			batteryPercent = 50
-		case sig.dbm >= -109:
-			batteryPercent = 25
-		default:
-			batteryPercent = 5
-		}
-	}
-	hb["battery"] = map[string]any{"percent": batteryPercent, "charging": false, "observed_at_ms": now}
+	// 模组没有电池：不报 battery（App 显示「电量待刷新」），并剥离上游残留。
+	delete(hb, "battery")
 	// App 的设备卡片右侧标签只认 standalone/avf，其余都显示「Android Agent」。
 	// 我们不是安卓手机，标记为 standalone，卡片显示「Standalone」。
 	hb["agent_kind"] = "standalone"
