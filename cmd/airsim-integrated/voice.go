@@ -638,6 +638,12 @@ func (s *server) refreshCalls() ([]liveCall, string) {
 	}
 	raw, err := s.hc.at("AT+CLCC", 4000)
 	if err != nil {
+		// AT 会话在短信/URC 突发时可能瞬时忙；重试一次再判定失败，
+		// 否则 App 会把 last_poll_error 当作「当前不能挂断」而报错。
+		time.Sleep(120 * time.Millisecond)
+		raw, err = s.hc.at("AT+CLCC", 3000)
+	}
+	if err != nil {
 		s.cRes, s.cErr, s.cAt = []liveCall{}, "无法读取通话状态: "+err.Error(), time.Now()
 		return s.cRes, s.cErr
 	}
