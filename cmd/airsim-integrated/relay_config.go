@@ -1,0 +1,45 @@
+// relay_config.go：relay 上游地址可配置。
+//
+// 默认仍是维护者的 ECS（https://118.178.109.247）。更换自建 relay 时二选一：
+//   1) 环境变量 AIRSIM_RELAY_UPSTREAM=https://your.relay
+//   2) 文件 /opt/airsim/data/relay-upstream（一行地址，支持 # 注释）
+// 不需要重新编译；命令通道、call-state、媒体桥会一起切换。
+package main
+
+import (
+	"os"
+	"strings"
+)
+
+const (
+	relayConfigPath    = "/opt/airsim/data/relay-upstream"
+	defaultRelayOrigin = "https://118.178.109.247"
+)
+
+func relayBaseURL() string {
+	if v := strings.TrimSpace(os.Getenv("AIRSIM_RELAY_UPSTREAM")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	if raw, err := os.ReadFile(relayConfigPath); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			return strings.TrimRight(line, "/")
+		}
+	}
+	return defaultRelayOrigin
+}
+
+// relayWSBaseURL 把 http(s) 地址转换成 ws(s)（媒体桥/命令 WS 用）。
+func relayWSBaseURL() string {
+	base := relayBaseURL()
+	if strings.HasPrefix(base, "https://") {
+		return "wss://" + strings.TrimPrefix(base, "https://")
+	}
+	if strings.HasPrefix(base, "http://") {
+		return "ws://" + strings.TrimPrefix(base, "http://")
+	}
+	return base
+}

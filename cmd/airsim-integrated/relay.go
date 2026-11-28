@@ -26,7 +26,7 @@ func runRelay() {
 	listen := fs.String("listen", "0.0.0.0:19446", "listen address")
 	tlsCert := fs.String("tls-cert", "/etc/acme/airsim.example.com_ecc/fullchain.cer", "TLS certificate (fullchain to serve HTTPS")
 	tlsKey := fs.String("tls-key", "/etc/acme/airsim.example.com_ecc/airsim.example.com.key", "TLS private key")
-	upstream := fs.String("upstream", "https://118.178.109.247", "relay base URL")
+	upstream := fs.String("upstream", relayBaseURL(), "relay base URL")
 	logPath := fs.String("log", "/root/airsim-relay-shim.log", "request log")
 	slot := fs.String("slot", "DJ-4G", "sim_slot value to inject when missing")
 	_ = fs.Parse(nil)
@@ -384,7 +384,7 @@ func fastCommandPoller(logger *log.Logger) {
 		body, _ := json.Marshal(map[string]string{
 			"device_id": push.DeviceID, "device_secret": push.DeviceSecret, "agent_id": agentID,
 		})
-		req, err := http.NewRequest(http.MethodPost, "https://118.178.109.247/v2/commands/pull", bytes.NewReader(body))
+		req, err := http.NewRequest(http.MethodPost, relayBaseURL()+"/v2/commands/pull", bytes.NewReader(body))
 		if err != nil {
 			logger.Printf("fast poll: build request: %v", err)
 			continue
@@ -613,7 +613,7 @@ func completeCommandResult(client *http.Client, deviceID, secret, agentID, comma
 		payload["error"] = errMsg
 	}
 	body, _ := json.Marshal(payload)
-	req, _ := http.NewRequest(http.MethodPost, "https://118.178.109.247/v2/commands/complete", bytes.NewReader(body))
+	req, _ := http.NewRequest(http.MethodPost, relayBaseURL()+"/v2/commands/complete", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	if resp, err := client.Do(req); err == nil {
 		out, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
@@ -764,7 +764,7 @@ func postCallState(push pushIdentity, agentID, callID, callUUID string, generati
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 		"trace_id":  "shim-" + callID + "-" + phase,
 	})
-	req, err := http.NewRequest(http.MethodPost, "https://118.178.109.247/v2/events/call-state", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, relayBaseURL()+"/v2/events/call-state", bytes.NewReader(body))
 	if err != nil {
 		return
 	}
@@ -811,7 +811,7 @@ func postCallStateOnce(push pushIdentity, agentID, callID, callUUID string, gene
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 		"trace_id":  "shim-retry-" + callID + "-" + phase,
 	})
-	req, err := http.NewRequest(http.MethodPost, "https://118.178.109.247/v2/events/call-state", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, relayBaseURL()+"/v2/events/call-state", bytes.NewReader(body))
 	if err != nil {
 		return
 	}
@@ -867,7 +867,7 @@ func commandSocketLoop(logger *log.Logger) {
 		if agentID == "" {
 			agentID = "mu300-kHoOhtmKQ3kifVRLt_WC3A"
 		}
-		url := "wss://118.178.109.247/v2/devices/" + url.PathEscape(push.DeviceID) +
+		url := relayWSBaseURL()+"/v2/devices/" + url.PathEscape(push.DeviceID) +
 			"/commands/connect?agent_id=" + url.QueryEscape(agentID)
 		h := http.Header{}
 		h.Set("Authorization", "Bearer "+push.DeviceSecret)

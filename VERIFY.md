@@ -53,3 +53,16 @@ AT 走进程内直连，不再有 HTTP 跳转。`/etc/init.d/mu300voice` 已 sto
 - 推送链路自测点：短信入库 → POST /v1/events/sms；新来电 → POST /v2/events/call
 - 已禁用 cloud-agent 自带的 cloudCommandLoop（与 relay-shim 命令队列竞争）
 - 守护与 cron 看门狗共用 /var/run/airsim-ensure-voice-route.lock
+
+## 更换 relay 上游（自建服务器准备，2026-11-29）
+
+relay 上游地址已可配置，默认仍是 `https://118.178.109.247`：
+
+1. 环境变量：`AIRSIM_RELAY_UPSTREAM=https://your.relay`（procd env）
+2. 或配置文件：`/opt/airsim/data/relay-upstream`（一行地址，支持 # 注释）
+
+改完重启 `DJ4G-Agent` 生效。切换范围：命令 WS/轮询、call-state、云端媒体桥、shim 代理。
+App 侧无需改动（App 始终连 `airsim.example.com:19446` 的 shim）。
+
+注意：APNs 推送仍由 relay 持有 App 签名团队的 Apple 推送密钥发出；
+自建 relay 若没有该 bundle 的 APNs 密钥，只能支持控制/媒体，锁屏推送需要原维护者 relay。
