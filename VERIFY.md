@@ -1,0 +1,37 @@
+# 验收清单（2026-11-28）
+
+## 服务与端口
+
+```
+airsimd 8681/8682/8580(+8598 预热)   airsimtls 9544/9545
+airsim-api-shim 8581                airsim-recorder 8582/8593
+mu300voice 8575                     dj4g-agent 7577
+airsim-cloud-media                  airsim-relay-shim 19446
+airsim-cloud-agent 8576
+```
+
+## 功能自检
+
+- [x] 本地拨号：`/api/calls/dial` 返回 call_id；挂断后 `active=null`（立即）
+- [x] 云端拨号：relay 命令 → 本地 ATD → 里程碑五帧 → 音频启动
+- [x] 云端媒体：`media owner=cloud` 接管；下行 60ms 缓冲 + 20ms 匀速
+- [x] 短信发送：`{"sent":true}`
+- [x] 短信接收：+CMTI → PDU 解码 → 长短信合并 → 入库（模组槽位立即释放）
+- [x] 短信推送：`last_sms_id` 持续更新（APNs delivered）
+- [x] 录音：每通三件套 `call-HHMMSS[-remote|-local].wav`
+- [x] 云端状态：`/v1/devices/status` → device_name=DJ-4G、signal_dbm、sim_slots
+- [x] 推送注册：call_push_ready / message_push_ready = true
+
+## 启动脚本持久化项
+
+- dj4g-agent `-serial /dev/ttyUSB2`
+- mu300voice `-hideck http://127.0.0.1:7577`
+- airsim-relay-shim 防火墙放行 `192.168.31.0/24`
+- airsimd `AIRSIM_BIND_PORTS=8580,8681,8682` + `--pcm-uplink-gain-db 6`
+
+## 已知限制（App 侧，无法从服务端修）
+
+- 设备详情「电量」行（App 写死）
+- 服务号（10086）在通话列表显示「SIM 未记录」（App infoLine 逻辑）
+- 详情页「SIM 1」重复一行
+- 挂断时偶发「Agent 未确认通话已结束」提示（通话已正常结束，约 0.3s 确认竞态）
