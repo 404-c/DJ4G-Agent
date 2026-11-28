@@ -178,13 +178,15 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 		return nil
 	}
 	// 云端接听：立刻告诉 App「设备已接听」，避免它音频未就绪就挂断。
-	wsText(ws, "answer_ok")
 	// 原版 agent 的里程碑顺序：answer_ok → pcm_listening → active → pcm_ready → pcm_first_frame。
 	// App 的云端状态机按这个序列推进，缺了中间几帧会一直停在「正在呼叫·尚未接通」。
-	wsText(ws, "pcm_listening")
-	wsText(ws, "active")
-	wsText(ws, "pcm_ready")
-	logger.Printf("sent answer_ok")
+	// 帧之间留 20ms 间隔并逐条打日志：之前四条几乎同时写入，relay 只把第一条
+	// answer_ok 转给了 App，后面的状态帧丢失，App 就一直卡在未接通。
+	for _, status := range []string{"answer_ok", "pcm_listening", "active", "pcm_ready"} {
+		wsText(ws, status)
+		logger.Printf("sent %s", status)
+		time.Sleep(20 * time.Millisecond)
+	}
 	// 语音路由在响铃阶段已由预热稳定；这里只需给 mavo 桥 300ms 过渡。
 	// 原来固定等 2.5 秒，会让 PCM 晚 3 秒才开始，App 的抖动队列把开头整段丢掉。
 	time.Sleep(300 * time.Millisecond)
