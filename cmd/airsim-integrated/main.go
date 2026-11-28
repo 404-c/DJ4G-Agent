@@ -38,5 +38,6 @@ func main() {
 	go runRelay()
 	go runCloudMedia()
 	go cloudagent.Run()
+	go runGuard()
 	gatewayd.Run(os.Args[1:])
 }

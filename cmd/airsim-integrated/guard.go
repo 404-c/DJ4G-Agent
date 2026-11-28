@@ -1,0 +1,276 @@
+// guard.go：原 /root/airsim-call-audio.sh 的进程内移植。
+//
+// 每通电话重建模组音频路由（模组 PCM 不跨通话复用），重建后立刻触发
+// airsimd 预热 PCM 进程，接听时直接接管；通话中维持录音与音频门。
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+const (
+	guardLogPath  = "/root/airsim-call-audio.log"
+	guardADBPath  = "/root/suixinghao/native/adb-wrapper.sh"
+	guardADBBin   = "/usr/bin/adb"
+	guardADBSock  = "localfilesystem:/root/dj4g/adb.sock"
+	guardADBSerial = "usb:1-1.2"
+	guardVoice    = "http://127.0.0.1:8575"
+	guardAdmin    = "http://127.0.0.1:7581"
+	guardPrewarm  = "http://127.0.0.1:8598"
+	guardRecorder = "http://127.0.0.1:8593"
+)
+
+var guardLogFile *os.File
+
+func guardLog(format string, args ...any) {
+	msg := fmt.Sprintf("%s %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, args...))
+	if guardLogFile != nil {
+		_, _ = guardLogFile.WriteString(msg)
+	}
+	log.Printf("guard: %s", fmt.Sprintf(format, args...))
+}
+
+func guardEnv() []string {
+	return append(os.Environ(), "ADB_LIBUSB=0", "ADB_SERVER_SOCKET="+guardADBSock)
+}
+
+func guardADBOnce(ctx string) error {
+	cmd := exec.Command(guardADBBin, "-s", guardADBSerial, "shell", ctx)
+	cmd.Env = guardEnv()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// guardADB 失败时清理抢占 USB ADB 接口的陈旧 adb server（如 hideck 遗留进程），
+// 重新拉起自己的 server 后重试一次。
+func guardADB(ctx string) error {
+	err := guardADBOnce(ctx)
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "not found") && !strings.Contains(msg, "does not match") {
+		return err
+	}
+	kill := exec.Command("pkill", "-9", "-f", "/usr/libexec/hideck/adb")
+	_ = kill.Run()
+	time.Sleep(time.Second)
+	guardEnsureADB()
+	time.Sleep(2 * time.Second)
+	return guardADBOnce(ctx)
+}
+
+func guardEnsureADB() {
+	cmd := exec.Command(guardADBBin, "start-server")
+	cmd.Env = guardEnv()
+	_ = cmd.Run()
+}
+
+func guardGET(url string) (string, error) {
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return string(b), nil
+}
+
+func guardPOST(url string) bool {
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Post(url, "application/json", nil)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return resp.StatusCode < 400
+}
+
+// guardVoiceState 取当前在途通话 id 与状态。
+func guardVoiceState() (id, state string) {
+	body, err := guardGET(guardVoice + "/api/calls/status")
+	if err != nil {
+		return "", ""
+	}
+	var st struct {
+		Active *struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+		} `json:"active"`
+	}
+	if json.Unmarshal([]byte(body), &st) != nil || st.Active == nil {
+		return "", ""
+	}
+	return st.Active.ID, st.Active.State
+}
+
+// guardAudioActive 取 airsimd 的音频活动标志。
+func guardAudioActive() bool {
+	body, err := guardGET(guardAdmin + "/status")
+	if err != nil {
+		return false
+	}
+	var st struct {
+		Audio struct {
+			Active bool `json:"active"`
+		} `json:"audio"`
+	}
+	if json.Unmarshal([]byte(body), &st) != nil {
+		return false
+	}
+	return st.Audio.Active
+}
+
+func guardRouteReady() bool {
+	script := `f=/run/suixinghao-voice-route.pid
+test -s "$f" || exit 1
+p=$(cut -d" " -f1 "$f")
+test -n "$p" && test -d "/proc/$p" || exit 1
+test "$(cat /sys/class/android_usb/f_audio/audio_enable 2>/dev/null)" = 1 || exit 1
+grep -q "state: RUNNING" /proc/asound/card0/pcm4c/sub0/status || exit 1
+grep -q "state: RUNNING" /proc/asound/card0/pcm4p/sub0/status || exit 1
+echo READY`
+	out, err := exec.Command(guardADBBin, "-s", guardADBSerial, "shell", script).CombinedOutput()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(out), "READY")
+}
+
+func guardRebuildFast() bool {
+	if err := guardADB(`sh /tmp/suixinghao-voice/stop-route.sh >/dev/null 2>&1; sleep 0.2; sh /tmp/suixinghao-voice/start-route.sh >/dev/null 2>&1`); err != nil {
+		guardLog("fast rebuild adb: %v", err)
+		return false
+	}
+	// 语音路由一旦激活，USB adbd 会被 f_audio 抢占而 offline——重建命令成功
+	// 后 route_ready 探测失败是正常现象（原 shell 守护也因此只在 +300ms 探一次）。
+	// 因此命令成功即视为重建完成，探测仅作诊断。
+	time.Sleep(300 * time.Millisecond)
+	if !guardRouteReady() {
+		guardLog("fast rebuild: route check deferred (adbd hidden by f_audio)")
+	}
+	return true
+}
+
+func guardRebuildFull() bool {
+	if guardRouteReady() {
+		return true
+	}
+	cmd := exec.Command("/bin/bash", "./scripts/module-route.sh", "start")
+	cmd.Dir = "/root/suixinghao/native"
+	cmd.Env = append(os.Environ(),
+		"VOICE_WEB_ADB="+guardADBBin,
+		"VOICE_WEB_ADB_SERIAL="+guardADBSerial,
+		"VOICE_WEB_MODULE_USB_DEVICE=/sys/bus/usb/devices/1-1.2",
+		"VOICE_WEB_DATA_DIR=/root/suixinghao/data",
+		"VOICE_WEB_MODULE_ASSETS=/root/suixinghao/native/assets",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		guardLog("full rebuild: %v: %s", err, guardTail(string(out)))
+		return false
+	}
+	for i := 0; i < 10; i++ {
+		time.Sleep(300 * time.Millisecond)
+		if guardRouteReady() {
+			return true
+		}
+	}
+	return false
+}
+
+func guardTail(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	if len(lines) > 3 {
+		lines = lines[len(lines)-3:]
+	}
+	return strings.Join(lines, " | ")
+}
+
+func runGuard() {
+	f, err := os.OpenFile(guardLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err == nil {
+		guardLogFile = f
+	}
+	guardLog("in-process guard started")
+	guardEnsureADB()
+	armed, warm, rec := "", false, false
+	tick := 0
+	for {
+		tick++
+		id, state := guardVoiceState()
+		act := guardAudioActive()
+
+		if id != "" && id != armed {
+			ok := guardRebuildFast()
+			if ok {
+				guardLog("call %s: fast rebuild", id)
+			} else if guardRebuildFull() {
+				ok = true
+				guardLog("call %s: full rebuild", id)
+			} else {
+				guardLog("call %s: rebuild failed", id)
+			}
+			if ok {
+				armed, warm = id, false
+			} else {
+				time.Sleep(2 * time.Second)
+			}
+		}
+
+		// 一响铃就预热：采集早于接听启动，管道会把振铃静音挤出。
+		if armed != "" && !warm && (state == "active" || state == "ringing" || state == "incoming") {
+			for n := 0; n < 4; n++ {
+				if guardPOST(guardPrewarm + "/prewarm") {
+					warm = true
+					guardLog("call %s: prewarm armed (active, try %d)", armed, n)
+					break
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+			if !warm {
+				guardLog("call %s: prewarm failed", armed)
+			}
+		}
+
+		if armed != "" && act {
+			if !rec {
+				if guardPOST(guardRecorder + "/start") {
+					rec = true
+					guardLog("rec-start")
+				}
+			}
+			if tick%3 == 0 {
+				_ = guardADB("echo 1 > /sys/class/android_usb/f_audio/audio_enable")
+			}
+		}
+
+		if id == "" {
+			guardPOST(guardPrewarm + "/prewarm/stop")
+			warm = false
+			if rec {
+				if guardPOST(guardRecorder + "/stop") {
+					rec = false
+					guardLog("rec-stop")
+				}
+			}
+			if !act {
+				armed = ""
+			}
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
