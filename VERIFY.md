@@ -83,3 +83,17 @@ App 侧无需改动（App 始终连 `airsim.example.com:19446` 的 shim）。
 
 因此：**只改 App 的 Relay 地址即可整体切换**；路由器配置不是必需步骤。
 APNs 推送仍需 relay 持有该 App 签名团队的推送密钥。
+
+## AirSIM ⇄ 随行号 一键切换（2026-11-29）
+
+模块原本跑的是「随行号 + hideck」方案，两者不能同时运行（争用模块串口/ADB/USB 音频）。
+
+| 脚本 | 作用 |
+| --- | --- |
+| `/root/switch-to-suixinghao.sh` | 停 AirSIM（含看门狗暂停）→ 构建镜像（缺失时）→ 启动 hideck + 随行号容器 |
+| `/root/switch-to-airsim.sh` | 停随行号容器 + hideck → 恢复 AirSIM 看门狗 → 启动 DJ4G-Agent |
+
+- 看门狗通过 `/run/suixinghao-mode` 标志暂停，切回时自动清除
+- 随行号镜像：`suixinghao:0.1.14-1c59328-qwrt`（由 /root/suixinghao/Dockerfile 本地构建，135MB，已缓存）
+- 随行号 web：127.0.0.1:7581；hideck web：7575
+- 已实测往返切换：随行号容器 healthy、切回后蜂窝 registered、云端在线
