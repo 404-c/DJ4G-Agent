@@ -422,13 +422,50 @@ type pushIdentity struct {
 }
 
 // handleRelayCommand 执行一条 relay 命令（HTTP 轮询与 WebSocket 下发共用）。
+
+var (
+	cmdResultMu sync.Mutex
+	cmdResults  = map[string]cmdOutcome{}
+)
+
+type cmdOutcome struct {
+	status string
+	result map[string]any
+	errMsg string
+}
+
+// finishCommand 记录命令完成结果并回填 relay。
+// WS 与 HTTP 兜底可能对同一条命令各完成一次：relay 只认第一次完成，
+// 若兜底先到且不带 result，relay 会把结果判为失败（"Agent command failed"）。
+// 因此重复完成时必须重放首次的完整结果。
+func finishCommand(client *http.Client, push pushIdentity, agentID, commandID, status string, result map[string]any, errMsg string, logger *log.Logger) {
+	if commandID != "" {
+		cmdResultMu.Lock()
+		if len(cmdResults) > 256 {
+			cmdResults = map[string]cmdOutcome{}
+		}
+		cmdResults[commandID] = cmdOutcome{status: status, result: result, errMsg: errMsg}
+		cmdResultMu.Unlock()
+	}
+	completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, commandID, status, result, errMsg, logger)
+}
+
+func cachedCommandOutcome(commandID string) (cmdOutcome, bool) {
+	cmdResultMu.Lock()
+	defer cmdResultMu.Unlock()
+	o, ok := cmdResults[commandID]
+	return o, ok
+}
+
 func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdentity, agentID string, logger *log.Logger) {
 	typ, _ := cmd["type"].(string)
 	id, _ := cmd["command_id"].(string)
 	// relay 在没收到 complete 时会重复投递同一条命令；
 	// 同一条只执行一次，否则重复 ATA 会把已接通的通话打断。
 	if id != "" && commandSeen(id) {
-		completeCommand(client, push.DeviceID, push.DeviceSecret, agentID, id, logger)
+		if o, ok := cachedCommandOutcome(id); ok {
+			completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, o.status, o.result, o.errMsg, logger)
+		}
 		return
 	}
 	switch typ {
@@ -453,7 +490,7 @@ func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdenti
 		}
 		res, err := execCallAction(act, cid, logger)
 		if err != nil {
-			completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "failed", nil, err.Error(), logger)
+			finishCommand(client, push, agentID, id, "failed", nil, err.Error(), logger)
 		} else {
 			// 先补 call-state 再完成命令：App 对 end 的确认逻辑是
 			// 「收到 Agent 的终态」才算成功。之前先 complete 再异步发
@@ -488,15 +525,15 @@ func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdenti
 					res[k] = v
 				}
 			}
-			completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "completed", res, "", logger)
+			finishCommand(client, push, agentID, id, "completed", res, "", logger)
 		}
 	case "dial":
 		number, _ := cmd["number"].(string)
 		res, err := dialLocal(number, logger)
 		if err != nil {
-			completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "failed", nil, err.Error(), logger)
+			finishCommand(client, push, agentID, id, "failed", nil, err.Error(), logger)
 		} else {
-			completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "completed", res, "", logger)
+			finishCommand(client, push, agentID, id, "completed", res, "", logger)
 			// 原版 agent 在 dial 命令里拿到云通话凭据后立即启动云端媒体；
 			// 不写这份凭据，呼出电话就没有云端音频通路。
 			if c, ok := cmd["call"].(map[string]any); ok {
@@ -520,9 +557,9 @@ func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdenti
 		message, _ := cmd["message"].(string)
 		res, err := sendSMSLocal(number, message, logger)
 		if err != nil {
-			completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "failed", nil, err.Error(), logger)
+			finishCommand(client, push, agentID, id, "failed", nil, err.Error(), logger)
 		} else {
-			completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "completed", res, "", logger)
+			finishCommand(client, push, agentID, id, "completed", res, "", logger)
 		}
 	default:
 		logger.Printf("fast poll: unhandled command type=%s id=%s", typ, id)
