@@ -185,7 +185,10 @@ func Run() {
 	// Push/Relay 属于 Agent 控制面。Android AVF 没有直通 AT 端口，但仍须
 	// 保持公网心跳和命令通道，由 Android Telecom 执行运营商通话动作。
 	go service.cloudHeartbeatLoop()
-	go service.cloudCommandLoop()
+	// 集成版：relay 命令由 relay-shim 的 fastCommandPoller（250ms HTTP 拉取）统一执行。
+	// 这里再起一个 cloudCommandLoop 会与它竞争同一个命令队列——被 cloud-agent 抢到的
+	// 命令会因本机没有 AT 而失败，表现为 App 打不了电话/接不了听。故禁用。
+	// go service.cloudCommandLoop()
 
 	server := &http.Server{
 		Addr:              listenAddress,

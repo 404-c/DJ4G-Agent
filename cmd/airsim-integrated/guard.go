@@ -150,7 +150,23 @@ echo READY`
 	return strings.Contains(string(out), "READY")
 }
 
+// guardRouteLock 与 cron 的 /root/airsim-ensure-voice-route.sh 共用锁：
+// 避免守护重建与每 2 分钟的路由看门狗同时 start-route.sh 打断彼此。
+const guardRouteLock = "/var/run/airsim-ensure-voice-route.lock"
+
+func guardAcquireRouteLock() func() {
+	for i := 0; i < 6; i++ {
+		if err := os.Mkdir(guardRouteLock, 0755); err == nil {
+			return func() { _ = os.Remove(guardRouteLock) }
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+	return func() {} // 拿不到锁也继续：重建本身是刚需
+}
+
 func guardRebuildFast() bool {
+	release := guardAcquireRouteLock()
+	defer release()
 	if err := guardADB(`sh /tmp/suixinghao-voice/stop-route.sh >/dev/null 2>&1; sleep 0.2; sh /tmp/suixinghao-voice/start-route.sh >/dev/null 2>&1`); err != nil {
 		guardLog("fast rebuild adb: %v", err)
 		return false

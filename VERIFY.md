@@ -41,3 +41,15 @@ airsim-cloud-agent 8576
 mu300voice 已合并进 dj4g-agent：单进程同时监听 7577（AT/短信）与 8575（App 协议），
 AT 走进程内直连，不再有 HTTP 跳转。`/etc/init.d/mu300voice` 已 stop+disable，
 `/root/rollback-to-dj4g.sh` 已同步更新为合并版。
+
+## 集成版（DJ4G-Agent，单进程）
+
+- 服务名 `DJ4G-Agent`，二进制 `/root/DJ4G-Agent`，开机 `S90DJ4G-Agent`
+- 一个进程包含：agent(7577/8575)、网关(8580/8681/8682/8598)、TLS(9543/9544/9545)、
+  兼容层(8581)、录音器(8582/8593)、云端命令/心跳(19446)、云端媒体桥、cloud-agent(8576)、
+  语音路由守护（进程内）
+- 旧服务 airsimd/airsimtls/api-shim/recorder/relay-shim/cloud-media/dj4g-agent(旧)/
+  cloud-agent 均已 stop+disable，源码与 init 保留在磁盘可回退
+- 推送链路自测点：短信入库 → POST /v1/events/sms；新来电 → POST /v2/events/call
+- 已禁用 cloud-agent 自带的 cloudCommandLoop（与 relay-shim 命令队列竞争）
+- 守护与 cron 看门狗共用 /var/run/airsim-ensure-voice-route.lock
