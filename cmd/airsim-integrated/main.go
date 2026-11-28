@@ -9,13 +9,15 @@
 //   - 云端媒体桥（原 airsim-cloud-media）
 //   - AirSIM 网关（internal/gatewayd，原 airsimd）     8681 / 8682 / 8580 / 8598
 //
-// 仍以子进程/脚本形式保留：大疆闭源 cloud-agent（8576）、call-audio 守护脚本。
+// 原大疆 cloud-agent（推送注册/状态，8576）以 internal/cloudagent 同进程运行；
+// 仅 call-audio 守护仍是独立的 shell 监督脚本。
 package main
 
 import (
 	"log"
 	"os"
 
+	"airsim.local/mu300/internal/cloudagent"
 	"airsim.local/mu300/internal/gatewayd"
 )
 
@@ -35,5 +37,6 @@ func main() {
 	go runFront()
 	go runRelay()
 	go runCloudMedia()
+	go cloudagent.Run()
 	gatewayd.Run(os.Args[1:])
 }
