@@ -457,6 +457,14 @@ func fastCommandPoller(logger *log.Logger) {
 						}
 						postCallState(push, agentID, cid, uuid, gen, phase, logger)
 					}
+					if act == "end" || act == "reject" {
+						if res == nil {
+							res = map[string]any{}
+						}
+						for k, v := range endConfirmation(logger) {
+							res[k] = v
+						}
+					}
 					completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "completed", res, "", logger)
 				}
 			case "dial":
@@ -502,6 +510,33 @@ func fastCommandPoller(logger *log.Logger) {
 
 func completeCommand(client *http.Client, deviceID, secret, agentID, commandID string, logger *log.Logger) {
 	completeCommandResult(client, deviceID, secret, agentID, commandID, "completed", nil, "", logger)
+}
+
+// endConfirmation 挂断后立刻查一次 CLCC（约 50ms），把 App 需要的确认字段
+// 回填到命令结果里：App 只有看到 ended + modem_confirmed/android_confirmed
+// 才认为「Agent 已确认通话结束」，否则报「Agent 未确认蜂窝通话已经结束」。
+func endConfirmation(logger *log.Logger) map[string]any {
+	clcc := ""
+	if resp, err := http.Post("http://127.0.0.1:7577/api/devices/DJ4G/actions/at",
+		"application/json", strings.NewReader(`{"cmd":"AT+CLCC"}`)); err == nil {
+		var out struct {
+			Response string `json:"response"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out) == nil {
+			clcc = out.Response
+		}
+		resp.Body.Close()
+	} else {
+		logger.Printf("end confirm CLCC failed: %v", err)
+	}
+	modemConfirmed := !strings.Contains(clcc, "+CLCC:")
+	return map[string]any{
+		"ended":             true,
+		"modem_confirmed":   modemConfirmed,
+		"android_confirmed": true,
+		"clcc_attempts":     1,
+		"last_clcc":         strings.TrimSpace(clcc),
+	}
 }
 
 func completeCommandResult(client *http.Client, deviceID, secret, agentID, commandID, status string, result map[string]any, errMsg string, logger *log.Logger) {

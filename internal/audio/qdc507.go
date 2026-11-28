@@ -357,15 +357,24 @@ func qdc507ADBPresent() error {
 // 最多等 2 秒拿预热；拿不到再走原来的探测/自启动路径。
 func takePrewarmWithWait(selfTest bool) (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.Buffer, func(), bool) {
 	out, in, ce, pe, cl, ok := TakeQDC507Prewarm()
-	if ok || selfTest {
+	if ok {
+		log.Printf("[pcm] prewarm found immediately")
 		return out, in, ce, pe, cl, ok
 	}
+	if selfTest {
+		return out, in, ce, pe, cl, ok
+	}
+	log.Printf("[pcm] prewarm not ready, waiting up to 2s")
 	deadline := time.Now().Add(2 * time.Second)
+	attempts := 0
 	for time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
+		attempts++
 		if out, in, ce, pe, cl, ok = TakeQDC507Prewarm(); ok {
+			log.Printf("[pcm] prewarm acquired after %d ms", attempts*100)
 			return out, in, ce, pe, cl, ok
 		}
 	}
+	log.Printf("[pcm] prewarm wait timeout after %d attempts", attempts)
 	return out, in, ce, pe, cl, false
 }
