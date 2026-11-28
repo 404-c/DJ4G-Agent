@@ -180,6 +180,9 @@ func injectHeartbeat(body []byte) ([]byte, bool) {
 	}
 	hb["sim_slots"] = []any{slot}
 	hb["battery"] = map[string]any{"percent": 100, "charging": true, "observed_at_ms": now}
+	// App 的设备卡片右侧标签只认 standalone/avf，其余都显示「Android Agent」。
+	// 我们不是安卓手机，标记为 standalone，卡片显示「Standalone」。
+	hb["agent_kind"] = "standalone"
 	out, err := json.Marshal(hb)
 	if err != nil {
 		return nil, false
