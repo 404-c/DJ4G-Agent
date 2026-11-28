@@ -1024,7 +1024,7 @@ func runVoiceServer(listen, phone string) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		vWriteJSON(w, 200, map[string]any{"ok": true, "version": 1, "transport": "vowlan", "phone_number": hc.phone, "agent_kind": "mu300", "device_name": "DJ-4G", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true})
+		vWriteJSON(w, 200, map[string]any{"ok": true, "version": 1, "transport": "vowlan", "phone_number": hc.phone, "agent_kind": "standalone", "device_name": "DJ-4G", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true})
 	})
 	mux.HandleFunc("/api/debug/end", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -1205,7 +1205,7 @@ func runVoiceServer(listen, phone string) {
 		})
 	})
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
-		out := map[string]any{"ok": true, "version": 1, "phone_number": hc.phone, "device_name": "DJ-4G", "agent_kind": "mu300", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true}
+		out := map[string]any{"ok": true, "version": 1, "phone_number": hc.phone, "device_name": "DJ-4G", "agent_kind": "standalone", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true}
 		// App 的 /api/status 会解码 signal_dbm / cellular_state 等字段用于显示信号强度。
 		if raw, err := hc.at("AT+CSQ", 2000); err == nil {
 			if dbm, ok := parseCSQSignal(raw); ok {
