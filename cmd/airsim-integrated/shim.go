@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -136,11 +137,13 @@ func runShimStub() {
 					if v, _ := payload["android_device_name"].(string); strings.TrimSpace(v) == "" {
 						payload["android_device_name"] = "DJ-4G"
 					}
-					if v, _ := payload["android_manufacturer"].(string); strings.TrimSpace(v) == "" {
-						payload["android_manufacturer"] = "ZTE"
+					// 厂商/型号实时取自模组（AT+CGMI/CGMM），读不到再回退。
+					mfr, mdl := mu300Hardware()
+					if v, _ := payload["android_manufacturer"].(string); strings.TrimSpace(v) == "" && mfr != "" {
+						payload["android_manufacturer"] = mfr
 					}
-					if v, _ := payload["android_model"].(string); strings.TrimSpace(v) == "" {
-						payload["android_model"] = "MU300"
+					if v, _ := payload["android_model"].(string); strings.TrimSpace(v) == "" && mdl != "" {
+						payload["android_model"] = mdl
 					}
 					if nb, err := json.Marshal(payload); err == nil {
 						body = nb
@@ -288,4 +291,40 @@ func localRelayURL() string {
 		}
 	}
 	return "http://175.30.219.110:19446"
+}
+
+// mu300Hardware 读取模组厂商/型号（缓存 10 分钟，失败回退到原 AVF 标识）。
+var (
+	hwMu  sync.Mutex
+	hwAt  time.Time
+	hwMfr = "ZTE"
+	hwMdl = "MU300"
+)
+
+func mu300Hardware() (string, string) {
+	hwMu.Lock()
+	defer hwMu.Unlock()
+	if time.Since(hwAt) < 10*time.Minute {
+		return hwMfr, hwMdl
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://127.0.0.1:8575/api/status")
+	if err == nil {
+		var st struct {
+			Manufacturer string `json:"manufacturer"`
+			Model        string `json:"model"`
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if json.Unmarshal(raw, &st) == nil {
+			if st.Manufacturer != "" {
+				hwMfr = st.Manufacturer
+			}
+			if st.Model != "" {
+				hwMdl = st.Model
+			}
+		}
+	}
+	hwAt = time.Now()
+	return hwMfr, hwMdl
 }

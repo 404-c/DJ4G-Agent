@@ -36,6 +36,153 @@ type hideck struct {
 	mu     sync.Mutex
 	token  string
 	client *http.Client
+
+	// SIM 号码：启动后通过 AT+CNUM 实时读取（换卡自动跟随），
+	// 读不到时回退到配置里的号码。
+	numMu  sync.Mutex
+	numVal string
+	numAt  time.Time
+
+	// 设备信息（IMEI/固件/ICCID/IMSI/网络制式/频段）同样实时读取并缓存。
+	infoMu sync.Mutex
+	info   devInfo
+	infoAt time.Time
+
+	regMu sync.Mutex
+	regAt time.Time
+}
+
+type devInfo struct {
+	imei         string
+	manufacturer string
+	model        string
+	firmware     string
+	iccid        string
+	imsi         string
+	networkMode  string
+	radioBand    string
+	simInserted  bool
+}
+
+// lastLineValue 取 AT 响应里最后一段有效内容行（跳过 OK/ERROR/回显）。
+func lastLineValue(raw string) string {
+	out := ""
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "", line == "OK", line == "ERROR", strings.HasPrefix(line, "AT+"),
+			strings.HasPrefix(line, "+CME"), strings.HasPrefix(line, "+CMS"):
+			continue
+		}
+		out = line
+	}
+	return out
+}
+
+// deviceInfo 实时读取模块信息（缓存 10 分钟，换卡后最多 10 分钟跟随）。
+func (c *hideck) deviceInfo() devInfo {
+	c.infoMu.Lock()
+	defer c.infoMu.Unlock()
+	if c.info.imei != "" && time.Since(c.infoAt) < 10*time.Minute {
+		return c.info
+	}
+	var d devInfo
+	if raw, err := c.at("AT+CGSN", 2000); err == nil {
+		d.imei = digitsOnly(lastLineValue(raw))
+	}
+	if raw, err := c.at("AT+CGMI", 2000); err == nil {
+		d.manufacturer = lastLineValue(raw)
+	}
+	if raw, err := c.at("AT+CGMM", 2000); err == nil {
+		d.model = lastLineValue(raw)
+	}
+	if raw, err := c.at("AT+GMR", 2000); err == nil {
+		d.firmware = lastLineValue(raw)
+	}
+	if raw, err := c.at("AT+QCCID", 2000); err == nil {
+		if i := strings.Index(raw, "+QCCID:"); i >= 0 {
+			d.iccid = strings.TrimSpace(strings.Split(raw[i+len("+QCCID:"):], "\n")[0])
+		}
+	}
+	if raw, err := c.at("AT+CIMI", 2000); err == nil {
+		d.imsi = digitsOnly(lastLineValue(raw))
+	}
+	if raw, err := c.at("AT+CPIN?", 2000); err == nil {
+		d.simInserted = strings.Contains(raw, "READY")
+	}
+	if raw, err := c.at("AT+QNWINFO", 2000); err == nil {
+		if i := strings.Index(raw, "+QNWINFO:"); i >= 0 {
+			parts := strings.Split(raw[i+len("+QNWINFO:"):], ",")
+			if len(parts) > 0 {
+				d.networkMode = strings.Trim(strings.TrimSpace(parts[0]), `"`)
+			}
+			if len(parts) > 2 {
+				d.radioBand = strings.Trim(strings.TrimSpace(parts[2]), `"`)
+			}
+		}
+	}
+	c.info, c.infoAt = d, time.Now()
+	return d
+}
+
+func digitsOnly(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// lastRegistered 记录最近一次处于 registered 的时间。
+func (c *hideck) lastRegistered(state string) time.Time {
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+	if (state == "registered" || state == "roaming") && c.regAt.IsZero() {
+		c.regAt = time.Now()
+	}
+	if state != "" && state != "registered" && state != "roaming" && state != "searching" {
+		c.regAt = time.Time{}
+	}
+	return c.regAt
+}
+
+var cnumNumberRe = regexp.MustCompile(`"(\+?[0-9][0-9 ]{4,})"`)
+
+// parseCNUM 从 "+CNUM: \"<alpha>\",\"+8615...\",145" 里取号码。
+func parseCNUM(raw string) string {
+	for _, line := range strings.Split(raw, "\n") {
+		if !strings.Contains(line, "+CNUM:") {
+			continue
+		}
+		for _, m := range cnumNumberRe.FindAllStringSubmatch(line, -1) {
+			num := strings.ReplaceAll(m[1], " ", "")
+			if len(num) >= 6 {
+				return num
+			}
+		}
+	}
+	return ""
+}
+
+// number 返回实时 SIM 号码（缓存 5 分钟），失败时用配置值兜底。
+func (c *hideck) number() string {
+	c.numMu.Lock()
+	defer c.numMu.Unlock()
+	if c.numVal != "" && time.Since(c.numAt) < 5*time.Minute {
+		return c.numVal
+	}
+	if raw, err := c.at("AT+CNUM", 2000); err == nil {
+		if n := parseCNUM(raw); n != "" {
+			c.numVal, c.numAt = n, time.Now()
+			return c.numVal
+		}
+	}
+	if c.numVal != "" {
+		return c.numVal
+	}
+	return c.phone
 }
 
 func (c *hideck) login() error { return nil }
@@ -1030,7 +1177,7 @@ func runVoiceServer(listen, phone string) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		vWriteJSON(w, 200, map[string]any{"ok": true, "version": 1, "transport": "vowlan", "phone_number": hc.phone, "agent_kind": "standalone", "device_name": "DJ-4G", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true})
+		vWriteJSON(w, 200, map[string]any{"ok": true, "version": 1, "transport": "vowlan", "phone_number": hc.number(), "agent_kind": "standalone", "device_name": "DJ-4G", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true})
 	})
 	mux.HandleFunc("/api/debug/end", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -1211,7 +1358,7 @@ func runVoiceServer(listen, phone string) {
 		})
 	})
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
-		out := map[string]any{"ok": true, "version": 1, "phone_number": hc.phone, "device_name": "DJ-4G", "agent_kind": "standalone", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true}
+		out := map[string]any{"ok": true, "version": 1, "phone_number": hc.number(), "device_name": "DJ-4G", "agent_kind": "standalone", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true}
 		// App 的 /api/status 会解码 signal_dbm / cellular_state 等字段用于显示信号强度。
 		if raw, err := hc.at("AT+CSQ", 2000); err == nil {
 			if dbm, ok := parseCSQSignal(raw); ok {
@@ -1226,6 +1373,37 @@ func runVoiceServer(listen, phone string) {
 		}
 		if op := cachedOperator(hc); op != "" {
 			out["operator"] = op
+		}
+		d := hc.deviceInfo()
+		if d.imei != "" {
+			out["imei"] = d.imei
+		}
+		if d.manufacturer != "" {
+			out["manufacturer"] = d.manufacturer
+		}
+		if d.model != "" {
+			out["model"] = d.model
+		}
+		if d.firmware != "" {
+			out["firmware"] = d.firmware
+		}
+		if d.iccid != "" {
+			out["iccid"] = d.iccid
+		}
+		if d.imsi != "" {
+			out["imsi"] = d.imsi
+		}
+		if d.networkMode != "" {
+			out["network_mode"] = d.networkMode
+		}
+		if d.radioBand != "" {
+			out["radio_band"] = d.radioBand
+		}
+		out["sim_inserted"] = d.simInserted
+		if st, _ := out["cellular_state"].(string); st != "" {
+			if t := hc.lastRegistered(st); !t.IsZero() {
+				out["last_registered_at"] = t.UTC().Format(time.RFC3339)
+			}
 		}
 		vWriteJSON(w, 200, out)
 	})
@@ -1390,7 +1568,7 @@ func runVoiceServer(listen, phone string) {
 		vWriteJSON(w, 200, map[string]any{"ok": true, "removed": removed})
 	})
 	mux.HandleFunc("/api/sim/identity", func(w http.ResponseWriter, r *http.Request) {
-		vWriteJSON(w, 200, map[string]any{"phone_number": hc.phone})
+		vWriteJSON(w, 200, map[string]any{"phone_number": hc.number()})
 	})
 	mux.HandleFunc("/api/sim/signal", func(w http.ResponseWriter, r *http.Request) {
 		resp, err := hc.at("AT+CSQ", 4000)
