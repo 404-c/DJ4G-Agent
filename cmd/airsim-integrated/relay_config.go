@@ -1,12 +1,14 @@
 // relay_config.go：relay 上游地址可配置。
 //
 // 默认仍是维护者的 ECS（https://118.178.109.247）。更换自建 relay 时二选一：
-//   1) 环境变量 AIRSIM_RELAY_UPSTREAM=https://your.relay
-//   2) 文件 /opt/airsim/data/relay-upstream（一行地址，支持 # 注释）
+//  1. 环境变量 AIRSIM_RELAY_UPSTREAM=https://your.relay
+//  2. 文件 /opt/airsim/data/relay-upstream（一行地址，支持 # 注释）
+//
 // 不需要重新编译；命令通道、call-state、媒体桥会一起切换。
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 )
@@ -35,6 +37,43 @@ func relayBaseURL() string {
 // relayWSBaseURL 把 http(s) 地址转换成 ws(s)（媒体桥/命令 WS 用）。
 func relayWSBaseURL() string {
 	base := relayBaseURL()
+	if strings.HasPrefix(base, "https://") {
+		return "wss://" + strings.TrimPrefix(base, "https://")
+	}
+	if strings.HasPrefix(base, "http://") {
+		return "ws://" + strings.TrimPrefix(base, "http://")
+	}
+	return base
+}
+
+// pushRelayURL 读取 push.json 里 App 实际选择的 relay 地址。
+func pushRelayURL() string {
+	raw, err := os.ReadFile("/opt/airsim/data/push.json")
+	if err != nil {
+		return ""
+	}
+	var v struct {
+		RelayURL string `json:"relay_url"`
+	}
+	if json.Unmarshal(raw, &v) != nil {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(v.RelayURL), "/")
+}
+
+// deviceRelayBaseURL 决定设备侧实际连的 relay：
+//   - App 在设置里选了自定义 relay（不是我们的 airsim.example.com 转发层）→ 跟随 App 的选择，
+//     这与原版 agent 的行为一致：改 App 的 Relay 地址即可整体切换；
+//   - 否则使用本机配置/默认地址（我们的转发层负责注入信号/电量/SIM）。
+func deviceRelayBaseURL() string {
+	if p := pushRelayURL(); p != "" && !strings.Contains(p, "airsim.example.com") {
+		return p
+	}
+	return relayBaseURL()
+}
+
+func deviceRelayWSBaseURL() string {
+	base := deviceRelayBaseURL()
 	if strings.HasPrefix(base, "https://") {
 		return "wss://" + strings.TrimPrefix(base, "https://")
 	}

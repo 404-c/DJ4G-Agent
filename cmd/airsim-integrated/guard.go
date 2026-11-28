@@ -17,15 +17,15 @@ import (
 )
 
 const (
-	guardLogPath  = "/root/airsim-call-audio.log"
-	guardADBPath  = "/root/suixinghao/native/adb-wrapper.sh"
-	guardADBBin   = "/usr/bin/adb"
-	guardADBSock  = "localfilesystem:/root/dj4g/adb.sock"
+	guardLogPath   = "/root/airsim-call-audio.log"
+	guardADBPath   = "/root/suixinghao/native/adb-wrapper.sh"
+	guardADBBin    = "/usr/bin/adb"
+	guardADBSock   = "localfilesystem:/root/dj4g/adb.sock"
 	guardADBSerial = "usb:1-1.2"
-	guardVoice    = "http://127.0.0.1:8575"
-	guardAdmin    = "http://127.0.0.1:7581"
-	guardPrewarm  = "http://127.0.0.1:8598"
-	guardRecorder = "http://127.0.0.1:8593"
+	guardVoice     = "http://127.0.0.1:8575"
+	guardAdmin     = "http://127.0.0.1:7581"
+	guardPrewarm   = "http://127.0.0.1:8598"
+	guardRecorder  = "http://127.0.0.1:8593"
 )
 
 var guardLogFile *os.File

@@ -65,17 +65,17 @@ func pushIncomingCall(callID, number string) {
 		}
 		now := time.Now()
 		payload := map[string]any{
-			"agent_id":      reg.AgentID,
-			"event":         "incoming_call",
-			"device_id":     reg.DeviceID,
-			"device_secret": reg.DeviceSecret,
-			"call_id":       callID,
-			"call_uuid":     uuid4(),
-			"generation":    1,
-			"call_secret":   uuid4(),
-			"number":        number,
-			"issued_at":     now.UTC().Format(time.RFC3339Nano),
-			"expires_at":    now.Add(45 * time.Second).UTC().Format(time.RFC3339Nano),
+			"agent_id":        reg.AgentID,
+			"event":           "incoming_call",
+			"device_id":       reg.DeviceID,
+			"device_secret":   reg.DeviceSecret,
+			"call_id":         callID,
+			"call_uuid":       uuid4(),
+			"generation":      1,
+			"call_secret":     uuid4(),
+			"number":          number,
+			"issued_at":       now.UTC().Format(time.RFC3339Nano),
+			"expires_at":      now.Add(45 * time.Second).UTC().Format(time.RFC3339Nano),
 			"media_transport": "legacy_pcm",
 		}
 		body, _ := json.Marshal(payload)

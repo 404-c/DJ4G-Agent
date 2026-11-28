@@ -66,7 +66,7 @@ func runShimStub() {
 			health["sim_slots"] = []any{map[string]any{
 				"id": "sim1", "label": "DJ-4G", "number": number,
 				"default": true,
-				"signal": map[string]any{"level": level, "observed_at_ms": sig.observedAtMS},
+				"signal":  map[string]any{"level": level, "observed_at_ms": sig.observedAtMS},
 			}}
 			health["signal_dbm"] = sig.dbm
 			health["signal_observed_at_ms"] = sig.observedAtMS
@@ -125,7 +125,9 @@ func runShimStub() {
 			if strings.Contains(r.URL.Path, "register") {
 				var payload map[string]any
 				if json.Unmarshal(body, &payload) == nil {
-					if _, ok := payload["relay_url"]; ok {
+					// 只在 App 仍用默认维护者 relay 时改写到我们的转发层（信号/电量/SIM 注入需要）。
+					// App 在设置里换了自定义 relay 时尊重其选择，设备侧 deviceRelayBaseURL() 会跟随。
+					if v, _ := payload["relay_url"].(string); v == "" || strings.Contains(v, "118.178.109.247") {
 						payload["relay_url"] = "https://airsim.example.com:19446"
 					}
 					// 云端 agent 的注册是整体替换：App 注册 APNs token 时不带

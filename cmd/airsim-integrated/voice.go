@@ -1334,8 +1334,8 @@ func runVoiceServer(listen, phone string) {
 			}
 			if deleted > 0 {
 				if failed > 0 {
-		log.Printf("sms ack: deleted %d, failed %d", deleted, failed)
-	}
+					log.Printf("sms ack: deleted %d, failed %d", deleted, failed)
+				}
 			}
 		}
 		vWriteJSON(w, 200, map[string]any{"ok": true, "deleted": deleted})

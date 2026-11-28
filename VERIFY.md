@@ -66,3 +66,20 @@ App 侧无需改动（App 始终连 `airsim.example.com:19446` 的 shim）。
 
 注意：APNs 推送仍由 relay 持有 App 签名团队的 Apple 推送密钥发出；
 自建 relay 若没有该 bundle 的 APNs 密钥，只能支持控制/媒体，锁屏推送需要原维护者 relay。
+
+## 跟随 App 的 Relay 设置（2026-11-29 修复）
+
+原版 agent 的设计：App 在「设置 → 云端 Relay」保存地址后会重新注册，
+设备端跟随该地址。集成版曾因转发层需要强制把 relay_url 改写为
+`https://airsim.example.com:19446`，导致 App 的改动无法生效。
+
+现在的规则：
+
+- App 仍用默认 `118.178.109.247` → 改写为我们的转发层（信号/电量/SIM 注入与命令处理依赖它）
+- App 在设置里换成自定义 relay → **尊重 App 的选择**，push.json 保持该地址
+- 设备端 `deviceRelayBaseURL()`：push.json 里的地址不是转发层时直接跟随它
+  （命令 WS/轮询、call-state、云端媒体桥、短信/来电推送全部生效）
+- `/opt/airsim/data/relay-upstream` 与 `AIRSIM_RELAY_UPSTREAM` 仅作为默认回退
+
+因此：**只改 App 的 Relay 地址即可整体切换**；路由器配置不是必需步骤。
+APNs 推送仍需 relay 持有该 App 签名团队的推送密钥。
