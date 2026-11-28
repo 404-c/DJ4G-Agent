@@ -1,4 +1,5 @@
-# 构建产物
+# 构建产物（只忽略二进制文件，不要误伤源码目录）
 *.arm64
-airsimd
-airsim-mu300d
+/airsimd
+/cmd/airsim-mu300d/airsim-mu300d
+/components/*/*-linux-arm64

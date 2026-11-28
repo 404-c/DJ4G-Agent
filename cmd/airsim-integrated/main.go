@@ -1,0 +1,39 @@
+// airsim-integrated：集成版单进程。
+//
+// 一个进程同时提供：
+//   - 串口/AT/短信 + App 协议（原 dj4g-agent）       127.0.0.1:7577 / 8675
+//   - 录音器 + PCM 代理（原 airsim-recorder）          192.168.31.1:8582 / 127.0.0.1:8593
+//   - 兼容层（原 airsim-api-shim）                     0.0.0.0:8581
+//   - TLS 前端（原 airsimtls）                         9543 / 9544 / 9545
+//   - 云端命令/心跳（原 airsim-relay-shim）            0.0.0.0:19446
+//   - 云端媒体桥（原 airsim-cloud-media）
+//   - AirSIM 网关（internal/gatewayd，原 airsimd）     8681 / 8682 / 8580 / 8598
+//
+// 仍以子进程/脚本形式保留：大疆闭源 cloud-agent（8576）、call-audio 守护脚本。
+package main
+
+import (
+	"log"
+	"os"
+
+	"airsim.local/mu300/internal/gatewayd"
+)
+
+func main() {
+	log.SetFlags(log.LstdFlags)
+	c := agentConfig{
+		Listen:      "127.0.0.1:7577",
+		Serial:      "/dev/ttyUSB2",
+		AtBin:       "/root/atcmd",
+		Device:      "DJ4G",
+		VoiceListen: "127.0.0.1:8575",
+		Phone:       "+8613800000000",
+	}
+	go runAgent(c)
+	go runRecorder()
+	go runShimStub()
+	go runFront()
+	go runRelay()
+	go runCloudMedia()
+	gatewayd.Run(os.Args[1:])
+}

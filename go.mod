@@ -2,7 +2,11 @@ module airsim.local/mu300
 
 go 1.24.0
 
-require github.com/grandcat/zeroconf v1.0.0
+require (
+	github.com/gorilla/websocket v1.5.3
+	github.com/grandcat/zeroconf v1.0.0
+	github.com/warthog618/sms v0.3.0
+)
 
 require (
 	github.com/cenkalti/backoff v2.2.1+incompatible // indirect
