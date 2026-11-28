@@ -70,7 +70,9 @@ func isFinalLine(line string) bool {
 }
 
 func isURCLine(line string) bool {
-	return strings.HasPrefix(line, "+CMTI:") || strings.HasPrefix(line, "+CMT:")
+	return strings.HasPrefix(line, "+CMTI:") || strings.HasPrefix(line, "+CMT:") ||
+		strings.HasPrefix(line, "RING") || strings.HasPrefix(line, "+CLIP:") ||
+		strings.HasPrefix(line, "+CRING:")
 }
 
 func openModem(dev string) error {
@@ -128,6 +130,11 @@ func (m *serialModem) deliver(line string) {
 		return
 	}
 	if isURCLine(line) {
+		// 来电响铃/主叫号码：立即刷新通话簿（毫秒级检测，触发 CallKit 推送）。
+		if strings.HasPrefix(line, "RING") || strings.HasPrefix(line, "+CLIP:") || strings.HasPrefix(line, "+CRING:") {
+			pokeCallRefresh()
+			return
+		}
 		if !handleSMSURC(line) {
 			log.Printf("urc: %s", truncate(line, 120))
 		}
@@ -335,7 +342,7 @@ func atOK(cmd string, timeout time.Duration) (string, error) {
 	return out, nil
 }
 
-// handleURC 处理模组主动上报：+CMTI 新短信立即读取入库。
+// handleURC 处理模组主动上报：+CMTI 新短信立即读取入库；RING/+CLIP 立即刷新通话簿。
 // ---------- SMS 存储 ----------
 
 type smsMessage struct {

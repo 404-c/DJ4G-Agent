@@ -359,8 +359,8 @@ func commandSeen(id string) bool {
 func fastCommandPoller(logger *log.Logger) {
 	client := &http.Client{Timeout: 8 * time.Second}
 	for {
-		// 250ms 轮询：拨号/接听/挂断命令的下发延迟从最长 1 秒降到 0.25 秒。
-		time.Sleep(250 * time.Millisecond)
+		// 150ms 轮询：云端拨号/接听/挂断命令的下发延迟进一步压到 0.15 秒。
+		time.Sleep(150 * time.Millisecond)
 
 		// 始终轮询：呼出（dial）发生在通话建立之前，没有 creds 文件也得能拉到命令。
 		var push struct {

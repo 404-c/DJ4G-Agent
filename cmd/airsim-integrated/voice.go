@@ -620,6 +620,16 @@ type server struct {
 	smsSet   *smsSettingsStore
 }
 
+// callRefreshPoke：模组 RING/+CLIP 上报时立即刷新通话簿（毫秒级来电检测）。
+var callRefreshPoke = make(chan struct{}, 1)
+
+func pokeCallRefresh() {
+	select {
+	case callRefreshPoke <- struct{}{}:
+	default:
+	}
+}
+
 func (s *server) refreshCalls() ([]liveCall, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1021,6 +1031,11 @@ func runVoiceServer(listen, phone string) {
 	hc := &hideck{device: "DJ4G", phone: phone}
 	initSessionBase()
 	s := &server{hc: hc, book: &callBook{}, smsSet: loadSMSSettings()}
+	go func() {
+		for range callRefreshPoke {
+			_ = s.callStatusPayload()
+		}
+	}()
 
 	cloudAgentTarget, _ := url.Parse("http://127.0.0.1:8576")
 	cloudAgentProxy := httputil.NewSingleHostReverseProxy(cloudAgentTarget)
