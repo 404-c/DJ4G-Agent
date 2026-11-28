@@ -533,6 +533,8 @@ func dialLocal(number string, logger *log.Logger) (map[string]any, error) {
 	body, _ := json.Marshal(map[string]string{"number": number})
 	req, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1:8575/api/calls/dial", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	// 标明这是云端命令拨出的呼叫：媒体归属交给云端桥，而不是 VoWLAN。
+	req.Header.Set("X-AirSIM-Command-Source", "cloud")
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
 		logger.Printf("local dial error: %v", err)

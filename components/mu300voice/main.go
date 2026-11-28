@@ -776,7 +776,10 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 		recordID = id
 	}
 	rememberOperation(in.OperationID, recordID)
-	log.Printf("dial %s -> %s", number, recordID)
+	if strings.EqualFold(r.Header.Get("X-AirSIM-Command-Source"), "cloud") {
+		noteMediaSource(recordID, "cloud")
+	}
+	log.Printf("dial %s -> %s (source=%s)", number, recordID, strings.TrimSpace(r.Header.Get("X-AirSIM-Command-Source")))
 	writeJSON(w, 200, map[string]any{
 		"dialing": true, "operation_id": in.OperationID,
 		"android_id": recordID, "backend_id": recordID, "call_id": recordID,
@@ -811,7 +814,18 @@ func (s *server) handleControl(action string) http.HandlerFunc {
 			if source == "cloud" {
 				_ = os.Remove("/run/airsim-audio-host")
 			}
-			log.Printf("answer source=%s call=%s", source, in.CallID)
+			activeID := ""
+			if st := s.callStatusPayload(); st != nil {
+				if rec, ok := st["active"].(callRecord); ok {
+					activeID = rec.ID
+				}
+			}
+			normalizedSource := source
+			if normalizedSource == "vowlan" {
+				normalizedSource = "vowlan"
+			}
+			noteMediaSource(firstNonEmpty(activeID, in.CallID), normalizedSource)
+			log.Printf("answer source=%s call=%s active=%s", source, in.CallID, activeID)
 			if st := s.callStatusPayload(); st != nil {
 				if rec, ok := st["active"].(callRecord); ok && rec.Direction == "outgoing" {
 					log.Printf("answer %s skipped: outgoing call state=%s", in.CallID, rec.State)
@@ -1165,6 +1179,11 @@ func main() {
 	mux.HandleFunc("/api/calls/audio/host/warmup", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "audio_available": true, "warmed_up": true})
 	})
+	mux.HandleFunc("/api/calls/media-owner", func(w http.ResponseWriter, r *http.Request) {
+		callID := r.URL.Query().Get("call_id")
+		owner, reason := mediaOwner(callID)
+		writeJSON(w, 200, map[string]any{"owner": owner, "reason": reason, "call_id": callID})
+	})
 	mux.HandleFunc("/api/calls/audio/host/register", func(w http.ResponseWriter, r *http.Request) {
 		// App 用 enabled 声明是否由 iPhone 接管音频（VoWLAN 通话时 enabled=true）。
 		// 云端媒体桥据此让路，避免抢占唯一的 PCM 端点——这是原版协议里的媒体归属信号。
@@ -1173,6 +1192,7 @@ func main() {
 		}
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&in)
 		if in.Enabled {
+			noteHostRegistered()
 			_ = os.WriteFile("/run/airsim-audio-host", []byte("iphone"), 0644)
 		} else {
 			_ = os.Remove("/run/airsim-audio-host")
@@ -1615,4 +1635,64 @@ func operatorDisplayName(name string) string {
 		return "中国电信"
 	}
 	return name
+}
+
+// ---------- 媒体归属（VoWLAN vs 云端） ----------
+// 单一裁决者：mu300voice 按 call_id 记录「谁拥有这通的 PCM」，云端媒体桥直接
+// 询问本服务，不再依赖 /run 下的临时文件与时效猜测。
+
+var (
+	mediaMu      sync.Mutex
+	mediaPerCall = map[string]string{} // call_id -> "cloud" | "vowlan"
+	mediaHostAt  time.Time
+)
+
+func noteMediaSource(callID, source string) {
+	mediaMu.Lock()
+	defer mediaMu.Unlock()
+	if callID != "" {
+		mediaPerCall[callID] = source
+		if len(mediaPerCall) > 64 {
+			for k := range mediaPerCall {
+				delete(mediaPerCall, k)
+				break
+			}
+		}
+	}
+	if source == "cloud" {
+		mediaHostAt = time.Time{}
+	}
+}
+
+func noteHostRegistered() {
+	mediaMu.Lock()
+	mediaHostAt = time.Now()
+	mediaMu.Unlock()
+}
+
+// mediaOwner 返回 "cloud" 或 "app"：app 表示 iPhone 自己接管 PCM（VoWLAN）。
+func mediaOwner(callID string) (owner, reason string) {
+	mediaMu.Lock()
+	defer mediaMu.Unlock()
+	src := mediaPerCall[callID]
+	hostFresh := !mediaHostAt.IsZero() && time.Since(mediaHostAt) < 2*time.Minute
+	switch {
+	case src == "cloud":
+		return "cloud", "call answered via relay"
+	case hostFresh:
+		return "app", "iPhone registered as audio host"
+	case src == "vowlan":
+		return "app", "answered via VoWLAN"
+	default:
+		return "cloud", "default (cloud bridge only runs for cloud media)"
+	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }

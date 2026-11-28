@@ -8,6 +8,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -173,7 +174,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	if !waitAnswered(c.CallID, logger) {
 		return errors.New("call ended before answer")
 	}
-	if !bridgeShouldTakePCM(logger) {
+	if !bridgeShouldTakePCM(c.CallID, logger) {
 		return nil
 	}
 	// 云端接听：立刻告诉 App「设备已接听」，避免它音频未就绪就挂断。
@@ -188,7 +189,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	// 原来固定等 2.5 秒，会让 PCM 晚 3 秒才开始，App 的抖动队列把开头整段丢掉。
 	time.Sleep(300 * time.Millisecond)
 	// App 可能在这段时间里才完成 host/register，连 PCM 前再确认一次归属。
-	if !bridgeShouldTakePCM(logger) {
+	if !bridgeShouldTakePCM(c.CallID, logger) {
 		return nil
 	}
 
@@ -611,7 +612,17 @@ func truncate(s string, n int) string {
 // 1) iPhone 通过 /api/calls/audio/host/register enabled=true 声明自己接管（VoWLAN）；
 // 2) 接听来自局域网网关而不是 relay 命令。
 // 任一成立就让路，避免和 App 抢唯一的 PCM 端点。
-func bridgeShouldTakePCM(logger *log.Logger) bool {
+func bridgeShouldTakePCM(callID string, logger *log.Logger) bool {
+	// 首选：直接问 mu300voice 这通电话的媒体归属（唯一裁决者，按 call_id）。
+	if owner, reason, ok := queryMediaOwner(callID); ok {
+		if owner == "app" {
+			logger.Printf("media owner=app (%s); bridge yields PCM", reason)
+			return false
+		}
+		logger.Printf("media owner=cloud (%s); bridge takes PCM", reason)
+		return true
+	}
+	// 回退：mu300voice 未提供接口时按旧的文件信号判断。
 	// host 标志带时效：App 异常退出可能留下旧标志，超过 2 分钟视为失效。
 	if fi, err := os.Stat("/run/airsim-audio-host"); err == nil && time.Since(fi.ModTime()) < 2*time.Minute {
 		logger.Printf("iPhone registered as audio host; bridge yields PCM")
@@ -642,4 +653,28 @@ func wsBinary(ws *websocket.Conn, buf []byte) error {
 	wsWriteMu.Lock()
 	defer wsWriteMu.Unlock()
 	return ws.WriteMessage(websocket.BinaryMessage, buf)
+}
+
+// queryMediaOwner 询问本地 mu300voice：这通电话的 PCM 归谁。
+func queryMediaOwner(callID string) (string, string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		"http://127.0.0.1:8575/api/calls/media-owner?call_id="+url.QueryEscape(callID), nil)
+	if err != nil {
+		return "", "", false
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", "", false
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Owner  string `json:"owner"`
+		Reason string `json:"reason"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out) != nil || out.Owner == "" {
+		return "", "", false
+	}
+	return out.Owner, out.Reason, true
 }
