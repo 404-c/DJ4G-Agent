@@ -145,6 +145,10 @@ func (b *Bridge) serve(parent context.Context, c net.Conn, r io.Reader, selfTest
 	defer func() { cancel(); _ = capture.Wait() }()
 	// A disconnected socket unblocks all reader/writer goroutines before return.
 	defer c.Close()
+	// 实时音频小帧不能被 Nagle 合并延迟。
+	if tcp, ok := c.(*net.TCPConn); ok {
+		_ = tcp.SetNoDelay(true)
+	}
 	c.SetDeadline(time.Now().Add(15 * time.Second))
 	if _, err = io.WriteString(c, "AIRSIMREADY"); err != nil {
 		return err

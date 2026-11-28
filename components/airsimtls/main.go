@@ -128,6 +128,10 @@ func audioServer(addr string, tlsCfg *tls.Config) net.Listener {
 			log.Printf("audio: tcp from %s", c.RemoteAddr())
 			go func(c net.Conn) {
 				defer c.Close()
+				// 实时音频小帧不能被 Nagle 合并延迟。
+				if tcp, ok := c.(*net.TCPConn); ok {
+					_ = tcp.SetNoDelay(true)
+				}
 				tc := tls.Server(c, tlsCfg)
 				tc.SetDeadline(time.Now().Add(15 * time.Second))
 				if err := tc.Handshake(); err != nil {
@@ -142,10 +146,25 @@ func audioServer(addr string, tlsCfg *tls.Config) net.Listener {
 					return
 				}
 				defer up.Close()
+				if tcp, ok := up.(*net.TCPConn); ok {
+					_ = tcp.SetNoDelay(true)
+				}
 				var wg sync.WaitGroup
 				wg.Add(2)
-				go func() { defer wg.Done(); io.Copy(up, tc); if u, ok := up.(*net.TCPConn); ok { u.CloseWrite() } }()
-				go func() { defer wg.Done(); io.Copy(tc, up); if u, ok := up.(*net.TCPConn); ok { u.CloseWrite() } }()
+				go func() {
+					defer wg.Done()
+					io.Copy(up, tc)
+					if u, ok := up.(*net.TCPConn); ok {
+						u.CloseWrite()
+					}
+				}()
+				go func() {
+					defer wg.Done()
+					io.Copy(tc, up)
+					if u, ok := up.(*net.TCPConn); ok {
+						u.CloseWrite()
+					}
+				}()
 				wg.Wait()
 				log.Printf("audio: client %s closed", c.RemoteAddr())
 			}(c)

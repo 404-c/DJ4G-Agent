@@ -178,6 +178,13 @@ func handlePCM(client net.Conn, r *recorder) {
 		return
 	}
 	defer backend.Close()
+	// 实时音频帧必须立即发出，关掉 Nagle。
+	if tcp, ok := client.(*net.TCPConn); ok {
+		_ = tcp.SetNoDelay(true)
+	}
+	if tcp, ok := backend.(*net.TCPConn); ok {
+		_ = tcp.SetNoDelay(true)
+	}
 	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
 	// 兼容两种握手：局域网旧协议 AIRSIMPCM1，以及带签名的 AIRSIMVWL1 <ts> <nonce> <sig>。
 	// 只按行读取并原样转发，由后端（airsimd）负责验证签名。
