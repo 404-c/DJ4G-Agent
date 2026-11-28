@@ -476,6 +476,10 @@ func execDTMF(digit string, logger *log.Logger) (map[string]any, error) {
 	if e, _ := out["error"].(string); e != "" {
 		return nil, fmt.Errorf("%s", e)
 	}
+	// App 校验云端 DTMF 结果时要求 result.sent == true（与短信一致），
+	// 本地网关只回 {"ok":true}，这里补齐字段。
+	out["sent"] = true
+	out["ok"] = true
 	logger.Printf("local-exec dtmf %s", digit)
 	return out, nil
 }
