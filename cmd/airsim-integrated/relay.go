@@ -457,6 +457,29 @@ func cachedCommandOutcome(commandID string) (cmdOutcome, bool) {
 	return o, ok
 }
 
+// execDTMF 把行内按键发给本地网关（AT+VTS）。
+func execDTMF(digit string, logger *log.Logger) (map[string]any, error) {
+	if digit == "" {
+		return nil, fmt.Errorf("empty dtmf digit")
+	}
+	body, _ := json.Marshal(map[string]any{"digit": digit, "call_id": relayActiveCallID()})
+	resp, err := http.Post("http://127.0.0.1:8575/api/calls/dtmf", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	var out map[string]any
+	if json.Unmarshal(raw, &out) != nil {
+		out = map[string]any{"ok": true}
+	}
+	if e, _ := out["error"].(string); e != "" {
+		return nil, fmt.Errorf("%s", e)
+	}
+	logger.Printf("local-exec dtmf %s", digit)
+	return out, nil
+}
+
 func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdentity, agentID string, logger *log.Logger) {
 	typ, _ := cmd["type"].(string)
 	id, _ := cmd["command_id"].(string)
@@ -551,6 +574,18 @@ func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdenti
 					writeCloudMediaCreds(cid, uuid, secret, logger)
 				}
 			}
+		}
+	case "dtmf":
+		// relay 的 dtmf 命令把按键放在 number 字段；通话中发送 AT+VTS。
+		digit, _ := cmd["number"].(string)
+		if digit == "" {
+			digit, _ = cmd["digit"].(string)
+		}
+		res, err := execDTMF(digit, logger)
+		if err != nil {
+			finishCommand(client, push, agentID, id, "failed", nil, err.Error(), logger)
+		} else {
+			finishCommand(client, push, agentID, id, "completed", res, "", logger)
 		}
 	case "send_sms":
 		number, _ := cmd["number"].(string)
