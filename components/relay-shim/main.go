@@ -431,9 +431,9 @@ func fastCommandPoller(logger *log.Logger) {
 				if err != nil {
 					completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "failed", nil, err.Error(), logger)
 				} else {
-					completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "completed", res, "", logger)
-					// 云端 agent 的状态轮询有 5-8 秒延迟，界面会显示「未接通」而音频已经在放。
-					// 这里用 App 命令自带的 call_uuid/generation 立刻补一条 call-state。
+					// 先补 call-state 再完成命令：App 对 end 的确认逻辑是
+					// 「收到 Agent 的终态」才算成功。之前先 complete 再异步发
+					// call-state，终态晚到 600ms，App 直接报「Agent 未确认」。
 					if uuid == "" {
 						// 命令里没带 call_uuid 时，用云端媒体凭据文件里的当前通话身份。
 						if raw, e := os.ReadFile("/run/airsim-cloud-media.json"); e == nil {
@@ -454,8 +454,9 @@ func fastCommandPoller(logger *log.Logger) {
 						if act == "answer" {
 							phase = "active"
 						}
-						go postCallState(push, agentID, cid, uuid, gen, phase, logger)
+						postCallState(push, agentID, cid, uuid, gen, phase, logger)
 					}
+					completeCommandResult(client, push.DeviceID, push.DeviceSecret, agentID, id, "completed", res, "", logger)
 				}
 			case "dial":
 				number, _ := cmd["number"].(string)

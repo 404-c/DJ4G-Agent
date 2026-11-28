@@ -318,7 +318,9 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 		}
 	}()
 
-	// 本地下行 → relay
+	// 本地下行 → relay：先攒 3 帧（60ms）再按 20ms 匀速发，吸收 USB/网关抖动。
+	// 直接转发原始到达节奏时，个别窗口没帧会让 App 的抖动缓冲抽空（underruns）。
+	downCh := make(chan []byte, 32)
 	go func() {
 		buf := make([]byte, 320)
 		for {
@@ -326,12 +328,56 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 				errCh <- fmt.Errorf("pcm read: %w", e)
 				return
 			}
-			rec.write("downlink", buf)
+			cp := make([]byte, len(buf))
+			copy(cp, buf)
+			rec.write("downlink", cp)
+			for {
+				select {
+				case downCh <- cp:
+					cp = nil
+				default:
+				}
+				if cp == nil {
+					break
+				}
+				// 队列满：丢最旧帧，保持实时性。
+				select {
+				case <-downCh:
+				default:
+				}
+			}
+		}
+	}()
+	go func() {
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		var last []byte
+		started := false
+		prebuffer := 3 // 60ms
+		for range ticker.C {
+			if !started {
+				if len(downCh) < prebuffer {
+					continue
+				}
+				started = true
+			}
+			var frame []byte
+			select {
+			case f := <-downCh:
+				last = f
+				frame = f
+			default:
+				// 缺帧：重复上一帧隐藏（比静音自然，避免咔哒声）。
+				frame = last
+			}
+			if frame == nil {
+				continue
+			}
 			if sentFirstDownlink.CompareAndSwap(false, true) {
 				wsText(ws, "pcm_first_frame")
 				logger.Printf("sent pcm_first_frame")
 			}
-			if e := wsBinary(ws, buf); e != nil {
+			if e := wsBinary(ws, frame); e != nil {
 				errCh <- fmt.Errorf("ws write: %w", e)
 				return
 			}
