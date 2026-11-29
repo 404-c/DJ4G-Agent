@@ -10,6 +10,7 @@ import (
 	"io"
 	"os/exec"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -111,6 +112,15 @@ func StartQDC507Prewarm() error {
 			}
 		}
 	}(s.stopFeed, s.playIn)
+	// 启动后短暂校验：进程若已退出说明路由未真正就绪，不要把它当预热交出去。
+	time.Sleep(150 * time.Millisecond)
+	if !warmAlive(s) {
+		s.cancel()
+		_ = s.playIn.Close()
+		_ = s.capture.Wait()
+		_ = s.playback.Wait()
+		return errors.New("prewarm processes exited during startup")
+	}
 	warm = s
 	go func(s *warmSession) {
 		time.Sleep(warmTTL)
@@ -123,6 +133,17 @@ func StartQDC507Prewarm() error {
 	return nil
 }
 
+// warmAlive 判断预热的采集/播放进程是否还活着。
+// 路由在响铃阶段可能被守护重建，采集进程会立刻退出；把死管道交给
+// 会话会导致「接通瞬间 session closed、整通没声音」。
+func warmAlive(s *warmSession) bool {
+	if s == nil || s.capture.Process == nil || s.playback.Process == nil {
+		return false
+	}
+	return s.capture.Process.Signal(syscall.Signal(0)) == nil &&
+		s.playback.Process.Signal(syscall.Signal(0)) == nil
+}
+
 // TakeQDC507Prewarm 取出预热好的管道；没有可用预热时返回 false。
 func TakeQDC507Prewarm() (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.Buffer, func(), bool) {
 	warmMu.Lock()
@@ -131,6 +152,10 @@ func TakeQDC507Prewarm() (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.B
 		return nil, nil, nil, nil, nil, false
 	}
 	if time.Since(warm.started) > warmTTL {
+		closeWarmLocked()
+		return nil, nil, nil, nil, nil, false
+	}
+	if !warmAlive(warm) {
 		closeWarmLocked()
 		return nil, nil, nil, nil, nil, false
 	}
