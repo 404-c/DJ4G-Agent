@@ -187,7 +187,29 @@ call)
 		*) unsupported ;;
 		esac
 		;;
-	settings_get|settings_save|updates|updates_policy|update_install|updates_status)
+	settings_get)
+		st=$(fetch 5 "$ADMIN/status")
+		ver=$(printf '%s' "$st" | $JQ -r '.version // "unknown"' 2>/dev/null)
+		printf '%s' "$st" | $JQ -c --arg ver "$ver" '{
+			ok:true, version:$ver,
+			settings:{
+				mode:(.mode // "cloud"),
+				interface:"br-lan",
+				tunnel_interface:"",
+				control_port:(.control_port // 8581),
+				pairing_port:(.pairing_port // 8580),
+				pcm_port:(.pcm_port // 8582),
+				relay_url:(.relay.relay_url // ""),
+				cloud_enabled:(.relay.cloud_enabled // false)
+			}}' 2>/dev/null || printf '%s\n' '{"ok":false,"error":"无法读取设置"}'
+		;;
+	updates_status)
+		printf '%s\n' '{"ok":true,"policy":{"automatic":false,"previews":false},"current":{"version":"0.1.0-dev"},"available":false,"checked_at":""}'
+		;;
+	updates)
+		printf '%s\n' '{"ok":true,"previews":false,"releases":[],"latest":""}'
+		;;
+	settings_save|updates_policy|update_install)
 		unsupported
 		;;
 	*) printf '%s\n' '{"error":"unknown_method"}' ;;
