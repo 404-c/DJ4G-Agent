@@ -227,7 +227,7 @@ func Run(args []string) {
 	if e != nil {
 		log.Fatal(e)
 	}
-	gwAd, e := zeroconf.Register("AirSIM-MU300-"+id[len(id)-8:], "_airsim-vowlan._tcp", "local.", settings.ControlPort,
+	gwAd, e := zeroconf.Register("AirSIM-DJ4G-"+id[len(id)-8:], "_airsim-vowlan._tcp", "local.", settings.ControlPort,
 		[]string{"v=1", "agent_id=" + id, "agent_kind=standalone", "device_name=DJ-4G", "manufacturer=ZTE", "model=MU300", "host=" + lan, "control_port=" + portText(settings.ControlPort), "pcm_port=" + portText(settings.PCMPort), "caps=control,pcm"}, []net.Interface{*lanInterface})
 	if e != nil {
 		log.Print("Bonjour unavailable; manual IP pairing remains available")

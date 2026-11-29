@@ -1529,6 +1529,28 @@ func runVoiceServer(listen, phone string) {
 		_, _ = w.Write(data)
 	})
 
+	mux.HandleFunc("/api/sms/delete", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Index int  `json:"index"`
+			All   bool `json:"all"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		del := func(id int64) bool { return db.deleteByID(id, deleteSMSAt) }
+		deleted := 0
+		list := db.list()
+		if in.All {
+			for _, m := range list {
+				if del(m.ID) {
+					deleted++
+				}
+			}
+		} else if in.Index >= 1 && in.Index <= len(list) {
+			if del(list[in.Index-1].ID) {
+				deleted = 1
+			}
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "deleted": deleted})
+	})
 	mux.HandleFunc("/api/sms", s.handleSMS)
 	mux.HandleFunc("/api/sms/status", s.handleSMSStatus)
 	mux.HandleFunc("/api/sms/send", s.handleSMSSend)

@@ -9,6 +9,8 @@ var showSMS = rpc.declare({ object: 'mu300dash', method: 'sms_show', params: ['i
 var sendSMS = rpc.declare({ object: 'airsim', method: 'sms_send', params: ['num', 'text'], expect: {}, reject: true, nobatch: true });
 var getPhoneSMSStatus = rpc.declare({ object: 'airsim', method: 'sms_status', expect: {}, reject: true, nobatch: true });
 var getJob = rpc.declare({ object: 'mu300dash', method: 'sms_job', expect: {}, reject: true, nobatch: true });
+var delSMS = rpc.declare({ object: 'airsim', method: 'sms_delete', params: ['id'], expect: {}, reject: true, nobatch: true });
+var delAllSMS = rpc.declare({ object: 'airsim', method: 'sms_delete_all', expect: {}, reject: true, nobatch: true });
 
 return baseclass.extend({
  render: function(split) {
@@ -72,13 +74,23 @@ return baseclass.extend({
      result.msgs.forEach(function(m) {
       if (!/^[0-9]{1,6}$/.test(String(m.id))) return;
       var read = button(m.status === 'unread' ? '查看全文 · 标记已读' : '查看全文', function() { return openMessage(String(m.id), String(m.peer || '未知号码')); }, 'as-text-button');
+      var del = button('删除', async function() {
+       if (!window.confirm('删除这条来自 ' + String(m.peer || '未知号码') + ' 的短信？\n删除后不可恢复。')) return;
+       try { await delSMS(String(m.id)); signature = ''; await refreshList(); }
+       catch (e) { listHint.textContent = '删除失败：' + (e.message || '未知错误'); }
+      }, 'as-text-button');
       list.appendChild(E('article', { 'class': 'as-sms-item' }, [
        E('div', { 'class': 'as-sms-meta' }, [E('strong', {}, String(m.peer || '未知号码')), E('span', {}, m.dir === 'mo' ? '已发送' : m.status === 'unread' ? '未读' : '已读')]),
        E('p', { 'class': 'as-caption' }, String(m.time || '时间未知')),
-       E('p', { 'class': 'as-sms-preview' }, String(m.preview || '（无预览）')), read
+       E('p', { 'class': 'as-sms-preview' }, String(m.preview || '（无预览）')), read, del
       ]));
      });
      if (!result.msgs.length) list.appendChild(E('p', { 'class': 'as-caption' }, '暂无短信。新短信由设备原生服务自动接收。'));
+     else list.appendChild(E('div', { 'class': 'as-buttons' }, [button('清空全部短信', async function() {
+      if (!window.confirm('确定删除设备上的全部 ' + result.msgs.length + ' 条短信？\n此操作不可恢复，建议先确认没有要保留的验证码。')) return;
+      try { await delAllSMS(); signature = ''; await refreshList(); }
+      catch (e) { listHint.textContent = '清空失败：' + (e.message || '未知错误'); }
+     }, 'as-text-button')]));
      signature = current;
     }
    } catch (_) { listHint.textContent = '短信读取失败。请确认固件支持 mu300dash 短信接口，并稍后刷新。'; }

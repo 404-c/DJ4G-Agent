@@ -35,7 +35,9 @@
           "start",
           "stop",
           "call_action",
-          "device_write"
+          "device_write",
+          "sms_delete",
+          "sms_delete_all"
         ]
       }
     }
