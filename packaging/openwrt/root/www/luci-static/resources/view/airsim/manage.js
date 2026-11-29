@@ -212,7 +212,7 @@ return baseclass.extend({
    ui.card('连接模式',[E('label',{'class':'as-field'},['连接方式',fields.mode]),E('p',{'class':'as-caption'},'仅局域网会禁用 Relay；云端模式保留局域网通路。')]),
    ui.card('Relay 地址',[E('label',{'class':'as-field'},['Relay HTTPS 地址',fields.relay_url]),E('p',{'class':'as-caption'},'留空跟随配对地址。变更后需在客户端设置相同地址并重新配对。')]),
    ui.card('端口与接口',[E('label',{'class':'as-field'},['可信 LAN 接口',fields.interface]),E('label',{'class':'as-field'},['Tailscale 接口（可选）',fields.tunnel_interface]),E('label',{'class':'as-field'},['配对端口',fields.pair_port]),E('label',{'class':'as-field'},['控制端口',fields.control_port]),E('label',{'class':'as-field'},['PCM 端口',fields.pcm_port])]),
-   ui.card('运行状态',[relay,runtime]),ui.card('保存',[E('p',{'class':'as-caption'},'先在概览关闭服务，保存后再手动启动。'),buttons.save,feedback])
+   ui.card('运行状态与保存',[relay,runtime,E('hr',{}),E('p',{'class':'as-caption'},'先在概览关闭服务，保存后再手动启动。'),buttons.save,feedback])
   ],E('span',{'class':'as-version'},'v'+config.version));
   if(section==='maintenance')return {
    update:ui.card('版本',[E('p',{},'当前安装：'+config.version),E('p',{'class':'as-caption'},'本部署不支持在线检查或安装更新；升级请走刷机或手工替换流程。')]),
