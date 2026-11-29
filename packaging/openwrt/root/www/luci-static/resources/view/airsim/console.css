@@ -223,3 +223,14 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 .as-root[data-page="messages"] table.as-table th:nth-child(7),.as-root[data-page="messages"] table.as-table td:nth-child(7),
 .as-root[data-page="messages"] table.as-table th:nth-child(8),.as-root[data-page="messages"] table.as-table td:nth-child(8){width:78px;text-align:center!important}
 .as-root .as-dir-tag{display:inline-block;padding:1px 8px;border-radius:6px;background:#eef3ff;color:#2463eb;font-size:12px;white-space:nowrap}
+/* 录音表 8 列最终列宽：给试听留足空间，下载/删除不被挤出 */
+.as-root[data-page="messages"] table.as-table{table-layout:fixed;width:100%}
+.as-root[data-page="messages"] table.as-table th:nth-child(1),.as-root[data-page="messages"] table.as-table td:nth-child(1){width:34px}
+.as-root[data-page="messages"] table.as-table th:nth-child(2),.as-root[data-page="messages"] table.as-table td:nth-child(2){width:140px;text-align:left!important;white-space:nowrap}
+.as-root[data-page="messages"] table.as-table th:nth-child(3),.as-root[data-page="messages"] table.as-table td:nth-child(3){width:64px;text-align:center!important}
+.as-root[data-page="messages"] table.as-table th:nth-child(4),.as-root[data-page="messages"] table.as-table td:nth-child(4){width:120px;text-align:left!important}
+.as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){width:76px;text-align:center!important}
+.as-root[data-page="messages"] table.as-table th:nth-child(6),.as-root[data-page="messages"] table.as-table td:nth-child(6){width:340px;text-align:left!important;white-space:nowrap}
+.as-root[data-page="messages"] table.as-table th:nth-child(7),.as-root[data-page="messages"] table.as-table td:nth-child(7){width:72px;text-align:center!important}
+.as-root[data-page="messages"] table.as-table th:nth-child(8),.as-root[data-page="messages"] table.as-table td:nth-child(8){width:72px;text-align:center!important}
+.as-root[data-page="messages"] table.as-table td:nth-child(6) audio{min-width:220px;height:32px}
