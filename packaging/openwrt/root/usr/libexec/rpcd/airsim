@@ -48,7 +48,7 @@ sms_list_json() {
 		| map({id:((.key+1)|tostring), peer:((.value.sender // .value.peer // "")|tostring),
 			dir:(if (.value.direction // "")=="incoming" then "mi" else "mo" end), status:"read",
 			time:((.value.timestamp // "")|tostring),
-			preview:(((.value.content // "")|tostring)|.[0:60])}) as $m
+			preview:((((.value.content // "")|tostring)|.[0:28]) + "…")}) as $m
 		| {msgs:$m, total:($m|length), unread:0, pages:1, page:$page}' 2>/dev/null \
 		|| printf '%s\n' '{"msgs":[],"total":0,"unread":0,"pages":1,"page":1}'
 }

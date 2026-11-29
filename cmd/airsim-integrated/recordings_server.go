@@ -40,12 +40,17 @@ func runRecordingsServer() {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		name := path.Base(strings.TrimSpace(r.URL.Path))
-		if !strings.HasPrefix(name, "cloud-") && !strings.HasPrefix(name, "call-") {
+		rel := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(r.URL.Path)), "/")
+		if rel == "" || strings.Contains(rel, "..") || !strings.HasSuffix(rel, ".wav") {
 			http.NotFound(w, r)
 			return
 		}
-		f, err := os.Open(recordingsRoot + "/" + name)
+		base := path.Base(rel)
+		if !strings.HasPrefix(base, "cloud-") && !strings.HasPrefix(base, "call-") {
+			http.NotFound(w, r)
+			return
+		}
+		f, err := os.Open(recordingsRoot + "/" + rel)
 		if err != nil {
 			http.NotFound(w, r)
 			return
