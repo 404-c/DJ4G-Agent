@@ -301,8 +301,18 @@ func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufi
 	first := make([]byte, 320)
 	_, err = io.ReadFull(source, first)
 	setup.Stop()
-	if err != nil || ctx.Err() != nil || g.checkEarly(ctx, owner, call) != 200 || !g.earlyLeaseValid(owner, call, session, 0, false) {
-		log.Printf("[early] first frame failed: err=%v ctx=%v", err, ctx.Err())
+	firstErr := err
+	status := 0
+	leaseOK := false
+	if firstErr == nil && ctx.Err() == nil {
+		status = g.checkEarly(ctx, owner, call)
+		if status == 200 {
+			leaseOK = g.earlyLeaseValid(owner, call, session, 0, false)
+		}
+	}
+	if firstErr != nil || ctx.Err() != nil || status != 200 || !leaseOK {
+		// 诊断：区分“采集读失败”“归属校验失败”“租约失效”三种原因。
+		log.Printf("[early] first frame failed: err=%v ctx=%v status=%d lease=%v", firstErr, ctx.Err(), status, leaseOK)
 		return
 	}
 	c.SetWriteDeadline(time.Now().Add(2 * time.Second))

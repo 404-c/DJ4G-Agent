@@ -2,9 +2,11 @@ package audio
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"log"
+	"math"
 	"os/exec"
 	"strconv"
 	"sync"
@@ -78,7 +80,14 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 		}
 		return &prewarmEarlyStream{ReadCloser: preOut, preIn: preIn, cleanup: preCleanup, stop: stopFeed, cancel: func() {}, release: release}, nil
 	}
+	// 预热不可用时不再新开采集：Quectel UAC 在通话音频路径建立前返回的是
+	// 无效数据（实测满幅 32768 噪声）。改为本地回铃音兜底，保证有提示音且无杂音。
 	StopQDC507Prewarm()
+	release := func() {
+		b.busy.Store(false)
+		sessionRunning.Store(false)
+	}
+	return &ringbackStream{release: release}, nil
 	downGain, _ := b.streamGains()
 	ctx, cancel := context.WithCancel(parent)
 	r, w := io.Pipe()
@@ -239,3 +248,37 @@ func (s *prewarmEarlyStream) Close() error {
 }
 
 var earlyBusySince atomic.Int64
+
+// ringbackStream 生成本地回铃音（450Hz，1 秒响 3 秒静），
+// 用于预热不可用时兜底：不新开采集就不会出现无效数据噪声。
+type ringbackStream struct {
+	offset  int
+	release func()
+	freed   bool
+}
+
+func (s *ringbackStream) Read(p []byte) (int, error) {
+	const samples = 160 // 20ms @ 8kHz
+	if len(p) < samples*2 {
+		return 0, io.ErrShortBuffer
+	}
+	sec := (s.offset / samples) % 4
+	pos := s.offset % samples
+	for i := 0; i < samples; i++ {
+		var v int16
+		if sec == 0 {
+			v = int16(8000 * math.Sin(2*math.Pi*450*float64(pos+i)/8000))
+		}
+		binary.LittleEndian.PutUint16(p[i*2:], uint16(v))
+	}
+	s.offset += samples
+	return samples * 2, nil
+}
+
+func (s *ringbackStream) Close() error {
+	if !s.freed && s.release != nil {
+		s.freed = true
+		s.release()
+	}
+	return nil
+}
