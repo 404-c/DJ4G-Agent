@@ -193,6 +193,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 		if !waitAnswered(c.CallID, logger) {
 			return errors.New("call ended before answer")
 		}
+		logger.Printf("answer detected at %s", time.Now().Format("15:04:05.000"))
 		for _, status := range []string{"answer_ok", "pcm_listening", "active", "pcm_ready"} {
 			wsText(ws, status)
 			logger.Printf("sent %s", status)
@@ -225,7 +226,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 		return fmt.Errorf("pcm unavailable: %v", lastErr)
 	}
 	defer pcm.Close()
-	logger.Printf("pcm ready")
+	logger.Printf("pcm ready at %s", time.Now().Format("15:04:05.000"))
 	// 里程碑帧可能被 relay 丢掉，或 App 的 media peer 在帧发出后才建立
 	// （来电接听时 PEER_CONNECTED/OWNER_CLAIMED 晚于首轮帧）。PCM 就绪后
 	// 连续 3 秒每 250ms 重发整组里程碑（幂等），确保新 peer 一定拿到完整序列。
@@ -402,7 +403,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 			}
 			if downlinkStarted.CompareAndSwap(false, true) {
 				wsText(ws, "pcm_first_frame")
-				logger.Printf("sent pcm_first_frame")
+				logger.Printf("sent pcm_first_frame at %s", time.Now().Format("15:04:05.000"))
 			}
 			if e := wsBinary(ws, frame); e != nil {
 				errCh <- fmt.Errorf("ws write: %w", e)
