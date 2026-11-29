@@ -908,14 +908,7 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 		vWriteJSON(w, 200, map[string]any{"error": "请输入有效电话号码"})
 		return
 	}
-	// 拨打本机号码会形成网络回环（自己的声音绕一圈回来），产生啸叫/回声，
-	// 运营商还可能插播提示音；直接拦下，避免被误认为音频故障。
-	// 号码可能带 +86/0 前缀，按后 11 位比较。
-	if own := last11Digits(s.hc.number()); own != "" && last11Digits(number) == own {
-		log.Printf("dial rejected: self number %s", number)
-		vWriteJSON(w, 200, map[string]any{"error": "不能拨打本机号码（会产生回声/啸叫）"})
-		return
-	}
+	// 允许拨打本机号码（与随行号一致，便于测试运营商提示音）。
 	// 已有在途通话时先挂断，避免模块把两通都置为“保持”（表现为接通没声）。
 	if status := s.callStatusPayload(); status["active"] != nil {
 		_, _ = s.hc.at("AT+CHUP", 5000)

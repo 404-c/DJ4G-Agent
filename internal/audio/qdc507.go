@@ -65,8 +65,11 @@ func qdc507UAC() bool { return os.Getenv("AIRSIM_QDC507_UAC") == "1" }
 
 func qdc507CaptureCommand(ctx context.Context) *exec.Cmd {
 	if qdc507UAC() {
-		return exec.CommandContext(ctx, "/usr/bin/arecord", "-q", "-D", "hw:CARD=Baiwang,DEV=0",
-			"-f", "S16_LE", "-r", "8000", "-c", "1", "-t", "raw")
+		// 与 hideck 一致的 ALSA 参数：20ms 周期 / 4 周期缓冲 + 非阻塞。
+		// 默认缓冲在模组 UAC 上会造成 xrun/断裂（表现为"有节奏的杂音"）。
+		return exec.CommandContext(ctx, "/usr/bin/arecord", "-q", "-N", "-D", "hw:CARD=Baiwang,DEV=0",
+			"-f", "S16_LE", "-r", "8000", "-c", "1", "-t", "raw",
+			"--period-size=160", "--buffer-size=640")
 	}
 	c := exec.CommandContext(ctx, qdc507SplitPCM, "-direction", "capture")
 	c.Env = qdc507Env()
@@ -75,8 +78,9 @@ func qdc507CaptureCommand(ctx context.Context) *exec.Cmd {
 
 func qdc507PlaybackCommand(ctx context.Context) *exec.Cmd {
 	if qdc507UAC() {
-		return exec.CommandContext(ctx, "/usr/bin/aplay", "-q", "-D", "hw:CARD=Baiwang,DEV=0",
-			"-f", "S16_LE", "-r", "8000", "-c", "1", "-t", "raw")
+		return exec.CommandContext(ctx, "/usr/bin/aplay", "-q", "-N", "-D", "hw:CARD=Baiwang,DEV=0",
+			"-f", "S16_LE", "-r", "8000", "-c", "1", "-t", "raw",
+			"--period-size=160", "--buffer-size=640")
 	}
 	c := exec.CommandContext(ctx, qdc507SplitPCM, "-direction", "playback")
 	c.Env = qdc507Env()
