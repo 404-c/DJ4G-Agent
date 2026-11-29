@@ -39,7 +39,8 @@
           "device_write",
           "sms_delete",
           "sms_delete_all",
-          "recordings_delete"
+          "recordings_delete",
+          "recordings_delete_all"
         ]
       }
     }
