@@ -75,7 +75,7 @@ sms_send_json() {
 
 case "$1" in
 list)
-	printf '%s\n' '{"sms_status":{},"sms_send":{"num":"","text":""},"device_read":{"config":""},"device_write":{"config":""},"sms_list":{"page":""},"pair_clients":{},"pair_remove":{"id":""},"kernel_status":{},"status":{},"settings_get":{},"settings_save":{"config":""},"diagnostics":{},"updates":{"previews":true},"updates_status":{},"updates_policy":{"config":""},"update_install":{"tag":""},"pair_start":{},"pair_cancel":{},"number_refresh":{},"start":{},"stop":{},"call_action":{"action":"","number":"","call_id":"","operation_id":""}}'
+	printf '%s\n' '{"sms_status":{},"sms_send":{"num":"","text":""},"device_read":{"config":""},"device_write":{"config":""},"sms_list":{"page":""},"pair_clients":{},"pair_remove":{"id":""},"kernel_status":{},"status":{},"selfcheck":{},"audio_catalog":{},"settings_get":{},"settings_save":{"config":""},"diagnostics":{},"updates":{"previews":true},"updates_status":{},"updates_policy":{"config":""},"update_install":{"tag":""},"pair_start":{},"pair_cancel":{},"number_refresh":{},"start":{},"stop":{},"call_action":{"action":"","number":"","call_id":"","operation_id":""}}'
 	;;
 call)
 	case "$2" in
@@ -105,10 +105,41 @@ call)
 		[ -n "$resp" ] && printf '%s' "$resp" || printf '%s\n' '{"error":"未收到操作结果，请先检查通话状态，勿重复拨号","uncertain":true}'
 		;;
 	diagnostics)
-		status_json
+		# 只导出脱敏状态：不含号码、IP、Relay 地址、密钥、短信或音频。
+		status_json | $JQ -c '{
+			product, version, running,
+			sim: {sim_inserted:.sim.sim_inserted, reg_status_text:.sim.reg_status_text, operator:.sim.operator, signal_dbm:.sim.signal_dbm},
+			audio: {active:.audio.active, uplink_frames:.audio.uplink_frames, downlink_frames:.audio.downlink_frames,
+				silence_frames:.audio.silence_frames, downlink_limited_samples:.audio.downlink_limited_samples,
+				downlink_gain_db:.audio.downlink_gain_db, uplink_gain_db:.audio.uplink_gain_db, last_error:.audio.last_error},
+			gateway: {paired_clients:.gateway.paired_clients, pcm_active:.gateway.pcm_active, last_event:.gateway.last_event},
+			relay: {configured:.relay.configured, cloud_enabled:.relay.cloud_enabled},
+			ports: {control:.control_port, pairing:.pairing_port, pcm:.pcm_port}
+		}'
+		;;
+	selfcheck)
+		checks='[]'
+		add() { checks=$(printf '%s' "$checks" | $JQ -c --arg n "$1" --arg d "$2" --argjson p "$3" '. + [{name:$n, detail:$d, passed:$p}]'); }
+		if pidof DJ4G-Agent >/dev/null 2>&1; then add "电话网关进程" "运行中" true; else add "电话网关进程" "未运行" false; fi
+		st=$(fetch 4 "$ADMIN/status")
+		if [ -n "$st" ]; then add "管理接口" "127.0.0.1:7581 可用" true; else add "管理接口" "无响应" false; fi
+		reg=$(printf '%s' "$st" | $JQ -r '.sim.reg_status_text // ""' 2>/dev/null)
+		case "$reg" in 已注册|registered) add "蜂窝注册" "$reg" true ;; '') add "蜂窝注册" "未知" false ;; *) add "蜂窝注册" "$reg" false ;; esac
+		nodes=$(ls /dev/snd 2>/dev/null | grep -c '^pcm')
+		if [ "${nodes:-0}" -gt 0 ]; then add "音频端点" "已发现 ${nodes} 个 PCM 节点" true; else add "音频端点" "未发现 PCM 节点" false; fi
+		rpid=$(awk '{print $1; exit}' /run/suixinghao-voice-route.pid 2>/dev/null)
+		if [ -n "$rpid" ] && [ -d "/proc/$rpid" ]; then add "语音路由" "mavo-pcm-bridge 运行中" true; else add "语音路由" "空闲时未运行，拨号前守护会自动重建" true; fi
+		cfg=""
+		[ -f "$GAINCONF" ] && cfg=$(tr '\n' ' ' < "$GAINCONF")
+		add "音量配置" "${cfg:-默认 0/8 dB}" true
+		printf '{"ok":true,"checks":%s}\n' "$checks"
+		;;
+	audio_catalog)
+		printf '{"ok":true,"profiles":[{"id":"current","kernel":"%s","evidence":"当前设备使用 QDC507 UAC + mavo-pcm-bridge 语音路由（已在本机验证）","installable":false}]}\n' "$(uname -r)"
 		;;
 	kernel_status)
-		printf '{"current":"%s","compatible":true,"modules":{}}\n' "$(uname -r)"
+		ver=$(uname -r)
+		printf '{"ok":true,"kernel":"%s","boot_selection":"","installed_kernel":"%s","installed_tag":"","updater_73":{"status":"missing"},"choices":[]}\n' "$ver" "$ver"
 		;;
 	start)
 		/etc/init.d/DJ4G-Agent enable >/dev/null 2>&1

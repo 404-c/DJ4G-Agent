@@ -42,5 +42,13 @@
       "type": "view",
       "path": "airsim/settings"
     }
+  },
+  "admin/services/airsim/audio": {
+    "title": "音频与内核",
+    "order": 14,
+    "action": {
+      "type": "view",
+      "path": "airsim/audio"
+    }
   }
 }
