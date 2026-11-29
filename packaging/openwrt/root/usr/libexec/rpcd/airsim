@@ -191,7 +191,7 @@ call)
 		[ -n "$raw" ] || raw='{}'
 		ver=$(fetch 3 "$ADMIN/status" | $JQ -r '.version // "0.1.0-dev"' 2>/dev/null)
 		[ -n "$ver" ] || ver=0.1.0-dev
-		printf '%s' "$raw" | $JQ -c --arg ver "$ver" '{ok:true, version:$ver, settings:{mode:(.mode // "cloud"), interface:(.interface // "br-lan"), tunnel_interface:(.tunnel_interface // ""), control_port:(.control_port // 8581), pairing_port:(.pair_port // 8580), pcm_port:(.pcm_port // 8582), relay_url:(.relay_url // "")}}' 2>/dev/null || printf '%s\n' '{"ok":false,"error":"无法读取设置"}'
+		printf '%s' "$raw" | $JQ -c --arg ver "$ver" '{ok:true, version:$ver, settings:{mode:(.mode // "cloud"), interface:(.interface // "br-lan"), tunnel_interface:(.tunnel_interface // ""), control_port:(.control_port // 8581), pair_port:(.pair_port // 8580), pairing_port:(.pair_port // 8580), pcm_port:(.pcm_port // 8582), relay_url:(.relay_url // "")}}' 2>/dev/null || printf '%s\n' '{"ok":false,"error":"无法读取设置"}'
 		;;
 	settings_save)
 		IFS= read -r request
