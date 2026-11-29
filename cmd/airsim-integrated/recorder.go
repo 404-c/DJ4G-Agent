@@ -217,7 +217,7 @@ func handlePCM(client net.Conn, r *recorder) {
 	if tcp, ok := backend.(*net.TCPConn); ok {
 		_ = tcp.SetNoDelay(true)
 	}
-	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = client.SetReadDeadline(time.Now().Add(12 * time.Second))
 	// 兼容两种握手：局域网旧协议 AIRSIMPCM1，以及带签名的 AIRSIMVWL1 <ts> <nonce> <sig>。
 	// 只按行读取并原样转发，由后端（airsimd）负责验证签名。
 	br := bufio.NewReader(client)

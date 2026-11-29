@@ -290,10 +290,15 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 	go func() {
 		for {
 			frame := make([]byte, FrameBytes)
+			// 上行空闲看门狗：App 断连（蜂窝掉线/被杀）时 TCP 可能没有 FIN，
+			// 读会永远阻塞，会话一直占着音频端点 → 后续所有通话被拒。
+			// 15 秒收不到上行帧即判定连接已死。
+			_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
 			if _, e := io.ReadFull(r, frame); e != nil {
 				failures <- e
 				return
 			}
+			_ = c.SetReadDeadline(time.Time{})
 			b.Received.Add(1)
 			if _, e := playIn.Write(frame); e != nil {
 				failures <- e
