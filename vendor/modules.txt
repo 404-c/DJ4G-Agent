@@ -19,9 +19,24 @@ github.com/gorilla/websocket
 # github.com/grandcat/zeroconf v1.0.0
 ## explicit; go 1.13
 github.com/grandcat/zeroconf
+# github.com/iniwex5/netlink v1.3.3
+## explicit; go 1.23
+github.com/iniwex5/netlink
+github.com/iniwex5/netlink/nl
+# github.com/iniwex5/quectel-qmi-go v0.0.0-00010101000000-000000000000 => ./third_party/quectel-qmi-go
+## explicit; go 1.24.0
+github.com/iniwex5/quectel-qmi-go/pkg/manager
+github.com/iniwex5/quectel-qmi-go/pkg/netcfg
+github.com/iniwex5/quectel-qmi-go/pkg/qmi
 # github.com/miekg/dns v1.1.68
 ## explicit; go 1.23.0
 github.com/miekg/dns
+# github.com/sirupsen/logrus v1.9.4
+## explicit; go 1.17
+github.com/sirupsen/logrus
+# github.com/vishvananda/netns v0.0.5
+## explicit; go 1.17
+github.com/vishvananda/netns
 # github.com/warthog618/sms v0.3.0
 ## explicit; go 1.13
 github.com/warthog618/sms
@@ -31,6 +46,20 @@ github.com/warthog618/sms/encoding/gsm7/charset
 github.com/warthog618/sms/encoding/semioctet
 github.com/warthog618/sms/encoding/tpdu
 github.com/warthog618/sms/encoding/ucs2
+# go.uber.org/multierr v1.10.0
+## explicit; go 1.19
+go.uber.org/multierr
+# go.uber.org/zap v1.27.1
+## explicit; go 1.19
+go.uber.org/zap
+go.uber.org/zap/buffer
+go.uber.org/zap/internal
+go.uber.org/zap/internal/bufferpool
+go.uber.org/zap/internal/color
+go.uber.org/zap/internal/exit
+go.uber.org/zap/internal/pool
+go.uber.org/zap/internal/stacktrace
+go.uber.org/zap/zapcore
 # go.yaml.in/yaml/v3 v3.0.6
 ## explicit; go 1.16
 # golang.org/x/mod v0.24.0
@@ -69,3 +98,4 @@ golang.org/x/tools/internal/stdlib
 golang.org/x/tools/internal/typeparams
 golang.org/x/tools/internal/typesinternal
 golang.org/x/tools/internal/versions
+# github.com/iniwex5/quectel-qmi-go => ./third_party/quectel-qmi-go

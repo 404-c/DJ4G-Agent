@@ -921,10 +921,19 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 		_, _ = s.hc.at("AT+CHUP", 5000)
 		time.Sleep(400 * time.Millisecond)
 	}
-	if _, err := s.hc.at("ATD"+number+";", 20000); err != nil {
-		rememberOperation(in.OperationID, "")
-		vWriteJSON(w, 200, map[string]any{"error": "拨号失败: " + err.Error()})
-		return
+	// 优先 QMI VoLTE 拨号（接通前就有媒体，运营商提示音可听）；失败回退 ATD。
+	dialed := false
+	if _, qerr := qmiDial(number); qerr == nil {
+		dialed = true
+	} else if _, isNotReady := qerr.(qmiNotReady); !isNotReady {
+		log.Printf("qmi dial unavailable (%v), fallback ATD", qerr)
+	}
+	if !dialed {
+		if _, err := s.hc.at("ATD"+number+";", 20000); err != nil {
+			rememberOperation(in.OperationID, "")
+			vWriteJSON(w, 200, map[string]any{"error": "拨号失败: " + err.Error()})
+			return
+		}
 	}
 	id := "mu300-at-out"
 	deadline := time.Now().Add(800 * time.Millisecond)
