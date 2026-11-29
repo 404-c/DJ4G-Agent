@@ -201,3 +201,8 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 .as-root[data-page="messages"] table.as-table th:nth-child(4),.as-root[data-page="messages"] table.as-table td:nth-child(4){width:90px!important;text-align:center!important}
 .as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){width:auto!important;text-align:left!important}
 .as-root[data-page="messages"] table.as-table td:nth-child(5) audio{min-width:240px;height:34px}
+/* 试听表头居中；号码列加宽；试听内容整体右移 */
+.as-root[data-page="messages"] table.as-table th:nth-child(3),.as-root[data-page="messages"] table.as-table td:nth-child(3){width:210px!important}
+.as-root[data-page="messages"] table.as-table th:nth-child(5){text-align:center!important}
+.as-root[data-page="messages"] table.as-table td:nth-child(5){text-align:right!important}
+.as-root[data-page="messages"] table.as-table td:nth-child(5) > div{justify-content:flex-end}
