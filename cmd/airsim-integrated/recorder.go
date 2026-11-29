@@ -176,6 +176,9 @@ func proxyStream(dst net.Conn, src io.Reader, r *recorder, direction string, ski
 // 先攒 3 帧（60ms）吸收 USB/网关抖动，窗口缺帧时重复上一帧隐藏。
 // VoWLAN / 自建 TLS 直连都走这条代理，效果和云端媒体桥一致。
 func proxyPacedDownlink(dst net.Conn, src io.Reader, r *recorder) {
+	// 直接透传下行帧：网关的音频流本身就是 20ms 实时节奏，
+	// 再叠加一层 ticker 会「队列空时重复上一帧、队列满时丢帧」，
+	// 听感就是杂音/卡顿。App 端有自己的抖动缓冲。
 	prefix := make([]byte, len(ready))
 	if _, err := io.ReadFull(src, prefix); err != nil {
 		return
@@ -183,61 +186,15 @@ func proxyPacedDownlink(dst net.Conn, src io.Reader, r *recorder) {
 	if _, err := dst.Write(prefix); err != nil {
 		return
 	}
-	ch := make(chan []byte, 32)
-	go func() {
-		buf := make([]byte, 320)
-		for {
-			if _, err := io.ReadFull(src, buf); err != nil {
-				close(ch)
-				return
-			}
-			cp := make([]byte, len(buf))
-			copy(cp, buf)
-			r.write("downlink", cp)
-			for {
-				select {
-				case ch <- cp:
-					cp = nil
-				default:
-				}
-				if cp == nil {
-					break
-				}
-				select {
-				case <-ch:
-				default:
-				}
-			}
+	buf := make([]byte, 320)
+	for {
+		if _, err := io.ReadFull(src, buf); err != nil {
+			return
 		}
-	}()
-	ticker := time.NewTicker(20 * time.Millisecond)
-	defer ticker.Stop()
-	var last []byte
-	started := false
-	for range ticker.C {
-		if !started {
-			if len(ch) < 3 {
-				continue
-			}
-			started = true
-		}
-		var frame []byte
-		select {
-		case f, ok := <-ch:
-			if !ok {
-				_ = dst.Close()
-				return
-			}
-			last = f
-			frame = f
-		default:
-			frame = last
-		}
-		if frame == nil {
-			continue
-		}
+		frame := make([]byte, len(buf))
+		copy(frame, buf)
+		r.write("downlink", frame)
 		if _, err := dst.Write(frame); err != nil {
-			_ = dst.Close()
 			return
 		}
 	}

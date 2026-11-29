@@ -108,9 +108,9 @@ func startQDC507EarlyCapture(ctx context.Context) (io.ReadCloser, func(), error)
 	var capture *exec.Cmd
 	if qdc507UAC() {
 		// UAC 模式下用 ALSA 声卡采集：振铃阶段运营商音频走这条路才有声。
-		capture = exec.CommandContext(ctx, "/usr/bin/arecord", "-q", "-N", "-D", "hw:CARD=Baiwang,DEV=0",
-			"-f", "S16_LE", "-r", "8000", "-c", "1", "-t", "raw",
-			"--period-size=160", "--buffer-size=640")
+		capture = exec.CommandContext(ctx, "/usr/bin/arecord", "-q", "-D", "hw:CARD=Baiwang,DEV=0",
+			"-t", "raw", "-f", "S16_LE", "-r", "8000", "-c", "1",
+			"--period-time=20000", "--buffer-time=500000")
 	} else {
 		capture = exec.CommandContext(ctx, qdc507SplitPCM, "-direction", "capture")
 		capture.Env = qdc507Env()
