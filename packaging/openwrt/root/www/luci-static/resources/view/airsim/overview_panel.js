@@ -195,7 +195,7 @@ return baseclass.extend({
     E('section', { 'class': 'as-card as-status', 'aria-label': '设备状态' }, [
      E('div', { 'class': 'as-card-heading' }, [E('h3', {}, '设备状态'), text('live', 'span', 'as-pill')]),
      E('div', { 'class': 'as-number-block' }, [E('span', { 'class': 'as-label' }, 'SIM 本机号码'), text('number', 'div', 'as-number'), text('numberHint', 'p', 'as-caption')]),
-     E('dl', { 'class': 'as-status-list' }, [row('SIM 卡', 'sim'), row('移动网络', 'network'), row('运营商', 'operator'), row('信号强度', 'signal'), row('当前通话', 'call'), row('音频设备', 'audio'), row('设备地址', 'address')]),
+     E('dl', { 'class': 'as-status-list' }, [row('SIM 卡', 'sim'), row('移动网络', 'network'), row('运营商', 'operator'), row('信号强度', 'signal'), row('当前通话', 'call'), row('音频设备', 'audio'), row('上行帧数', 'uplinkFrames'), row('上行峰值', 'uplinkPeak'), row('设备地址', 'address')]),
      E('details', { 'class': 'as-details' }, [E('summary', {}, '连接与诊断'), E('dl', {}, [row('云端 Relay', 'relay'), row('上行 / 下行帧', 'frames'), row('最近音频错误', 'audioError')]), text('relayError', 'p', 'as-technical')]),
      text('updated', 'p', 'as-updated')
     ]),

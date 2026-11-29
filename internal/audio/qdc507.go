@@ -17,6 +17,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -304,6 +305,22 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 			_ = c.SetReadDeadline(time.Time{})
 			b.Received.Add(1)
 			b.UplinkLimited.Add(upGain.apply(frame))
+			var peak int64
+			for i := 0; i+1 < len(frame); i += 2 {
+				v := int64(int16(binary.LittleEndian.Uint16(frame[i:])))
+				if v < 0 {
+					v = -v
+				}
+				if v > peak {
+					peak = v
+				}
+			}
+			for {
+				old := b.UplinkPeak.Load()
+				if peak <= old || b.UplinkPeak.CompareAndSwap(old, peak) {
+					break
+				}
+			}
 			if _, e := playIn.Write(frame); e != nil {
 				failures <- e
 				return
