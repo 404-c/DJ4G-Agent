@@ -163,6 +163,10 @@ call)
 			[ -f "$GAINCONF" ] && . "$GAINCONF"
 			printf '{"ok":true,"settings":{"downlink_gain_db":%s,"uplink_gain_db":%s}}\n' "$AIRSIM_DOWNLINK_GAIN_DB" "$AIRSIM_UPLINK_GAIN_DB"
 			;;
+		bluetooth) printf '%s\n' '{"supported":false,"reason":"本机未启用蓝牙管理，蓝牙开关与配对请在路由器 LuCI 里操作"}' ;;
+		flow_status) printf '%s\n' '{"supported":false}' ;;
+		network) printf '%s\n' '{"supported":false,"error":"网络切换由 QWRT 管理，请在 LuCI 网络设置里操作"}' ;;
+		notifications) printf '%s\n' '{"enabled":false,"include_number":false,"provider":"webhook","chat_id":"","has_url":false}' ;;
 		*) unsupported ;;
 		esac
 		;;
