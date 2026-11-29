@@ -239,3 +239,10 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 .as-root[data-page="messages"] table.as-table th:nth-child(3),.as-root[data-page="messages"] table.as-table td:nth-child(3){width:54px;padding-left:2px;padding-right:2px}
 .as-root[data-page="messages"] table.as-table th:nth-child(4),.as-root[data-page="messages"] table.as-table td:nth-child(4){width:104px;padding-left:2px}
 .as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){width:72px}
+/* 录音表：列宽按内容收紧，避免 100% 宽度把列撑开 */
+.as-root[data-page="messages"] table.as-table{width:auto!important;table-layout:fixed}
+.as-root[data-page="messages"] table.as-table th:nth-child(2),.as-root[data-page="messages"] table.as-table td:nth-child(2){width:106px!important;padding:8px 2px}
+.as-root[data-page="messages"] table.as-table th:nth-child(3),.as-root[data-page="messages"] table.as-table td:nth-child(3){width:50px!important;padding:8px 2px}
+.as-root[data-page="messages"] table.as-table th:nth-child(4),.as-root[data-page="messages"] table.as-table td:nth-child(4){width:98px!important;padding:8px 2px}
+.as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){width:64px!important;padding:8px 2px}
+.as-root[data-page="messages"] table.as-table th:nth-child(6),.as-root[data-page="messages"] table.as-table td:nth-child(6){width:330px!important}
