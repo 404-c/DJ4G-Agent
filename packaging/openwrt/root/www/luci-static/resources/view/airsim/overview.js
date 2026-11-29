@@ -57,7 +57,7 @@ function volumeCard() {
 		} catch (e) { msg.textContent = '保存失败：' + (e.message || '未知'); }
 	}
 	load();
-	return ui.card('音量与外观', [
+	return ui.card('通话声音', [
 		E('p', { 'class': 'as-field-label' }, '我听对方（下行）'), dl, dlv,
 		E('p', { 'class': 'as-field-label' }, '对方听我（上行）'), ul, ulv,
 		E('div', { 'class': 'as-buttons' }, [E('button', { type: 'button', 'class': 'as-button as-primary', click: save }, '保存音量')]),
@@ -71,8 +71,8 @@ return view.extend({
 		var root = panel.render(data);
 		var layout = root.querySelector('.as-layout');
 		if (layout) {
-			[clientsCard(), volumeCard(), ui.card('页面外观', [appearance.controls()])].forEach(function (card, i) {
-				card.setAttribute('style', 'order:' + (5 + i) + ';grid-column:auto');
+			[clientsCard(), volumeCard(), appearance.controls()].forEach(function (card, i) {
+				card.setAttribute('style', 'order:' + (5 + i) + ';grid-column:' + (i === 0 ? 1 : 2));
 				layout.appendChild(card);
 			});
 		}
