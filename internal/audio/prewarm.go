@@ -80,6 +80,13 @@ func StartQDC507Prewarm() error {
 		cancel()
 		return err
 	}
+	// 调试：把预热采集的原始音频旁路到文件，便于离线分析音质
+	// （AIRSIM_PREWARM_TAP=/tmp/prewarm.raw）。
+	if tap := os.Getenv("AIRSIM_PREWARM_TAP"); tap != "" {
+		if f, ferr := os.OpenFile(tap, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600); ferr == nil {
+			capOut = &teeReadCloser{ReadCloser: capOut, w: f}
+		}
+	}
 	playCmd := qdc507PlaybackCommand(ctx)
 	playIn, err := playCmd.StdinPipe()
 	if err != nil {
@@ -225,4 +232,18 @@ func closeWarmLocked() {
 	_ = warm.capture.Wait()
 	_ = warm.playback.Wait()
 	warm = nil
+}
+
+// teeReadCloser 把读取到的数据同时写入调试文件。
+type teeReadCloser struct {
+	io.ReadCloser
+	w io.Writer
+}
+
+func (t *teeReadCloser) Read(p []byte) (int, error) {
+	n, err := t.ReadCloser.Read(p)
+	if n > 0 {
+		_, _ = t.w.Write(p[:n])
+	}
+	return n, err
 }

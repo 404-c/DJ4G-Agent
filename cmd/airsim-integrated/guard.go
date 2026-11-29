@@ -270,7 +270,7 @@ func runGuard() {
 
 		// 持续保持预热：响铃阶段的预热会被 App 的早期媒体会话消费掉，
 		// 会话一结束（deferred 解除）立即补一个新的，接听会话才能秒出声。
-		if armed != "" && (state == "active" || state == "ringing" || state == "incoming" ||
+		if armed != "" && os.Getenv("AIRSIM_NO_PREWARM") == "" && (state == "active" || state == "ringing" || state == "incoming" ||
 			state == "dialing" || state == "alerting" || state == "held") {
 			if guardPrewarmReady() {
 				if !warm {
