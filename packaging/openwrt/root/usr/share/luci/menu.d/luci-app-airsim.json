@@ -74,5 +74,13 @@
       "type": "view",
       "path": "airsim/connect"
     }
+  },
+  "admin/services/airsim/recordings": {
+    "title": "录音",
+    "order": 13,
+    "action": {
+      "type": "view",
+      "path": "airsim/recordings"
+    }
   }
 }

@@ -73,13 +73,32 @@ sms_send_json() {
 
 case "$1" in
 list)
-	printf '%s\n' '{"sms_status":{},"sms_delete":{"id":""},"sms_delete_all":{},"sms_send":{"num":"","text":""},"device_read":{"config":""},"device_write":{"config":""},"sms_list":{"page":""},"pair_clients":{},"pair_remove":{"id":""},"kernel_status":{},"status":{},"selfcheck":{},"audio_catalog":{},"settings_get":{},"settings_save":{"config":""},"diagnostics":{},"updates":{"previews":true},"updates_status":{},"updates_policy":{"config":""},"update_install":{"tag":""},"pair_start":{},"pair_cancel":{},"number_refresh":{},"start":{},"stop":{},"call_action":{"action":"","number":"","call_id":"","operation_id":""}}'
+	printf '%s\n' '{"sms_status":{},"recordings_list":{},"recordings_delete":{"name":""},"sms_delete":{"id":""},"sms_delete_all":{},"sms_send":{"num":"","text":""},"device_read":{"config":""},"device_write":{"config":""},"sms_list":{"page":""},"pair_clients":{},"pair_remove":{"id":""},"kernel_status":{},"status":{},"selfcheck":{},"audio_catalog":{},"settings_get":{},"settings_save":{"config":""},"diagnostics":{},"updates":{"previews":true},"updates_status":{},"updates_policy":{"config":""},"update_install":{"tag":""},"pair_start":{},"pair_cancel":{},"number_refresh":{},"start":{},"stop":{},"call_action":{"action":"","number":"","call_id":"","operation_id":""}}'
 	;;
 call)
 	case "$2" in
 	status) status_json ;;
 	sms_status) fetch 5 "$ADMIN/sms/status" || printf '%s\n' '{"available":false}' ;;
 	sms_list) sms_list_json ;;
+	recordings_list)
+		dir=/opt/airsim/recordings
+		if [ ! -d "$dir" ]; then printf '%s\n' '{"ok":true,"files":[],"total":0}'; exit 0; fi
+		for f in "$dir"/*.wav; do
+			[ -f "$f" ] || continue
+			n=$(basename "$f")
+			size=$(stat -c %s "$f" 2>/dev/null || echo 0)
+			mt=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+			printf '%s\t%s\t%s\n' "$n" "$size" "$mt"
+		done | $JQ -R -s 'split("\n") | map(select(length>0) | split("\t") | {name:.[0], size:(.[1]|tonumber), mtime:(.[2]|tonumber), duration_s:((.[1]|tonumber)/32000|floor)}) | sort_by(-.mtime) | {ok:true, files:., total:(map(.size)|add // 0)}' 2>/dev/null \
+			|| printf '%s\n' '{"ok":true,"files":[],"total":0}'
+		;;
+	recordings_delete)
+		IFS= read -r request
+		name=$(printf '%s' "$request" | $JQ -r '.name // ""' 2>/dev/null)
+		case "$name" in ''|*/*|*..*|*[!0-9a-zA-Z._-]*) printf '%s\n' '{"error":"无效录音文件名"}'; exit 0 ;; esac
+		case "$name" in cloud-*|call-*) ;; *) printf '%s\n' '{"error":"拒绝删除非录音文件"}'; exit 0 ;; esac
+		if rm -f "/opt/airsim/recordings/$name"; then printf '%s\n' '{"ok":true}'; else printf '%s\n' '{"error":"删除失败"}'; fi
+		;;
 	sms_delete)
 		IFS= read -r request
 		id=$(printf '%s' "$request" | $JQ -r '.id // ""' 2>/dev/null)

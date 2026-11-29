@@ -108,7 +108,7 @@ return baseclass.extend({
    device.card('蓝牙',[bt,action('刷新蓝牙状态',refreshBluetooth),btDevices,device.field('目标地址',btAddress),E('div',{'class':'as-buttons'},btActions),E('p',{},'只使用已安装且可工作的 BlueZ 控制器。缺少组件时不自动安装未知内核模块；配对成功不等于蜂窝蓝牙音频已适配。')]),
    device.card('本机配置备份',[E('p',{},'包含插件设置、设备身份、配对和通知密钥，不含短信、通话记录、音频、系统网络配置或固件。不同硬件不可互相恢复。'),backup,backupFile,restore]),
    ]),E('div',{'class':'as-management-stack'},[device.card('通话事件通知',[notifyHint,appearance.switchField('启用通知',enabled),device.field('渠道',provider),device.field('通知地址',endpoint),device.field('PushPlus token',secret),device.field('Telegram chat_id',chat),appearance.switchField('发送电话号码',include),E('p',{},'地址请填写服务提供的完整接收端点。仅支持公网 HTTPS；不发送测试消息，不自动重试。钉钉等开启签名校验的机器人需使用其兼容的转发端点。'),saveNotify]),
-   device.card('安装自检',[checks,action('刷新自检',selfcheck),action('修复私有配置权限',function(){return submit('selfcheck_fix',{},'只修复本项目已有配置权限，不伪造模块元数据，不改系统程序。',selfcheck);})]),
+   device.card('安装自检',[checks,action('刷新自检',selfcheck)]),
    device.card('音频组件',[catalog]),appearance.controls()])])
   ]);return appearance.apply(root);
  },handleSaveApply:null,handleSave:null,handleReset:null
