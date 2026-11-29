@@ -24,7 +24,7 @@
     "order": 12,
     "action": {
       "type": "view",
-      "path": "airsim/messages_v9"
+      "path": "airsim/messages_v10"
     }
   },
   "admin/services/airsim/connect": {
