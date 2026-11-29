@@ -1535,7 +1535,16 @@ func runVoiceServer(listen, phone string) {
 			All   bool `json:"all"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		del := func(id int64) bool { return db.deleteByID(id, deleteSMSAt) }
+		// 模组侧可能已经自动清理过（CPMS 显示 0 条），此时 AT+CMGD 必然失败；
+		// 但列表里的这条仍然占着 App 的收件箱，删除要以内存记录为准。
+		del := func(id int64) bool {
+			return db.deleteByID(id, func(memory string, idx int) error {
+				if err := deleteSMSAt(memory, idx); err != nil {
+					log.Printf("sms delete: module copy already gone (%v)", err)
+				}
+				return nil
+			})
+		}
 		deleted := 0
 		list := db.list()
 		if in.All {
