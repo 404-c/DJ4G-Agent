@@ -286,6 +286,9 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 	b.mu.Unlock()
 
 	failures := make(chan error, 3)
+	// QDC507 走 8k 原生直通，增益必须在这里应用（配置来自启动参数/LuCI）。
+	downGain := newPCMGain(b.downlinkDB, 8000)
+	upGain := newPCMGain(b.uplinkDB, 8000)
 
 	go func() {
 		for {
@@ -300,6 +303,7 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 			}
 			_ = c.SetReadDeadline(time.Time{})
 			b.Received.Add(1)
+			b.UplinkLimited.Add(upGain.apply(frame))
 			if _, e := playIn.Write(frame); e != nil {
 				failures <- e
 				return
@@ -318,6 +322,8 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 				}
 				return
 			}
+			// 先应用用户配置的增益，再做软限幅压掉削波。
+			b.DownlinkLimited.Add(downGain.apply(frame))
 			b.DownlinkLimited.Add(limitDownlink(frame))
 			c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			if e := writeFull(c, frame); e != nil {
