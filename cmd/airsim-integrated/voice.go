@@ -1237,10 +1237,12 @@ func runVoiceServer(listen, phone string) {
 				continue
 			}
 			if c.Direction == "outgoing" && (c.State == "dialing" || c.State == "alerting" || c.State == "ringing") {
-				// 早媒体已改为订阅会话下行帧（不再抢 UAC 端点），可以安全开放：
-				// App 通过早媒体通道播放运营商提示音。
-				vWriteJSON(w, 200, map[string]any{
-					"call_id": callID, "native_early_media": true, "state": c.State,
+				// 实测 App 的早媒体授权校验不通过时会静默放弃整条音频通道
+				// （连常规 PCM 都不建立 → 整通无声）。宁可不要提示音，也不能
+				// 影响正常通话：声明不支持，让 App 直接走常规 PCM 会话。
+				vWriteJSON(w, 410, map[string]any{
+					"call_id": callID, "native_early_media": false, "state": c.State,
+					"error": "early media unsupported on qdc507 uac",
 				})
 				return
 			}
