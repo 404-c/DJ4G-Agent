@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -47,6 +48,11 @@ type pushRegistration struct {
 	AndroidManufacturer          string   `json:"android_manufacturer,omitempty"`
 	AndroidModel                 string   `json:"android_model,omitempty"`
 	AndroidPhoneNumber           string   `json:"android_phone_number,omitempty"`
+	// App 0.9.8 新增字段：老 agent 的结构体不认识会被 DisallowUnknownFields 拒绝（400）。
+	// 这些字段不参与本模块的推送逻辑，接受并透传即可。
+	LiveActivityPresentation json.RawMessage `json:"live_activity_presentation,omitempty"`
+	VowLANSecret             string          `json:"vowlan_secret,omitempty"`
+	NotificationForwarding   json.RawMessage `json:"notification_forwarding,omitempty"`
 }
 
 type pushStatus struct {
@@ -916,6 +922,13 @@ func (a *agent) pushRegister(response http.ResponseWriter, request *http.Request
 		return
 	}
 	if err := a.push.store(registration); err != nil {
+		// 诊断：注册被拒时记录关键字段（token 只记长度，不落敏感值）。
+		log.Printf("push register rejected: %v (env=%q bundle=%q watch_bundle=%q relay=%q device=%q voip=%d alert=%d watch=%d last=%d local=%v)",
+			err, registration.Environment, registration.BundleID, registration.WatchBundleID,
+			registration.RelayURL, registration.DeviceID,
+			len(registration.VoIPToken), len(registration.AlertToken),
+			len(registration.WatchVoIPToken), len(registration.LiveActivityPushToStartToken),
+			registration.LocalMode)
 		writeError(response, http.StatusBadRequest, err.Error())
 		return
 	}
