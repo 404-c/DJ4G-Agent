@@ -101,3 +101,8 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 /* 设置页：关于卡整行 */
 .as-root[data-page="settings"] .as-layout > section:last-child{grid-column:1/-1}
 @media(max-width:820px){.as-root[data-page="overview"] .as-layout{grid-template-columns:1fr}}
+/* 概览顺序：上排 启动服务 / 配对客户端，下排 拨号 / 设备状态 */
+.as-root[data-page="overview"] .as-layout [aria-label="服务控制"]{order:1}
+.as-root[data-page="overview"] .as-layout [aria-label="配对客户端"]{order:2}
+.as-root[data-page="overview"] .as-layout .as-dial{order:3}
+.as-root[data-page="overview"] .as-layout .as-status{order:4}
