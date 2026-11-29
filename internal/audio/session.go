@@ -99,7 +99,7 @@ func (b *Bridge) Handle(ctx context.Context, c net.Conn) {
 	// 再建双向会话。这里最多等 2 秒让早媒体释放端点，直接拒绝会导致「接通没声音」。
 	acquired := b.busy.CompareAndSwap(false, true)
 	if !acquired {
-		deadline := time.Now().Add(2 * time.Second)
+		deadline := time.Now().Add(6 * time.Second)
 		for time.Now().Before(deadline) {
 			// 旧会话已经 5 秒没有上行数据：直接踢掉（App 断连残留）。
 			forceCloseStaleSession(5 * time.Second)
