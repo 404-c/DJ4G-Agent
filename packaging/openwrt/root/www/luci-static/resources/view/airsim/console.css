@@ -70,3 +70,13 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 @media(max-width:720px){.as-home-panel .as-layout{grid-template-columns:1fr}}
 .as-home-panel .as-code{font-size:28px;letter-spacing:.04em;white-space:nowrap}
 .as-home-panel .as-number{font-size:26px}
+
+/* 表格与按钮的防遮挡：长文件名/号码换行，按钮不挤压 */
+.as-console table.as-table{width:100%;border-collapse:collapse;table-layout:auto}
+.as-console table.as-table th,.as-console table.as-table td{padding:10px 8px;vertical-align:middle;white-space:normal;overflow-wrap:anywhere}
+.as-console table.as-table th{white-space:nowrap;font-weight:600}
+.as-console table.as-table td:last-child{white-space:nowrap}
+.as-console .as-buttons{flex-wrap:wrap}
+.as-console .as-pair .as-instructions{margin-bottom:12px}
+.as-console .as-pair > a.as-button{display:inline-block;margin-top:6px;text-decoration:none}
+.as-console .as-table audio{max-width:220px}
