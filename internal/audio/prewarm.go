@@ -167,6 +167,20 @@ func processRunning(p *os.Process) bool {
 	return true
 }
 
+// PrewarmReady 报告当前是否有可用的预热（不做路由探测，供守护轮询）。
+func PrewarmReady() bool {
+	warmMu.Lock()
+	defer warmMu.Unlock()
+	if warm == nil {
+		return false
+	}
+	if time.Since(warm.started) > warmTTL {
+		closeWarmLocked()
+		return false
+	}
+	return warmAlive(warm)
+}
+
 // TakeQDC507Prewarm 取出预热好的管道；没有可用预热时返回 false。
 func TakeQDC507Prewarm() (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.Buffer, func(), bool) {
 	warmMu.Lock()

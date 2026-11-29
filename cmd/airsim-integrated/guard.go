@@ -216,6 +216,17 @@ func guardTail(s string) string {
 	return strings.Join(lines, " | ")
 }
 
+// guardPrewarmReady 查询网关是否已有可用预热（轻量，无路由探测）。
+func guardPrewarmReady() bool {
+	client := &http.Client{Timeout: time.Second}
+	resp, err := client.Get(guardPrewarm + "/prewarm/status")
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	return strings.Contains(string(raw), `"warm":true`)
+}
 func runGuard() {
 	f, err := os.OpenFile(guardLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err == nil {
@@ -247,18 +258,17 @@ func runGuard() {
 			}
 		}
 
-		// 一响铃就预热：采集早于接听启动，管道会把振铃静音挤出。
-		if armed != "" && !warm && (state == "active" || state == "ringing" || state == "incoming") {
-			for n := 0; n < 4; n++ {
-				if guardPOST(guardPrewarm + "/prewarm") {
+		// 持续保持预热：响铃阶段的预热会被 App 的早期媒体会话消费掉，
+		// 会话一结束（deferred 解除）立即补一个新的，接听会话才能秒出声。
+		if armed != "" && (state == "active" || state == "ringing" || state == "incoming") {
+			if guardPrewarmReady() {
+				if !warm {
 					warm = true
-					guardLog("call %s: prewarm armed (active, try %d)", armed, n)
-					break
+					guardLog("call %s: prewarm ready", armed)
 				}
-				time.Sleep(500 * time.Millisecond)
-			}
-			if !warm {
-				guardLog("call %s: prewarm failed", armed)
+			} else if guardPOST(guardPrewarm + "/prewarm") {
+				warm = true
+				guardLog("call %s: prewarm armed", armed)
 			}
 		}
 

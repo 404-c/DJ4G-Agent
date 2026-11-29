@@ -192,6 +192,10 @@ func Run(args []string) {
 		ReadHeaderTimeout: 5 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodGet && r.URL.Path == "/prewarm/status" {
+				w.Write([]byte(fmt.Sprintf(`{"ok":true,"warm":%t}`, audio.PrewarmReady())))
+				return
+			}
 			if r.Method != http.MethodPost {
 				http.NotFound(w, r)
 				return
