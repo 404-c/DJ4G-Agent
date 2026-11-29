@@ -58,7 +58,6 @@ return view.extend({
 		var root = panel.render(data);
 		var layout = root.querySelector('.as-layout');
 		if (layout) {
-			layout.appendChild(clientsCard());
 			layout.appendChild(volumeCard());
 			layout.appendChild(appearance.controls());
 			var title = function (s) { return String(((s.querySelector('h3') || {}).textContent || '')).trim(); };
