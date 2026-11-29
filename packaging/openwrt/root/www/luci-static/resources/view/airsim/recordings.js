@@ -41,9 +41,8 @@ return view.extend({
 				return;
 			}
 			body.appendChild(E('table', { 'class': 'as-table' }, [
-				E('thead', {}, [E('tr', {}, ['时间', '时长', '大小', '试听 / 下载 / 删除'].map(function(h) { return E('th', {}, h); }))]),
+				E('thead', {}, [E('tr', {}, ['时间', '时长', '大小', '操作'].map(function(h) { return E('th', {}, h); }))]),
 				E('tbody', {}, files.map(function(f) {
-					var url = downloadURL(f.name);
 					var del = E('button', { type: 'button', 'class': 'as-text-button', click: async function() {
 						if (!window.confirm('删除录音 ' + f.name + '？\n删除后不可恢复。')) return;
 						try {
@@ -56,16 +55,13 @@ return view.extend({
 						E('td', {}, fmtTime(f.mtime)),
 						E('td', {}, fmtDur(f.duration_s)),
 						E('td', {}, fmtSize(f.size)),
-						E('td', {}, [
-							E('audio', { controls: 'controls', preload: 'none', src: url, style: 'height:32px;max-width:240px;display:block;margin-bottom:6px' }),
-							E('a', { 'class': 'as-text-button', href: url, download: f.name }, '下载'), del
-						])
+						E('td', {}, [del])
 					]);
 				}))
 			]));
 		}
 		paint();
-		return ui.page('recordings', '录音，一拨就存。', '通话录音保存在设备本地；可在线试听、下载或删除。', [
+		return ui.page('recordings', '录音，一拨就存。', '通话录音保存在设备本地，可查看与删除。', [
 			ui.card('本机录音', [body, E('p', { 'class': 'as-caption' }, '共 ' + files.length + ' 个；试听与下载经 LuCI 登录会话鉴权，不会公开暴露。')])
 		]);
 	},
