@@ -256,3 +256,8 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 .as-root[data-page="messages"] table.as-table td:nth-child(6) audio{min-width:180px!important;height:30px}
 .as-root[data-page="messages"] table.as-table th:nth-child(7),.as-root[data-page="messages"] table.as-table td:nth-child(7),
 .as-root[data-page="messages"] table.as-table th:nth-child(8),.as-root[data-page="messages"] table.as-table td:nth-child(8){width:62px!important;padding:8px 1px}
+/* 录音表：时间/方向/号码/大小 再收紧（0 水平内边距） */
+.as-root[data-page="messages"] table.as-table th:nth-child(2),.as-root[data-page="messages"] table.as-table td:nth-child(2){width:92px!important;padding:8px 0}
+.as-root[data-page="messages"] table.as-table th:nth-child(3),.as-root[data-page="messages"] table.as-table td:nth-child(3){width:42px!important;padding:8px 0}
+.as-root[data-page="messages"] table.as-table th:nth-child(4),.as-root[data-page="messages"] table.as-table td:nth-child(4){width:86px!important;padding:8px 0}
+.as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){width:56px!important;padding:8px 0}
