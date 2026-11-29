@@ -348,7 +348,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 
 	// 本地下行 → relay：先攒 3 帧（60ms）再按 20ms 匀速发，吸收 USB/网关抖动。
 	// 直接转发原始到达节奏时，个别窗口没帧会让 App 的抖动缓冲抽空（underruns）。
-	downCh := make(chan []byte, 2) // 40ms 上限：满则丢最旧，绝不累积
+	downCh := make(chan []byte, 32)
 	go func() {
 		buf := make([]byte, 320)
 		for {
@@ -381,7 +381,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 		defer ticker.Stop()
 		var last []byte
 		started := false
-		prebuffer := 1 // 20ms：只等一帧，不额外制造延迟
+		prebuffer := 3 // 60ms
 		for range ticker.C {
 			if !started {
 				if len(downCh) < prebuffer {
