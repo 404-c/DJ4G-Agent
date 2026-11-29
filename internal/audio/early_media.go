@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,8 +35,19 @@ func (s *earlyCaptureStream) Close() error {
 }
 func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart) (io.ReadCloser, error) {
 	if !b.busy.CompareAndSwap(false, true) {
-		return nil, errors.New("audio already owned")
+		// 早媒体会话在异常断连（蜂窝掉线/TCP 半开）下可能一直占着端点：
+		// 超过 20 秒的早媒体已无意义（振铃/提示音阶段早已过去），强制回收。
+		if earlyBusySince.Load() != 0 && time.Since(time.Unix(0, earlyBusySince.Load())) > 20*time.Second {
+			log.Printf("[early] force releasing stale early session")
+			b.busy.Store(false)
+			sessionRunning.Store(false)
+			earlyBusySince.Store(0)
+		}
+		if !b.busy.CompareAndSwap(false, true) {
+			return nil, errors.New("audio already owned")
+		}
 	}
+	earlyBusySince.Store(time.Now().UnixNano())
 	sessionRunning.Store(true)
 	defer sessionRunning.Store(false)
 	// 拨号前守护已经预热（采集早在振铃前就打开，媒体通路已建立）。
@@ -225,3 +237,5 @@ func (s *prewarmEarlyStream) Close() error {
 	}
 	return err
 }
+
+var earlyBusySince atomic.Int64
