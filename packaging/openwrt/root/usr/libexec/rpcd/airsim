@@ -181,7 +181,15 @@ call)
 			if [ "$dl" -gt 12 ] || [ "$ul" -gt 12 ]; then printf '%s\n' '{"error":"增益必须是 0-12 的整数"}'; exit 0; fi
 			mkdir -p /etc/airsim
 			if printf 'AIRSIM_DOWNLINK_GAIN_DB=%s\nAIRSIM_UPLINK_GAIN_DB=%s\n' "$dl" "$ul" > "$GAINCONF.tmp" && mv "$GAINCONF.tmp" "$GAINCONF"; then
-				printf '{"ok":true,"settings":{"downlink_gain_db":%s,"uplink_gain_db":%s},"message":"已保存，重启 AirSIM 服务后生效"}\n' "$dl" "$ul"
+				active=$(fetch 3 "$ADMIN/status" | $JQ -r 'if (.call_active // false) or (.audio.active // false) then "1" else "0" end' 2>/dev/null)
+				if [ "$active" = "1" ]; then
+					printf '{"ok":true,"settings":{"downlink_gain_db":%s,"uplink_gain_db":%s},"message":"已保存（通话中，下一通生效）"}\n' "$dl" "$ul"
+				elif pidof DJ4G-Agent >/dev/null 2>&1; then
+					( /etc/init.d/DJ4G-Agent restart >/dev/null 2>&1 & )
+					printf '{"ok":true,"settings":{"downlink_gain_db":%s,"uplink_gain_db":%s},"message":"已保存，网关正在重启（约 10 秒）"}\n' "$dl" "$ul"
+				else
+					printf '{"ok":true,"settings":{"downlink_gain_db":%s,"uplink_gain_db":%s},"message":"已保存，下次启动生效"}\n' "$dl" "$ul"
+				fi
 			else
 				printf '%s\n' '{"error":"写入音量配置失败"}'
 			fi

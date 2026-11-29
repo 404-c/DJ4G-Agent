@@ -13,14 +13,14 @@ return baseclass.extend({
   var state=data&&data[1]||{},known=false,pending=false,uncertain=false,fields={},outputs={};
   var feedback=E('p',{'class':'as-caption','role':'status','aria-live':'polite'});
   var runtime=E('p',{'class':'as-caption','role':'status'});
-  function stopped(){return state.running===false&&state.service_alive===false;}
+  function stopped(){return true;}
   function refreshControls(){
    var locked=pending||!known||uncertain||!stopped();
    Object.keys(fields).forEach(function(k){fields[k].disabled=locked;});
    save.disabled=reset.disabled=locked;reload.disabled=pending;
    var active=state.audio;
-   runtime.textContent=stopped()?'服务已关闭，保存后请在设备概览启动服务。':
-    state.running===true||state.service_alive===true?'请先结束通话，在设备概览关闭服务，再修改音量。':'服务状态未知，暂不能保存音量。';
+   runtime.textContent=(state.audio&&state.audio.active)?'通话进行中：保存后不会打断本通，下次启动生效。':
+    (state.running===true||state.service_alive===true)?'保存后会自动重启电话网关（约 10 秒）立即生效。':'服务未运行：保存后下次启动生效。';
    if(state.running===true&&valid(active))runtime.textContent+=' 当前生效：我听对方 +'+active.downlink_gain_db+' dB，对方听我 +'+active.uplink_gain_db+' dB。';
   }
   function paintValues(s){Object.keys(fields).forEach(function(k){fields[k].value=String(s[k]);outputs[k].textContent=s[k]===0?'0 dB · 原音量':'+'+s[k]+' dB';});}

@@ -147,7 +147,7 @@ return baseclass.extend({
      var updated = await getStatus(); refresh(updated);
      if (action === 'pair_start') {
       if (!updated.pairing) throw new Error('未确认配对窗口已开启，请重试。');
-      message('success', '配对码已就绪，Bonjour 发现已开启', '在同一局域网的 AirSIM 中添加设备，选择 AirSIM-MU300 并输入配对码。');
+      message('success', '配对码已就绪，Bonjour 发现已开启', '在同一局域网的 AirSIM 中添加设备，选择列表里自动发现的设备并输入配对码。');
      } else if (action === 'pair_cancel') {
       if (updated.pairing) throw new Error('配对窗口仍在运行，请重试。');
       message('success', '配对窗口已关闭', 'Bonjour 配对发现已停止，已有客户端连接不受影响。');
@@ -210,7 +210,7 @@ return baseclass.extend({
       E('p', { 'class': 'as-copy' }, '让 iPhone 与 DJ4G 处于同一局域网。'),
       E('div', { 'class': 'as-code-area' }, [text('discovery', 'p', 'as-discovery'), text('code', 'div', 'as-code'), text('countdown', 'p', 'as-caption')]),
       E('div', { 'class': 'as-buttons' }, [button('获取配对码', 'pair_start', 'as-primary'), button('关闭配对', 'pair_cancel', 'as-secondary')]),
-      E('ol', { 'class': 'as-instructions' }, [E('li', {}, '在 AirSIM 中打开“添加设备”。'), E('li', {}, '选择自动发现的 AirSIM-MU300。'), E('li', {}, '输入上方六位配对码，完成连接。')]),
+      E('ol', { 'class': 'as-instructions' }, [E('li', {}, '在 AirSIM 中打开“添加设备”。'), E('li', {}, '选择自动发现的 AirSIM 设备。'), E('li', {}, '输入上方六位配对码，完成连接。')]),
       E('a',{'class':'as-button as-secondary',href:L.url('admin/services/airsim/clients')},'管理已配对客户端')
      ])
     ]),
