@@ -16,7 +16,7 @@
     "order": 10,
     "action": {
       "type": "view",
-      "path": "airsim/overview"
+      "path": "airsim/overview_2"
     }
   },
   "admin/services/airsim/messages": {
