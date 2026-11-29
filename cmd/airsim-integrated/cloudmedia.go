@@ -158,6 +158,13 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	}
 	defer ws.Close()
 	logger.Printf("ws connected %s", u.Redacted())
+	// relay 的呼出 call_id 是 "outgoing-<uuid>"，本地桥用的是 mu300-at...-N。
+	// 两者不一致时用当前唯一的本地通话作为有效 id，否则 waitAnswered 会
+	// 永远等不到（表现为云端呼出「call ended before answer」、全程无媒体）。
+	if id, dir := localActiveCall(); id != "" && id != c.CallID {
+		logger.Printf("map relay call %s -> local %s (%s)", c.CallID, id, dir)
+		c.CallID = id
+	}
 
 	// 通话切换后必须放弃旧会话：否则上一通的 uuid 会把桥卡住，新来电没人处理。
 	go func() {
@@ -824,4 +831,26 @@ func sendMilestonesWhenAnswered(callID string, ws *websocket.Conn, logger *log.L
 			wsText(ws, "pcm_first_frame")
 		}
 	}
+}
+
+// localActiveCall 返回当前本地通话的 id 与方向。
+func localActiveCall() (string, string) {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://127.0.0.1:8575/api/calls/status")
+	if err != nil {
+		return "", ""
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var st struct {
+		Active *struct {
+			ID        string `json:"id"`
+			Direction string `json:"direction"`
+			State     string `json:"state"`
+		} `json:"active"`
+	}
+	if json.Unmarshal(raw, &st) != nil || st.Active == nil {
+		return "", ""
+	}
+	return st.Active.ID, st.Active.Direction
 }
