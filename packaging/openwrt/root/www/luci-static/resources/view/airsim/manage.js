@@ -208,7 +208,7 @@ return baseclass.extend({
   ]);
   showUpdateStatus(updateInfo); refresh(state);
   poll.add(function(){ if (pending) return Promise.resolve(); return Promise.all([getStatus().catch(function(){return {};}),updateStatus().catch(function(){return {};})]).then(function(r){showUpdateStatus(r[1]);refresh(r[0]);}); },5);
-  if(section==='connect')return ui.page('connect','连接方式，自己定。','只管理 U30 这一侧，客户端连接设置保持独立。',[
+  if(section==='connect')return ui.page('connect','连接方式，自己定。','只管理 DJ4G 这一侧，客户端连接设置保持独立。',[
    ui.card('连接模式',[E('label',{'class':'as-field'},['连接方式',fields.mode]),E('p',{'class':'as-caption'},'仅局域网会禁用 Relay；云端模式保留局域网通路。')]),
    ui.card('Relay 地址',[E('label',{'class':'as-field'},['Relay HTTPS 地址',fields.relay_url]),E('p',{'class':'as-caption'},'留空跟随配对地址。变更后需在客户端设置相同地址并重新配对。')]),
    ui.card('端口与接口',[E('label',{'class':'as-field'},['可信 LAN 接口',fields.interface]),E('label',{'class':'as-field'},['Tailscale 接口（可选）',fields.tunnel_interface]),E('label',{'class':'as-field'},['配对端口',fields.pair_port]),E('label',{'class':'as-field'},['控制端口',fields.control_port]),E('label',{'class':'as-field'},['PCM 端口',fields.pcm_port])]),
