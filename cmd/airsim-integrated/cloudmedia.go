@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -515,8 +516,13 @@ type cloudRecorder struct {
 
 func newCloudRecorder() *cloudRecorder {
 	dir := "/opt/airsim/recordings"
-	_ = os.MkdirAll(dir, 0700)
-	base := fmt.Sprintf("%s/cloud-%s", dir, time.Now().Format("20060102-150405"))
+	dayDir := filepath.Join(dir, time.Now().Format("2006-01-02"))
+	_ = os.MkdirAll(dayDir, 0700)
+	name := "call-" + time.Now().Format("150405")
+	if l := callLabel(); l != "" {
+		name += "-" + l
+	}
+	base := filepath.Join(dayDir, name)
 	up, err1 := os.OpenFile(base+".uplink.raw", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	down, err2 := os.OpenFile(base+".downlink.raw", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err1 != nil || err2 != nil {
@@ -600,6 +606,9 @@ func (r *cloudRecorder) finish(logger *log.Logger) {
 			return
 		}
 	}
+	// 与本地代理录音保持一致：同一通电话再导出本机/远端两个分轨。
+	writeMonoFromRaw(r.base+"-remote.wav", r.base+".downlink.raw")
+	writeMonoFromRawGain(r.base+"-local.wav", r.base+".uplink.raw", uplinkGain)
 	_ = os.Remove(r.base + ".uplink.raw")
 	_ = os.Remove(r.base + ".downlink.raw")
 	logger.Printf("recording saved %s.wav (%d frames)", r.base, frames)
