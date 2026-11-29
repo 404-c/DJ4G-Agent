@@ -1,9 +1,85 @@
 'use strict';
 'require view';
+'require rpc';
+'require view.airsim.ui as ui';
+'require view.airsim.appearance as appearance';
 'require view.airsim.overview_panel as panel';
+
+var pairClients = rpc.declare({ object: 'airsim', method: 'pair_clients', expect: {}, reject: true, nobatch: true });
+var pairRemove = rpc.declare({ object: 'airsim', method: 'pair_remove', params: ['id'], expect: {}, reject: true, nobatch: true });
+var devRead = rpc.declare({ object: 'airsim', method: 'device_read', params: ['config'], expect: {}, reject: true, nobatch: true });
+var devWrite = rpc.declare({ object: 'airsim', method: 'device_write', params: ['config'], expect: {}, reject: true, nobatch: true });
+var read = function (action) { return devRead(JSON.stringify({ action: action })); };
+var write = function (action, fields) { return devWrite(JSON.stringify(Object.assign({ action: action }, fields || {}))); };
+
+function clientsCard() {
+	var list = E('div'), hint = E('p', { 'class': 'as-caption' }, '加载中…');
+	function paint(items) {
+		list.replaceChildren();
+		if (!items.length) { list.appendChild(E('p', { 'class': 'as-caption' }, '暂无已配对客户端。')); return; }
+		items.forEach(function (c) {
+			list.appendChild(E('div', { 'class': 'as-row' }, [
+				E('dt', {}, String(c.id).slice(0, 12) + '…'),
+				E('dd', {}, [E('button', { type: 'button', 'class': 'as-button as-secondary', style: 'padding:2px 10px', click: async function () {
+					if (!window.confirm('移除这个配对？该设备需要重新配对。')) return;
+					try { await pairRemove(c.id); load(); } catch (e) { window.alert('移除失败：' + (e.message || '错误')); }
+				} }, '移除')])
+			]));
+		});
+	}
+	async function load() {
+		try { var r = await pairClients(); paint((r && r.clients) || []); hint.textContent = ''; }
+		catch (e) { hint.textContent = '读取失败：' + (e.message || '未知'); }
+	}
+	load();
+	return ui.card('客户端', [list, hint, E('p', { 'class': 'as-caption' }, '只显示配对指纹；移除后对方需重新输入配对码。')]);
+}
+
+function volumeCard() {
+	var dl = E('input', { type: 'range', min: '0', max: '12', step: '1', value: '0', style: 'width:100%' });
+	var ul = E('input', { type: 'range', min: '0', max: '12', step: '1', value: '0', style: 'width:100%' });
+	var dlv = E('output', {}, '0 dB'), ulv = E('output', {}, '0 dB');
+	var msg = E('p', { 'class': 'as-caption' }, '读取中…');
+	dl.oninput = function () { dlv.textContent = dl.value + ' dB'; };
+	ul.oninput = function () { ulv.textContent = ul.value + ' dB'; };
+	async function load() {
+		try {
+			var r = await read('pcm_gain');
+			if (r && r.settings) { dl.value = r.settings.downlink_gain_db; ul.value = r.settings.uplink_gain_db; }
+			dlv.textContent = dl.value + ' dB'; ulv.textContent = ul.value + ' dB'; msg.textContent = '已读取设备音量。';
+		} catch (e) { msg.textContent = '读取失败：' + (e.message || '未知'); }
+	}
+	async function save() {
+		msg.textContent = '正在保存…';
+		try {
+			var r = await write('pcm_gain_save', { payload: JSON.stringify({ downlink_gain_db: Number(dl.value), uplink_gain_db: Number(ul.value) }) });
+			msg.textContent = (r && r.message) || '已保存';
+		} catch (e) { msg.textContent = '保存失败：' + (e.message || '未知'); }
+	}
+	load();
+	return ui.card('音量与外观', [
+		E('p', { 'class': 'as-field-label' }, '我听对方（下行）'), dl, dlv,
+		E('p', { 'class': 'as-field-label' }, '对方听我（上行）'), ul, ulv,
+		E('div', { 'class': 'as-buttons' }, [E('button', { type: 'button', 'class': 'as-button as-primary', click: save }, '保存音量')]),
+		E('p', { 'class': 'as-field-label' }, '主题'),
+		appearance.controls(),
+		msg
+	]);
+}
+
 return view.extend({
- load:function(){return panel.load();},
- render:function(data){this._panel=panel.render(data);return this._panel;},
- unload:function(){if(this._panel)this._panel.airsimDispose();},
- handleSaveApply:null,handleSave:null,handleReset:null
+	load: function () { return panel.load(); },
+	render: function (data) {
+		var root = panel.render(data);
+		var layout = root.querySelector('.as-layout');
+		if (layout) {
+			[clientsCard(), volumeCard()].forEach(function (card, i) {
+				card.setAttribute('style', 'order:' + (5 + i) + ';grid-column:1/-1');
+				layout.appendChild(card);
+			});
+		}
+		return root;
+	},
+	unload: function () { if (this._panel) this._panel.airsimDispose(); },
+	handleSaveApply: null, handleSave: null, handleReset: null
 });
