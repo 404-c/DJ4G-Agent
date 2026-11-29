@@ -3,7 +3,7 @@
 'require view.airsim.appearance as appearance';
 // DJ4G presentation adapter. Layout reference and attribution: docs/UI_ADAPTATION.md.
 // 只列出本机真正可用的页面（connect/net/call 需要尚未接入的设备管理后端）。
-var pages=[['overview','设备概览'],['clients','客户端'],['connect','连接'],['settings','外观与设置'],['messages','短信'],['audio','音频']];
+var pages=[['overview','设备概览'],['clients','客户端'],['connect','连接'],['messages','短信'],['audio','音频']];
 // 页面导航交给 LuCI 自己的标签栏（menu.d），面板内不再重复画一条，
 // 避免两套导航不同步、点进不存在的路由。
 function menu(current) { return E('span', { 'class': 'as-menu-anchor' }); }
