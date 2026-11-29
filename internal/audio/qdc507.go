@@ -37,11 +37,27 @@ const (
 	qdc507SplitPCM = "/root/suixinghao/native/usb-audio/pcm"
 	qdc507Route    = "/root/suixinghao/native/scripts/module-route.sh"
 	qdc507USB      = "/sys/bus/usb/devices/1-1.2"
-	qdc507ADB      = "/usr/bin/adb"
-	// adb socket 由环境变量提供：去掉 hideck 后默认指向自建 adb 服务。
-	qdc507ADBSocketDefault = "localfilesystem:/root/dj4g/adb.sock"
+	// adb socket 默认指向 hideck 的模组 adb 服务（随行号栈使用同一 socket）。
+	qdc507ADBSocketDefault = "localfilesystem:/root/hideck/data/modem-voice/adb/adb.sock"
 	qdc507StatusURL        = "http://127.0.0.1:8575/api/calls/status"
 )
+
+// qdc507ADB 优先用 hideck 定制的 adb：它支持 usb:1-1.2 选择器并与模组侧
+// 的 adb server 配套；系统 adb 在同一个 socket 上会因设备不可见而失败
+// （guard rebuild 报 device not found）。
+var qdc507ADB = firstExisting("/usr/libexec/hideck/adb", "/usr/bin/adb")
+
+func firstExisting(paths ...string) string {
+	for _, p := range paths {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	if len(paths) > 0 {
+		return paths[len(paths)-1]
+	}
+	return ""
+}
 
 // qdc507UAC 启用后走 ALSA 声卡 hw:CARD=Baiwang（内核已加载 snd-usb-audio），
 // 这条路径能在接通前就取到运营商音频。

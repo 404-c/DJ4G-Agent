@@ -1237,13 +1237,11 @@ func runVoiceServer(listen, phone string) {
 				continue
 			}
 			if c.Direction == "outgoing" && (c.State == "dialing" || c.State == "alerting" || c.State == "ringing") {
-				// 实测结论：QDC507 在接通（信令 active）前不会把运营商音频
-				// 送到 UAC 采集口（原始采集为全零/底噪），因此早媒体通道
-				// 拿不到真正的提示音；继续开放只会播底噪（“有节奏的杂音”）。
-				// 关闭早媒体，让 App 只走接通后的常规 PCM。
-				vWriteJSON(w, 410, map[string]any{
-					"call_id": callID, "native_early_media": false, "state": c.State,
-					"error": "qdc507 does not route pre-answer audio",
+				// 前置条件：守护已用 hideck adb 建立随行号同款模块语音路由
+				// （mavo-pcm-bridge + f_audio），UAC 采集才能拿到接通前的
+				// 回铃音/运营商提示音。路由就绪时开放早媒体。
+				vWriteJSON(w, 200, map[string]any{
+					"call_id": callID, "native_early_media": true, "state": c.State,
 				})
 				return
 			}

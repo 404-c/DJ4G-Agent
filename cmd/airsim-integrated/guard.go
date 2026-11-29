@@ -17,16 +17,26 @@ import (
 )
 
 const (
-	guardLogPath   = "/root/airsim-call-audio.log"
-	guardADBPath   = "/root/suixinghao/native/adb-wrapper.sh"
-	guardADBBin    = "/usr/bin/adb"
-	guardADBSock   = "localfilesystem:/root/dj4g/adb.sock"
+	guardLogPath = "/root/airsim-call-audio.log"
+	guardADBPath = "/root/suixinghao/native/adb-wrapper.sh"
+	// 优先 hideck 定制 adb（支持 usb:1-1.2 选择器）；socket 指向 hideck
+	// 的模组 adb 服务——与随行号栈共用同一个 server，避免双 server 抢设备。
+	guardADBSock   = "localfilesystem:/root/hideck/data/modem-voice/adb/adb.sock"
 	guardADBSerial = "usb:1-1.2"
 	guardVoice     = "http://127.0.0.1:8575"
 	guardAdmin     = "http://127.0.0.1:7581"
 	guardPrewarm   = "http://127.0.0.1:8598"
 	guardRecorder  = "http://127.0.0.1:8593"
 )
+
+var guardADBBin = func() string {
+	for _, p := range []string{"/usr/libexec/hideck/adb", "/usr/bin/adb"} {
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			return p
+		}
+	}
+	return "/usr/bin/adb"
+}()
 
 var guardLogFile *os.File
 
