@@ -102,7 +102,10 @@ call)
 			*) printf '%s\n' '{"error":"拒绝删除非录音文件"}'; exit 0 ;;
 		esac
 		case "$name" in *..*|*' '*) printf '%s\n' '{"error":"无效录音文件名"}'; exit 0 ;; esac
-		if rm -f "/opt/airsim/recordings/$name"; then printf '%s\n' '{"ok":true}'; else printf '%s\n' '{"error":"删除失败"}'; fi
+		dir=$(dirname "$name"); file=$(basename "$name" .wav)
+		stem=${file%-local}; stem=${stem%-remote}
+		rm -f /opt/airsim/recordings/"$dir"/"$stem"*.wav 2>/dev/null
+		if [ -f "/opt/airsim/recordings/$name" ]; then printf '%s\n' '{"error":"删除失败"}'; else printf '%s\n' '{"ok":true}'; fi
 		;;
 	sms_delete)
 		IFS= read -r request

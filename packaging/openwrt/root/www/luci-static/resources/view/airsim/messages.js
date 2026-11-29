@@ -13,7 +13,7 @@ function fmtDur(s) { s = Number(s) || 0; var m = Math.floor(s / 60); return (m ?
 function fmtTime(t) { t = Number(t) || 0; if (!t) return '未知'; var d = new Date(t * 1000); function p(x) { return (x < 10 ? '0' : '') + x; } return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); }
 
 function recordingsCard() {
-	var files = [], selected = {}, body = E('div'), hint = E('p', { 'class': 'as-caption' }, '');
+	var files = [], selected = {}, body = E('div'), hint = E('p', { 'class': 'as-caption' }, ''), filter = '';
 	var base = '', token = '';
 	function urlFor(n) { return base + '/' + n.split('/').map(encodeURIComponent).join('/') + '?t=' + encodeURIComponent(token); }
 	function selNames() { return files.filter(function (f) { return selected[f.name]; }).map(function (f) { return f.name; }); }
@@ -38,9 +38,12 @@ function recordingsCard() {
 			E('button', { type: 'button', 'class': 'as-button as-secondary', style: 'padding:4px 12px', click: function () { load(); } }, '刷新')
 		]);
 		body.appendChild(bar);
+		body.appendChild(E('input', { type: 'text', placeholder: '按号码 / 时间 / 呼入呼出筛选，如 1556 或 00:05', style: 'width:100%;margin:8px 0;padding:6px 10px', value: filter, input: function (e) { filter = String(e.target.value || '').toLowerCase(); paint(); } }));
 		body.appendChild(E('p', { 'class': 'as-caption' }, '共 ' + files.length + ' 个 · ' + fmtSize(files.reduce(function (a, f) { return a + f.size; }, 0)) + (n ? ' · 已选 ' + n + ' 个' : '')));
 		if (!files.length) { body.appendChild(E('p', { 'class': 'as-caption' }, '暂无录音。')); return; }
-		var rows = files.map(function (f) {
+		var shown = files.filter(function (f) { return !filter || (f.name + ' ' + fmtTime(f.mtime)).toLowerCase().indexOf(filter) >= 0; });
+		if (!shown.length) { body.appendChild(E('p', { 'class': 'as-caption' }, '没有匹配的录音。')); return; }
+		var rows = shown.map(function (f) {
 			var cb = E('input', { type: 'checkbox', checked: selected[f.name] ? 'checked' : null, change: function () { selected[f.name] = cb.checked; paint(); } });
 			return E('tr', {}, [
 				E('td', { style: 'width:28px' }, [cb]),

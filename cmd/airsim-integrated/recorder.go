@@ -46,6 +46,39 @@ type recorder struct {
 	lastPath string
 }
 
+// callLabel 从本机电话状态取“呼入/呼出 + 号码”，用于录音文件命名。
+func callLabel() string {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://127.0.0.1:8575/api/calls/status")
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	var st struct {
+		Active *struct {
+			Direction string `json:"direction"`
+			Number    string `json:"number"`
+		} `json:"active"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&st) != nil || st.Active == nil {
+		return ""
+	}
+	dir := "out"
+	if strings.EqualFold(st.Active.Direction, "incoming") || strings.EqualFold(st.Active.Direction, "in") {
+		dir = "in"
+	}
+	var num strings.Builder
+	for _, c := range st.Active.Number {
+		if c >= '0' && c <= '9' {
+			num.WriteRune(c)
+		}
+	}
+	if num.Len() == 0 {
+		return dir
+	}
+	return dir + "-" + num.String()
+}
+
 func (r *recorder) start() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -60,7 +93,12 @@ func (r *recorder) start() error {
 	if err := os.MkdirAll(dayDir, 0700); err != nil {
 		return err
 	}
-	base := filepath.Join(dayDir, "call-"+time.Now().Format("150405"))
+	label := callLabel()
+	name := "call-" + time.Now().Format("150405")
+	if label != "" {
+		name += "-" + label
+	}
+	base := filepath.Join(dayDir, name)
 	up, err := os.OpenFile(base+".uplink.raw", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
