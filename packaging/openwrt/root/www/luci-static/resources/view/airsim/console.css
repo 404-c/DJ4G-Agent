@@ -191,3 +191,8 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 /* 录音试听列：自绘播放器，列宽收窄 */
 .as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){width:300px!important}
 .as-root[data-page="messages"] table.as-table td:nth-child(5) input[type=range]{accent-color:#3b82f6}
+/* 录音表格：号码列定宽，大小左移，试听列吃满剩余宽度 */
+.as-root[data-page="messages"] table.as-table th:nth-child(3),.as-root[data-page="messages"] table.as-table td:nth-child(3){width:150px!important}
+.as-root[data-page="messages"] table.as-table th:nth-child(4),.as-root[data-page="messages"] table.as-table td:nth-child(4){width:80px!important}
+.as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){width:auto!important;text-align:left!important;white-space:nowrap}
+.as-root[data-page="messages"] table.as-table td:nth-child(5) audio{min-width:280px;height:34px}
