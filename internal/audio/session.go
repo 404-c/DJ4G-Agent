@@ -100,8 +100,6 @@ func (b *Bridge) Handle(ctx context.Context, c net.Conn) {
 	acquired := b.busy.CompareAndSwap(false, true)
 	if !acquired {
 		deadline := time.Now().Add(6 * time.Second)
-		// 先请求早媒体交接（App 接听时会关闭早媒体连接）。
-		RequestEarlyHandoff()
 		for time.Now().Before(deadline) {
 			// 旧会话已经 5 秒没有上行数据：直接踢掉（App 断连残留）。
 			forceCloseStaleSession(5 * time.Second)
@@ -117,11 +115,6 @@ func (b *Bridge) Handle(ctx context.Context, c net.Conn) {
 		return
 	}
 	log.Printf("[pcm] session accepted (busy)")
-	// 若早媒体交还了管道，装入预热槽位，serveQDC507 会直接复用。
-	if out, in, cleanup, ok := TakeHandoffPipes(); ok {
-		InstallPrewarm(out, in, cleanup)
-		log.Printf("[pcm] adopting handed-off early media pipes")
-	}
 	sessionRunning.Store(true)
 	lastUplinkAt.Store(time.Now().UnixNano())
 	setActiveConn(c)

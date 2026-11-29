@@ -227,12 +227,6 @@ func (s *prewarmEarlyStream) Close() error {
 	default:
 		close(s.stop)
 	}
-	// 双向会话要接管：交还采集/播放管道，不关闭它们（锁随之转移）。
-	if stashHandoff(s.ReadCloser, s.preIn, s.cleanup) {
-		log.Printf("[early] handoff pipes to duplex session")
-		s.release()
-		return nil
-	}
 	_ = s.preIn.Close()
 	if s.cleanup != nil {
 		s.cleanup()
@@ -245,49 +239,3 @@ func (s *prewarmEarlyStream) Close() error {
 }
 
 var earlyBusySince atomic.Int64
-
-// 早媒体→双向会话的管道交接（对齐 hideck 的单一会话模型）。
-// App 接听时会关闭 recvonly 早媒体连接，若此时双向会话正在等端点，
-// 直接把早媒体的采集/播放管道交给双向会话，不重开、不等待。
-var (
-	handoffMu    sync.Mutex
-	handoffPipes *handoffPipeSet
-	handoffWant  bool
-)
-
-type handoffPipeSet struct {
-	out     io.ReadCloser
-	in      io.WriteCloser
-	cleanup func()
-}
-
-// RequestEarlyHandoff 由双向会话在等端点时调用：让当前早媒体在关闭时交还管道。
-func RequestEarlyHandoff() {
-	handoffMu.Lock()
-	handoffWant = true
-	handoffMu.Unlock()
-}
-
-// TakeHandoffPipes 取出交接的管道（没有则返回 false）。
-func TakeHandoffPipes() (io.ReadCloser, io.WriteCloser, func(), bool) {
-	handoffMu.Lock()
-	defer handoffMu.Unlock()
-	if handoffPipes == nil {
-		return nil, nil, nil, false
-	}
-	p := handoffPipes
-	handoffPipes = nil
-	handoffWant = false
-	return p.out, p.in, p.cleanup, true
-}
-
-func stashHandoff(out io.ReadCloser, in io.WriteCloser, cleanup func()) bool {
-	handoffMu.Lock()
-	defer handoffMu.Unlock()
-	if !handoffWant {
-		return false
-	}
-	handoffPipes = &handoffPipeSet{out: out, in: in, cleanup: cleanup}
-	handoffWant = false
-	return true
-}
