@@ -2,7 +2,6 @@ package audio
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"io"
 	"log"
@@ -17,12 +16,7 @@ import (
 // shares the duplex reservation but never opens aplay or feeds an AP uplink.
 // A physical early-media source is NOT enabled by merely having this adapter.
 func (b *Bridge) OpenEarlyMedia(parent context.Context) (io.ReadCloser, error) {
-	stream, err := b.openEarlyMedia(parent, startMU300EarlyCapture)
-	if err != nil {
-		return nil, err
-	}
-	// 登记当前早媒体：双向会话等端点时可以把过期的那一路直接关掉。
-	return trackEarly(stream), nil
+	return b.openEarlyMedia(parent, startMU300EarlyCapture)
 }
 
 type earlyCaptureStart func(context.Context) (io.ReadCloser, func(), error)
@@ -36,20 +30,11 @@ type earlyCaptureStream struct {
 func (s *earlyCaptureStream) Read(p []byte) (int, error) { return s.reader.Read(p) }
 func (s *earlyCaptureStream) Close() error {
 	s.once.Do(func() { s.cancel(); s.reader.Close() })
-	// 采集进程退出可能要等一个 USB 读返回：最多等 2 秒，不能把端点预约
-	// 一直攥在手里（否则接听的双向会话和后续通话全部无声）。
-	select {
-	case <-s.done:
-	case <-time.After(2 * time.Second):
-		log.Printf("[early] capture teardown still running after 2s; detaching")
-	}
+	<-s.done
 	return nil
 }
 func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart) (io.ReadCloser, error) {
 	if !b.busy.CompareAndSwap(false, true) {
-		// 上一路早媒体没有正常关闭（App/TCP 异常或采集进程卡死）时会一直占着
-		// 端点。先尝试踢掉已过期的登记流，再按时间兜底回收。
-		kickStaleEarly(20 * time.Second)
 		// 早媒体会话在异常断连（蜂窝掉线/TCP 半开）下可能一直占着端点：
 		// 超过 20 秒的早媒体已无意义（振铃/提示音阶段早已过去），强制回收。
 		if earlyBusySince.Load() != 0 && time.Since(time.Unix(0, earlyBusySince.Load())) > 20*time.Second {
@@ -133,7 +118,6 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 			}
 			frame := down.Convert(raw)
 			b.DownlinkLimited.Add(downGain.apply(frame))
-			b.DownlinkLimited.Add(limitDownlink(frame))
 			if err = writeFull(w, frame); err != nil {
 				return
 			}
@@ -227,38 +211,6 @@ func startMU300EarlyCapture(ctx context.Context) (io.ReadCloser, func(), error) 
 	return reader, func() { _ = capture.Wait(); stop() }, nil
 }
 
-// sanitizeEarlyFrame 把疑似“未初始化采集”的满幅噪声帧替换为静音。
-// 判据：超过半数样本接近满刻度（数字削波噪声），正常运营商提示音不会这样。
-func sanitizeEarlyFrame(b []byte) {
-	if len(b) < 2 {
-		return
-	}
-	loud, total := 0, 0
-	for i := 0; i+1 < len(b); i += 2 {
-		v := int16(binary.LittleEndian.Uint16(b[i:]))
-		if v < 0 {
-			v = -v
-		}
-		total++
-		if v >= 28000 {
-			loud++
-		}
-	}
-	if total > 0 && loud*2 > total {
-		for i := range b {
-			b[i] = 0
-		}
-	}
-}
-
-func (s *prewarmEarlyStream) Read(p []byte) (int, error) {
-	n, err := s.ReadCloser.Read(p)
-	if n > 0 {
-		sanitizeEarlyFrame(p[:n])
-	}
-	return n, err
-}
-
 // prewarmEarlyStream 复用拨号前预热的管道：读采集、喂静音保持通路。
 type prewarmEarlyStream struct {
 	io.ReadCloser
@@ -275,14 +227,11 @@ func (s *prewarmEarlyStream) Close() error {
 	default:
 		close(s.stop)
 	}
-	// 先关播放写入端与采集读端：子进程立刻拿到 EOF/EPIPE 退出，后面的 Wait
-	// 才有机会毫秒级返回。顺序很关键——旧的写法先 Wait 再关读端，采集进程
-	// 阻塞在 USB 读/管道写时会让整个 Close 卡住，端点再也放不出来。
 	_ = s.preIn.Close()
-	err := s.ReadCloser.Close()
 	if s.cleanup != nil {
 		s.cleanup()
 	}
+	err := s.ReadCloser.Close()
 	if s.release != nil {
 		s.release()
 	}

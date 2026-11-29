@@ -8,13 +8,11 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -22,7 +20,6 @@ type warmSession struct {
 	capture  *exec.Cmd
 	playback *exec.Cmd
 	capOut   io.ReadCloser
-	rawCap   *os.File
 	playIn   io.WriteCloser
 	stopFeed chan struct{}
 	capErr   *bytes.Buffer
@@ -73,10 +70,6 @@ func StartQDC507Prewarm() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	capCmd := qdc507CaptureCommand(ctx)
 	capOut, err := capCmd.StdoutPipe()
-	var rawCap *os.File
-	if f, ok := capOut.(*os.File); ok {
-		rawCap = f
-	}
 	if err != nil {
 		cancel()
 		return err
@@ -112,7 +105,7 @@ func StartQDC507Prewarm() error {
 	}
 	s := &warmSession{
 		capture: capCmd, playback: playCmd,
-		capOut: capOut, rawCap: rawCap, playIn: playIn,
+		capOut: capOut, playIn: playIn,
 		capErr: capErr, playErr: playErr,
 		started: time.Now(), cancel: cancel,
 		stopFeed: make(chan struct{}),
@@ -138,9 +131,8 @@ func StartQDC507Prewarm() error {
 	if !warmAlive(s) {
 		s.cancel()
 		_ = s.playIn.Close()
-		_ = s.capOut.Close()
-		waitCmd(s.capture, 500*time.Millisecond)
-		waitCmd(s.playback, 500*time.Millisecond)
+		_ = s.capture.Wait()
+		_ = s.playback.Wait()
 		return errors.New("prewarm processes exited during startup")
 	}
 	warm = s
@@ -182,27 +174,6 @@ func processRunning(p *os.Process) bool {
 	return true
 }
 
-// waitCmd 等子进程退出，最多等 d。
-// USB 端点上的采集/播放进程被杀后偶尔会卡在内核读里（D 状态），Wait 会一直
-// 不返回；如果音频端点的回收跟着一起等，接听会话和后续每一通都会无声，只能
-// 重启 Agent 恢复。超时就放弃等待——Wait 仍由后台 goroutine 负责回收，不会
-// 留下僵尸进程，而端点预约可以按时放出去。
-func waitCmd(cmd *exec.Cmd, d time.Duration) {
-	if cmd == nil || cmd.Process == nil {
-		return
-	}
-	done := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(d):
-		log.Printf("[audio] child pid %d still alive after %s; abandoning wait", cmd.Process.Pid, d)
-	}
-}
-
 // PrewarmReady 报告当前是否有可用的预热（不做路由探测，供守护轮询）。
 func PrewarmReady() bool {
 	warmMu.Lock()
@@ -235,35 +206,13 @@ func TakeQDC507Prewarm() (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.B
 	s := warm
 	warm = nil
 	close(s.stopFeed)
-	drainStaleFD(s.rawCap, 400)
 	cleanup := func() {
 		s.cancel()
 		_ = s.playIn.Close()
-		// 关掉采集读端，阻塞在写/读的子进程立刻拿到 EPIPE/EOF 退出。
-		_ = s.capOut.Close()
-		waitCmd(s.capture, 500*time.Millisecond)
-		waitCmd(s.playback, 500*time.Millisecond)
+		_ = s.capture.Wait()
+		_ = s.playback.Wait()
 	}
 	return s.capOut, s.playIn, s.capErr, s.playErr, cleanup, true
-}
-
-// drainStaleFD 用原始 fd 非阻塞读取，丢弃预热期间积压的旧音频帧。
-// 直接 syscall.Read 避免 Go 运行时对 EAGAIN 的错误处理干扰后续阻塞读。
-func drainStaleFD(f *os.File, max int) {
-	if f == nil {
-		return
-	}
-	fd := int(f.Fd())
-	if err := syscall.SetNonblock(fd, true); err != nil {
-		return
-	}
-	defer syscall.SetNonblock(fd, false)
-	buf := make([]byte, FrameBytes)
-	for i := 0; i < max; i++ {
-		if _, err := syscall.Read(fd, buf); err != nil {
-			return
-		}
-	}
 }
 
 // StopQDC507Prewarm 主动回收预热（例如通话取消）。
@@ -280,9 +229,8 @@ func closeWarmLocked() {
 	close(warm.stopFeed)
 	warm.cancel()
 	_ = warm.playIn.Close()
-	_ = warm.capOut.Close()
-	waitCmd(warm.capture, 500*time.Millisecond)
-	waitCmd(warm.playback, 500*time.Millisecond)
+	_ = warm.capture.Wait()
+	_ = warm.playback.Wait()
 	warm = nil
 }
 
