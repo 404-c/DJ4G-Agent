@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
@@ -56,11 +57,18 @@ func runRecordingsServer() {
 			return
 		}
 		defer f.Close()
-		if fi, err := f.Stat(); err == nil {
-			w.Header().Set("Content-Type", "audio/wav")
-			w.Header().Set("Content-Length", itoa(fi.Size()))
+		fi, err := f.Stat()
+		if err != nil {
+			http.NotFound(w, r)
+			return
 		}
-		_, _ = ioCopy(w, f)
+		if se, ok := w.(http.ResponseWriter); ok {
+			_ = se
+		}
+		w.Header().Set("Content-Type", "audio/wav")
+		w.Header().Set("Accept-Ranges", "bytes")
+		// http.ServeContent 负责 Range/If-Modified-Since，Safari 的媒体播放依赖它。
+		http.ServeContent(w, r, filepath.Base(rel), fi.ModTime(), f)
 	})
 	log.Printf("recordings: serving %s on %s (token protected)", recordingsRoot, recordingsAddr)
 	if err := http.ListenAndServe(recordingsAddr, mux); err != nil {
