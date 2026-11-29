@@ -1582,11 +1582,16 @@ func runVoiceServer(listen, phone string) {
 				if num == "" {
 					continue
 				}
-				if err := s.hc.smsDelete(num); err != nil {
+				n, perr := strconv.ParseInt(num, 10, 64)
+				if perr != nil {
 					failed++
 					continue
 				}
-				deleted++
+				if db.dropModuleCopy(n, deleteSMSAt) {
+					deleted++
+				} else {
+					failed++
+				}
 			}
 			if deleted > 0 {
 				if failed > 0 {

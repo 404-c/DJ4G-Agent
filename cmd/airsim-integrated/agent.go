@@ -511,6 +511,35 @@ func normPeer(number string) string {
 	return n
 }
 
+// dropModuleCopy 只删模组上的副本，保留本地记录：App 已读后面板仍能看到历史。
+// 模组副本可能已被自动清理，失败不影响本地记录。
+func (s *store) dropModuleCopy(id int64, del func(string, int) error) bool {
+	s.mu.Lock()
+	var target *smsMessage
+	for _, m := range s.msgs {
+		if m.ID == id {
+			target = m
+			break
+		}
+	}
+	s.mu.Unlock()
+	if target == nil {
+		return false
+	}
+	if len(target.slots) > 0 {
+		for _, slot := range target.slots {
+			if err := del(slot.Memory, slot.Index); err != nil {
+				log.Printf("sms ack: module copy id=%d already gone (%v)", id, err)
+			}
+		}
+	} else if target.simIndex >= 0 {
+		if err := del(target.memory, target.simIndex); err != nil {
+			log.Printf("sms ack: module copy id=%d already gone (%v)", id, err)
+		}
+	}
+	return true
+}
+
 func (s *store) deleteByID(id int64, del func(string, int) error) bool {
 	s.mu.Lock()
 	var target *smsMessage
