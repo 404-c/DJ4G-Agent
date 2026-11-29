@@ -362,3 +362,7 @@ func (b *Bridge) serveSilence(parent context.Context, c net.Conn, r io.Reader) e
 		}
 	}
 }
+
+// SessionActive 报告当前是否有 PCM 会话（含早媒体）占用音频端点。
+// 守护在会话期间不能重建模块语音路由，否则会打断正在进行的音频。
+func SessionActive() bool { return sessionRunning.Load() }

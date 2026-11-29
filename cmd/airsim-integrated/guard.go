@@ -5,6 +5,7 @@
 package main
 
 import (
+	"airsim.local/mu300/internal/audio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -252,6 +253,12 @@ func runGuard() {
 		act := guardAudioActive()
 
 		if id != "" && id != armed {
+			// 音频会话（含早媒体/预热被消费）进行中：不能重建模块路由，
+			// 否则 mavo-pcm-bridge 重启会打断正在播放的提示音/通话音频。
+			if audio.SessionActive() {
+				armed = id
+				continue
+			}
 			ok := guardRebuildFast()
 			if ok {
 				guardLog("call %s: fast rebuild", id)
