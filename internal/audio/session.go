@@ -46,6 +46,45 @@ func (b *Bridge) Status() map[string]any {
 // （表现为接通瞬间 session closed、整通没声音）。
 var sessionRunning atomic.Bool
 
+// 当前会话的连接与最后上行时间：新通话遇到 busy 时，若旧会话已长时间
+// 没有上行（App 断连、TCP 半开），立即强制关闭它并接管端点。
+var (
+	activeConnMu sync.Mutex
+	activeConn   net.Conn
+	lastUplinkAt atomic.Int64
+)
+
+func setActiveConn(c net.Conn) {
+	activeConnMu.Lock()
+	activeConn = c
+	activeConnMu.Unlock()
+}
+
+func clearActiveConn(c net.Conn) {
+	activeConnMu.Lock()
+	if activeConn == c {
+		activeConn = nil
+	}
+	activeConnMu.Unlock()
+}
+
+// forceCloseStaleSession 若活动会话超过 d 没有上行数据，强制关闭其连接。
+func forceCloseStaleSession(d time.Duration) bool {
+	activeConnMu.Lock()
+	c := activeConn
+	activeConnMu.Unlock()
+	if c == nil {
+		return false
+	}
+	last := time.Unix(0, lastUplinkAt.Load())
+	if time.Since(last) < d {
+		return false
+	}
+	log.Printf("[pcm] force closing stale session (no uplink for %s)", time.Since(last).Round(time.Second))
+	_ = c.Close()
+	return true
+}
+
 func (b *Bridge) Handle(ctx context.Context, c net.Conn) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(3 * time.Second))
@@ -62,6 +101,8 @@ func (b *Bridge) Handle(ctx context.Context, c net.Conn) {
 	if !acquired {
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
+			// 旧会话已经 5 秒没有上行数据：直接踢掉（App 断连残留）。
+			forceCloseStaleSession(5 * time.Second)
 			time.Sleep(50 * time.Millisecond)
 			if b.busy.CompareAndSwap(false, true) {
 				acquired = true
@@ -75,7 +116,10 @@ func (b *Bridge) Handle(ctx context.Context, c net.Conn) {
 	}
 	log.Printf("[pcm] session accepted (busy)")
 	sessionRunning.Store(true)
+	lastUplinkAt.Store(time.Now().UnixNano())
+	setActiveConn(c)
 	defer func() {
+		clearActiveConn(c)
 		sessionRunning.Store(false)
 		b.busy.Store(false)
 	}()
