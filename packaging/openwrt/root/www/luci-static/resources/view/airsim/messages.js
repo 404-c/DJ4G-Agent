@@ -8,7 +8,7 @@ return view.extend({
 	render: function() {
 		var parts = sms.render(true);
 		return ui.page('messages', '短信，一页管好。', '查看与发送本机 SIM 卡的短信。',
-			[parts.inbox, parts.compose]);
+			[parts.compose, parts.inbox]);
 	},
 	handleSaveApply: null,
 	handleSave: null,
