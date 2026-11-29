@@ -181,3 +181,7 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 .as-root[data-page="messages"] table.as-table td:nth-child(3){text-align:center!important}
 .as-root[data-page="messages"] table.as-table select.as-track-select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(45deg,transparent 50%,rgba(255,255,255,.6) 50%),linear-gradient(135deg,rgba(255,255,255,.6) 50%,transparent 50%);background-position:calc(100% - 14px) 13px,calc(100% - 9px) 13px;background-size:5px 5px,5px 5px;background-repeat:no-repeat;cursor:pointer}
 .as-root[data-page="messages"] table.as-table select.as-track-select option{background:#1d1d1f;color:#fff}
+/* 试听列加宽，保证下拉+播放器不挤压，播放器进度条完整显示 */
+.as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){width:340px!important}
+.as-root[data-page="messages"] table.as-table td:nth-child(5){text-align:left!important;white-space:nowrap}
+.as-root[data-page="messages"] table.as-table td:nth-child(5) audio{min-width:220px}
