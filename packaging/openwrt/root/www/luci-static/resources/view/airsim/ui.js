@@ -2,7 +2,8 @@
 'require baseclass';
 'require view.airsim.appearance as appearance';
 // DJ4G presentation adapter. Layout reference and attribution: docs/UI_ADAPTATION.md.
-var pages=[['overview','设备概览'],['connect','连接'],['net','联网'],['call','来电转发'],['sms','短信'],['maintenance','维护'],['settings','外观与设置'],['bluetooth','蓝牙'],['audio','音频']];
+// 只列出本机真正可用的页面（connect/net/call 需要尚未接入的设备管理后端）。
+var pages=[['overview','设备概览'],['clients','客户端'],['messages','短信'],['maintenance','维护'],['settings','外观与设置'],['bluetooth','蓝牙'],['audio','音频']];
 function menu(current){
  var label=(pages.find(function(p){return p[0]===current;})||['','AirSIM'])[1];
  var picker=E('select',{'class':'as-menu-select','aria-label':'切换到其它页面',change:function(e){window.location.href=e.target.value;}},pages.map(function(p){return E('option',{value:L.url('admin/services/airsim/'+p[0])},p[1]);}));
