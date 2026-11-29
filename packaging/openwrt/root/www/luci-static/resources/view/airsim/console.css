@@ -215,3 +215,11 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 .as-root .as-sms-preview{margin:4px 0 0;overflow-wrap:anywhere}
 .as-root .as-buttons{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
 .as-root .as-text-button{position:static;display:inline-block}
+/* 录音表：方向单独成列，号码左对齐 */
+.as-root[data-page="messages"] table.as-table th:nth-child(3),.as-root[data-page="messages"] table.as-table td:nth-child(3){width:70px;text-align:center!important}
+.as-root[data-page="messages"] table.as-table th:nth-child(4),.as-root[data-page="messages"] table.as-table td:nth-child(4){width:130px;text-align:left!important}
+.as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){width:80px;text-align:center!important}
+.as-root[data-page="messages"] table.as-table th:nth-child(6),.as-root[data-page="messages"] table.as-table td:nth-child(6){width:auto;text-align:left!important}
+.as-root[data-page="messages"] table.as-table th:nth-child(7),.as-root[data-page="messages"] table.as-table td:nth-child(7),
+.as-root[data-page="messages"] table.as-table th:nth-child(8),.as-root[data-page="messages"] table.as-table td:nth-child(8){width:78px;text-align:center!important}
+.as-root .as-dir-tag{display:inline-block;padding:1px 8px;border-radius:6px;background:#eef3ff;color:#2463eb;font-size:12px;white-space:nowrap}
