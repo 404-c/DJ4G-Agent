@@ -84,9 +84,13 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 /* 卡片排列规整：同一行等高、内容底对齐、按页面收敛列数 */
 .as-console .as-layout{align-items:start;align-content:start}
 .as-console .as-card{display:block}
-.as-console .as-root[data-page="connect"] .as-layout{grid-template-columns:repeat(2,minmax(0,1fr))}
-.as-console .as-root[data-page="bluetooth"] .as-layout{grid-template-columns:repeat(2,minmax(0,1fr))}
-.as-console .as-root[data-page="maintenance"] .as-layout{grid-template-columns:repeat(3,minmax(0,1fr))}
-@media(max-width:1100px){.as-console .as-root[data-page="maintenance"] .as-layout{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:820px){.as-console .as-layout{grid-template-columns:1fr!important}}
-.as-console .as-root[data-page="connect"] .as-card:last-child{grid-column:1/-1}
+
+/* 按页面定列数；两张卡的行不留半空，单卡整行铺满 */
+.as-root[data-page="connect"] .as-layout{grid-template-columns:repeat(2,minmax(0,1fr))}
+.as-root[data-page="bluetooth"] .as-layout{grid-template-columns:repeat(2,minmax(0,1fr))}
+.as-root[data-page="maintenance"] .as-layout{grid-template-columns:repeat(3,minmax(0,1fr))}
+.as-root[data-page="connect"] .as-layout > section:last-child{grid-column:1/-1}
+.as-root[data-page="bluetooth"] .as-layout > section:last-child{grid-column:1/-1}
+@media(max-width:1100px){.as-root[data-page="maintenance"] .as-layout{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:820px){.as-root[data-page] .as-layout{grid-template-columns:1fr}}
