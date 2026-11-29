@@ -64,7 +64,6 @@ func runCloudMedia() {
 	for {
 		// 100ms 轮询：凭据落盘后桥要尽快连 relay，原来 500ms 会让云端接通
 		// 白等最多半秒。
-		time.Sleep(100 * time.Millisecond)
 		c, err := readCreds(*credPath)
 		if err != nil || c.CallUUID == "" || c.Secret == "" {
 			continue
@@ -197,7 +196,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 		for _, status := range []string{"answer_ok", "pcm_listening", "active", "pcm_ready"} {
 			wsText(ws, status)
 			logger.Printf("sent %s", status)
-			time.Sleep(20 * time.Millisecond)
+			time.Sleep(5 * time.Millisecond)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -348,7 +347,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 
 	// 本地下行 → relay：先攒 3 帧（60ms）再按 20ms 匀速发，吸收 USB/网关抖动。
 	// 直接转发原始到达节奏时，个别窗口没帧会让 App 的抖动缓冲抽空（underruns）。
-	downCh := make(chan []byte, 32)
+	downCh := make(chan []byte, 2) // 40ms 上限：满则丢最旧，绝不累积
 	go func() {
 		buf := make([]byte, 320)
 		for {
@@ -381,7 +380,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 		defer ticker.Stop()
 		var last []byte
 		started := false
-		prebuffer := 3 // 60ms
+		prebuffer := 1 // 20ms：只等一帧，不额外制造延迟
 		for range ticker.C {
 			if !started {
 				if len(downCh) < prebuffer {

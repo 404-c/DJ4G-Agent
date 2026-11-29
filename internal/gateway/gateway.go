@@ -355,6 +355,9 @@ func (g *Gateway) ServePCM(ctx context.Context, c net.Conn) {
 	defer g.pcmSessions.Done()
 	g.event("pcm_connection")
 	defer c.Close()
+	if tcp, ok := c.(*net.TCPConn); ok {
+		_ = tcp.SetNoDelay(true)
+	}
 	c.SetDeadline(time.Now().Add(5 * time.Second))
 	reader := bufio.NewReaderSize(c, 4096)
 	line, err := reader.ReadSlice('\n')
