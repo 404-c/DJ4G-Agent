@@ -123,53 +123,12 @@ func startQDC507EarlyCapture(ctx context.Context) (io.ReadCloser, func(), error)
 		reader.Close()
 		return nil, nil, err
 	}
-	// 关键：QDC507 的 UAC 采集需要上行有数据流才会持续输出下行
-	// （只开采集时约 1.3-1.8 秒后 USB 等时流停住，表现为「响一声就没声」）。
-	// 早媒体是只收通道，但必须同时起播放进程并持续喂静音帧，
-	// 把下行 DSP/等时流撑住——自打回环与运营商提示音都栽在这里。
-	play := qdc507PlaybackCommand(ctx)
-	var playIn io.WriteCloser
-	if pin, perr := play.StdinPipe(); perr == nil {
-		// 设备可能刚被预热进程释放，重试几秒避免 Resource busy。
-		var startErr error
-		for try := 0; try < 10; try++ {
-			play = qdc507PlaybackCommand(ctx)
-			if startErr = play.Start(); startErr == nil {
-				playIn = pin
-				break
-			}
-			time.Sleep(150 * time.Millisecond)
-		}
-		if playIn == nil {
-			log.Printf("[early] playback start failed after retries: %v", startErr)
-		}
-		if playIn != nil {
-			go func(w io.WriteCloser, stop <-chan struct{}) {
-				defer w.Close()
-				ticker := time.NewTicker(20 * time.Millisecond)
-				defer ticker.Stop()
-				silence := make([]byte, 320)
-				for {
-					select {
-					case <-stop:
-						return
-					case <-ticker.C:
-						if _, werr := w.Write(silence); werr != nil {
-							return
-						}
-					}
-				}
-			}(playIn, ctx.Done())
-		}
-	}
-	log.Printf("[early] qdc507 capture started (uplink silence feeder: %v)", playIn != nil)
+	// 响铃阶段只开采集：实测此时打开播放设备会让 arecord 取不到数据
+	// （0 字节），运营商提示音必须靠纯采集。
+	log.Printf("[early] qdc507 capture started")
 	return reader, func() {
 		_ = capture.Process.Kill()
 		_, _ = capture.Process.Wait()
-		if playIn != nil {
-			_ = play.Process.Kill()
-			_, _ = play.Process.Wait()
-		}
 		log.Printf("[early] qdc507 capture stopped")
 	}, nil
 }
