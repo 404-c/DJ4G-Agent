@@ -1,0 +1,31 @@
+#!/bin/sh
+# 短信全文查看（LuCI 短信页调用的是 mu300dash 对象的 sms_show / sms_job）。
+# 数据来自本机 DJ4G-Agent：GET 127.0.0.1:8575/api/sms。
+JQ=/usr/bin/jq
+AGENT=http://127.0.0.1:8575
+
+case "$1" in
+list)
+	printf '%s\n' '{"sms_show":{"id":""},"sms_job":{}}'
+	;;
+call)
+	case "$2" in
+	sms_show)
+		IFS= read -r request
+		id=$(printf '%s' "$request" | $JQ -r '.id // ""' 2>/dev/null)
+		raw=$(wget -q -T 6 -O - "$AGENT/api/sms" 2>/dev/null)
+		[ -n "$raw" ] || raw='[]'
+		printf '%s' "$raw" | $JQ -c --arg id "$id" '
+			(if type=="array" then . else [] end)
+			| map(select((.delivery_id // "") == $id)) | .[0] // empty
+			| {ok:true, text: (((.sender // .peer // "未知号码")|tostring) + " · " + ((.timestamp // "")|tostring) + "\n---\n" + ((.content // "")|tostring))}' 2>/dev/null \
+			|| printf '%s\n' '{"ok":false}'
+		;;
+	sms_job)
+		printf '%s\n' '{"job":null}'
+		;;
+	*) printf '%s\n' '{"error":"unknown_method"}' ;;
+	esac
+	;;
+*) exit 1 ;;
+esac

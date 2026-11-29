@@ -12,7 +12,12 @@
           "updates_status",
           "device_read",
           "sms_list",
-          "sms_status"
+          "sms_status",
+          "sms_send"
+        ],
+        "mu300dash": [
+          "sms_show",
+          "sms_job"
         ]
       }
     },
@@ -30,13 +35,7 @@
           "start",
           "stop",
           "call_action",
-          "device_write",
-          "sms_send"
-        ],
-        "mu300dash": [
-          "sms_list",
-          "sms_show",
-          "sms_job"
+          "device_write"
         ]
       }
     }
