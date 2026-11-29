@@ -61,8 +61,6 @@ function volumeCard() {
 		E('p', { 'class': 'as-field-label' }, '我听对方（下行）'), dl, dlv,
 		E('p', { 'class': 'as-field-label' }, '对方听我（上行）'), ul, ulv,
 		E('div', { 'class': 'as-buttons' }, [E('button', { type: 'button', 'class': 'as-button as-primary', click: save }, '保存音量')]),
-		E('p', { 'class': 'as-field-label' }, '主题'),
-		appearance.controls(),
 		msg
 	]);
 }
@@ -73,7 +71,7 @@ return view.extend({
 		var root = panel.render(data);
 		var layout = root.querySelector('.as-layout');
 		if (layout) {
-			[clientsCard(), volumeCard()].forEach(function (card, i) {
+			[clientsCard(), volumeCard(), ui.card('页面外观', [appearance.controls()])].forEach(function (card, i) {
 				card.setAttribute('style', 'order:' + (5 + i) + ';grid-column:auto');
 				layout.appendChild(card);
 			});
