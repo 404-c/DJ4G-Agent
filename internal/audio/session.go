@@ -96,23 +96,32 @@ func (b *Bridge) Handle(ctx context.Context, c net.Conn) {
 		return
 	}
 	// 早期媒体（recvonly）与接通后的双向会话会短暂重叠：App 在接听时先关早媒体、
-	// 再建双向会话。这里最多等 2 秒让早媒体释放端点，直接拒绝会导致「接通没声音」。
+	// 再建双向会话。这里给早媒体最多 10 秒释放端点（期间会把过期的那一路直接
+	// 踢掉），直接拒绝会导致「接通没声音」。
 	acquired := b.busy.CompareAndSwap(false, true)
+	waited := time.Duration(0)
 	if !acquired {
-		deadline := time.Now().Add(6 * time.Second)
+		start := time.Now()
+		deadline := start.Add(10 * time.Second)
 		for time.Now().Before(deadline) {
+			// 早媒体在接听瞬间本应自行关闭。App/TCP 异常时它会一直占着端点，
+			// 网关侧 earlyStreamDone 也跟着不放，后续每一通都无声。早媒体已经
+			// 开了 8 秒说明振铃阶段早已结束，直接关掉它的连接（不碰管道生命周期）。
+			kickStaleEarly(8 * time.Second)
 			// 旧会话已经 5 秒没有上行数据：直接踢掉（App 断连残留）。
 			forceCloseStaleSession(5 * time.Second)
 			time.Sleep(50 * time.Millisecond)
 			if b.busy.CompareAndSwap(false, true) {
 				acquired = true
+				waited = time.Since(start)
 				break
 			}
 		}
-	}
-	if !acquired {
-		log.Printf("[pcm] rejected: session busy (early media still holding endpoint)")
-		return
+		if !acquired {
+			log.Printf("[pcm] rejected: session busy for %s (early media holding the endpoint)", time.Since(start).Round(100*time.Millisecond))
+			return
+		}
+		log.Printf("[pcm] session acquired the endpoint after %s", waited.Round(10*time.Millisecond))
 	}
 	log.Printf("[pcm] session accepted (busy)")
 	sessionRunning.Store(true)
@@ -446,6 +455,7 @@ func (b *Bridge) StartWatchdog() {
 			idle++
 			if idle >= 6 { // 30 秒无数据
 				log.Printf("[pcm] watchdog: releasing stuck audio endpoint")
+				kickStaleEarly(0)
 				forceCloseStaleSession(time.Millisecond)
 				b.busy.Store(false)
 				sessionRunning.Store(false)

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -391,11 +392,15 @@ func (g *Gateway) ServePCM(ctx context.Context, c net.Conn) {
 	earlyDone := g.earlyStreamDone
 	g.mu.Unlock()
 	if earlyDone != nil {
+		started := time.Now()
+		log.Printf("[pcm] duplex waiting for early media teardown")
 		select {
 		case <-earlyDone:
+			log.Printf("[pcm] early media torn down after %s", time.Since(started).Round(10*time.Millisecond))
 		case <-ctx.Done():
 			return
 		case <-time.After(18 * time.Second):
+			log.Printf("[pcm] early media teardown still pending after %s; dropping duplex", time.Since(started).Round(10*time.Millisecond))
 			return
 		}
 	}
@@ -403,6 +408,7 @@ func (g *Gateway) ServePCM(ctx context.Context, c net.Conn) {
 	if !g.reserveClientPCMLocked(owner) {
 		g.mu.Unlock()
 		g.event("pcm_busy")
+		log.Printf("[pcm] duplex rejected: pcm owned by another client")
 		return
 	}
 	g.mu.Unlock()

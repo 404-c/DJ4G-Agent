@@ -16,6 +16,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -213,7 +214,21 @@ func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufi
 	done := make(chan struct{})
 	g.earlyStreamDone = done
 	g.mu.Unlock()
-	defer func() { g.mu.Lock(); g.pcm = false; g.earlyStreamDone = nil; close(done); g.mu.Unlock() }()
+	// 端点预约的释放必须最先执行：接听的双向会话在 ServePCM 里等这个信号，
+	// 一旦被采集源的回收拖住，整通电话就没有声音。这里用 once 保证只放一次，
+	// 后面的 defer 再调用也不会重复关闭 channel。
+	var releaseOnce sync.Once
+	releaseReservation := func() {
+		releaseOnce.Do(func() {
+			g.mu.Lock()
+			g.pcm = false
+			g.earlyStreamDone = nil
+			close(done)
+			g.mu.Unlock()
+			log.Printf("[early] stream ended; reservation released")
+		})
+	}
+	defer releaseReservation()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	// Monitor even during backend startup. Any inbound bytes are a protocol
@@ -254,8 +269,18 @@ func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufi
 		log.Printf("[early] source open failed: %v", err)
 		return
 	}
-	// Close waits for ALSA teardown; the shared PCM reservation is released last.
-	defer source.Close()
+	// 客户端已断开：先交还端点预约（接听方可以立刻开始），采集源放到后台回收。
+	// 采集子进程卡在 USB 读里时 Close 会拖上数秒，绝不能让整条音频链路跟着等。
+	defer func() {
+		releaseReservation()
+		started := time.Now()
+		go func() {
+			_ = source.Close()
+			if d := time.Since(started); d > 200*time.Millisecond {
+				log.Printf("[early] source teardown took %s", d.Round(10*time.Millisecond))
+			}
+		}()
+	}()
 	sourceDone := make(chan struct{})
 	go func() {
 		select {

@@ -114,3 +114,46 @@ APNs 推送仍需 relay 持有该 App 签名团队的推送密钥。
 **验证**：空号 `12345678` 的早媒体下发帧主频 269Hz（人声基频）、连续 7.14 秒，App 听到清晰提示音。
 
 **遗留说明**：拨打本机号码在 VoLTE 下会接通自身形成回环啸叫（网络行为，随行号因路由不同未复现）。
+
+## 流量连续多通无声的根因与修复（2026-11-29 第二轮）
+
+**根因（日志实证，12:33:00 那一通）**
+
+```
+12:33:00 [early] reuse prewarmed capture     ← 早媒体接管预热
+12:33:02 audio: client ... closed            ← App 接听，关掉 recvonly 早媒体
+12:33:03 audio: TLS ok ...                   ← App 建双向 PCM（已到设备）
+12:33:10 audio: client ... closed            ← 用户挂断，整整 7 秒没有 [pcm] 日志
+12:33:14 [early] grant issued（没有 reuse）  ← 端点仍被上一路早媒体占着
+```
+
+`serveEarlyPCM` 的 defer 顺序是「先 `source.Close()`（等采集子进程退出），
+最后才 `close(earlyStreamDone)`」。采集进程被杀后偶尔卡在内核 USB 读里，
+`Wait()` 不返回 → `earlyStreamDone` 永远不关 → `ServePCM` 在接听时被卡最多 18 秒
+（超时后静默丢弃连接，App 只看到“没有声音”）；同时 `b.busy` 也没释放，
+后续每一通都开不出早媒体，只能重启 Agent 恢复。
+
+**修复**
+
+| 位置 | 改动 |
+| --- | --- |
+| `internal/audio/prewarm.go` | 新增 `waitCmd`：等服务退出最多 500ms，超时放弃等待（后台 goroutine 继续回收），不再让 USB 卡死拖住端点预约 |
+| `internal/audio/prewarm.go` | 回收前先关采集读端/播放写入端，子进程立刻 EPIPE/EOF 退出 |
+| `internal/audio/early_media.go` | `prewarmEarlyStream.Close()` 先关管道再 Wait；`earlyCaptureStream.Close()` 最多等 2 秒 |
+| `internal/gateway/early_media.go` | 先 `releaseReservation()`（关 `earlyStreamDone`），采集源改成后台回收 |
+| `internal/audio/session.go` | 双向会话等端点放宽到 10 秒；期间把已开 8 秒的早媒体直接踢掉（`kickStaleEarly`）；全局看门狗同样会踢 |
+
+**新增诊断日志**
+
+```
+[early] stream ended; reservation released
+[pcm] duplex waiting for early media teardown
+[pcm] early media torn down after 3ms
+[early] kicking stale early media (open 9.2s) to free the audio endpoint
+[pcm] session acquired the endpoint after 120ms
+[audio] child pid 1234 still alive after 500ms; abandoning wait
+```
+
+**验证步骤**：流量模式连续拨三通，每通接通后说话；设备端
+`logread | grep -E "\[pcm\]|\[early\]"` 应看到每通都有
+`duplex waiting → torn down after Xms → session accepted`，且 `torn down` 应在毫秒级。

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"strconv"
@@ -131,8 +132,9 @@ func StartQDC507Prewarm() error {
 	if !warmAlive(s) {
 		s.cancel()
 		_ = s.playIn.Close()
-		_ = s.capture.Wait()
-		_ = s.playback.Wait()
+		_ = s.capOut.Close()
+		waitCmd(s.capture, 500*time.Millisecond)
+		waitCmd(s.playback, 500*time.Millisecond)
 		return errors.New("prewarm processes exited during startup")
 	}
 	warm = s
@@ -174,6 +176,27 @@ func processRunning(p *os.Process) bool {
 	return true
 }
 
+// waitCmd 等子进程退出，最多等 d。
+// USB 端点上的采集/播放进程被杀后偶尔会卡在内核读里（D 状态），Wait 会一直
+// 不返回；如果音频端点的回收跟着一起等，接听会话和后续每一通都会无声，只能
+// 重启 Agent 恢复。超时就放弃等待——Wait 仍由后台 goroutine 负责回收，不会
+// 留下僵尸进程，而端点预约可以按时放出去。
+func waitCmd(cmd *exec.Cmd, d time.Duration) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
+		log.Printf("[audio] child pid %d still alive after %s; abandoning wait", cmd.Process.Pid, d)
+	}
+}
+
 // PrewarmReady 报告当前是否有可用的预热（不做路由探测，供守护轮询）。
 func PrewarmReady() bool {
 	warmMu.Lock()
@@ -209,8 +232,10 @@ func TakeQDC507Prewarm() (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.B
 	cleanup := func() {
 		s.cancel()
 		_ = s.playIn.Close()
-		_ = s.capture.Wait()
-		_ = s.playback.Wait()
+		// 关掉采集读端，阻塞在写/读的子进程立刻拿到 EPIPE/EOF 退出。
+		_ = s.capOut.Close()
+		waitCmd(s.capture, 500*time.Millisecond)
+		waitCmd(s.playback, 500*time.Millisecond)
 	}
 	return s.capOut, s.playIn, s.capErr, s.playErr, cleanup, true
 }
@@ -229,8 +254,9 @@ func closeWarmLocked() {
 	close(warm.stopFeed)
 	warm.cancel()
 	_ = warm.playIn.Close()
-	_ = warm.capture.Wait()
-	_ = warm.playback.Wait()
+	_ = warm.capOut.Close()
+	waitCmd(warm.capture, 500*time.Millisecond)
+	waitCmd(warm.playback, 500*time.Millisecond)
 	warm = nil
 }
 
