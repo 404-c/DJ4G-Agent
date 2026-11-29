@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -39,7 +40,25 @@ var guardADBBin = func() string {
 	return "/usr/bin/adb"
 }()
 
-var guardLogFile *os.File
+var (
+	guardLogFile *os.File
+	// lastRouteRebuild 记录最近一次模块语音路由重建时间：拨号前已重建过，
+	// 守护在随后的拔号阶段不应再重建，否则会打断 App 刚建立的早媒体音频。
+	lastRouteRebuild time.Time
+	guardRebuildMu   sync.Mutex
+)
+
+func markRouteRebuilt() {
+	guardRebuildMu.Lock()
+	lastRouteRebuild = time.Now()
+	guardRebuildMu.Unlock()
+}
+
+func routeRebuiltRecently(window time.Duration) bool {
+	guardRebuildMu.Lock()
+	defer guardRebuildMu.Unlock()
+	return !lastRouteRebuild.IsZero() && time.Since(lastRouteRebuild) < window
+}
 
 func guardLog(format string, args ...any) {
 	msg := fmt.Sprintf("%s %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, args...))
@@ -189,6 +208,7 @@ func guardRebuildFast() bool {
 	if !guardRouteReady() {
 		guardLog("fast rebuild: route check deferred (adbd hidden by f_audio)")
 	}
+	markRouteRebuilt()
 	return true
 }
 
@@ -255,7 +275,8 @@ func runGuard() {
 		if id != "" && id != armed {
 			// 音频会话（含早媒体/预热被消费）进行中：不能重建模块路由，
 			// 否则 mavo-pcm-bridge 重启会打断正在播放的提示音/通话音频。
-			if audio.SessionActive() {
+			// 另外拨号前刚重建过（5 秒内）也不再重建，避免打断刚建立的早媒体。
+			if audio.SessionActive() || routeRebuiltRecently(5*time.Second) {
 				armed = id
 				continue
 			}
