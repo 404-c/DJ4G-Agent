@@ -196,3 +196,8 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 .as-root[data-page="messages"] table.as-table th:nth-child(4),.as-root[data-page="messages"] table.as-table td:nth-child(4){width:80px!important}
 .as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){width:auto!important;text-align:left!important;white-space:nowrap}
 .as-root[data-page="messages"] table.as-table td:nth-child(5) audio{min-width:280px;height:34px}
+/* 录音表格：号码列留足空间，试听列固定，恢复合并播放器+展开音轨 */
+.as-root[data-page="messages"] table.as-table th:nth-child(3),.as-root[data-page="messages"] table.as-table td:nth-child(3){width:180px!important;text-align:center!important}
+.as-root[data-page="messages"] table.as-table th:nth-child(4),.as-root[data-page="messages"] table.as-table td:nth-child(4){width:90px!important;text-align:center!important}
+.as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){width:auto!important;text-align:left!important}
+.as-root[data-page="messages"] table.as-table td:nth-child(5) audio{min-width:240px;height:34px}
