@@ -78,10 +78,22 @@ return view.extend({
 		var root = panel.render(data);
 		var layout = root.querySelector('.as-layout');
 		if (layout) {
-			[clientsCard(), volumeCard(), appearance.controls()].forEach(function (card, i) {
-				card.setAttribute('style', 'order:' + (5 + i) + ';grid-column:' + (i === 0 ? '1;grid-row:4' : (i === 1 ? '2;grid-row:2' : '2;grid-row:3')) + '');
-				layout.appendChild(card);
+			layout.appendChild(clientsCard());
+			layout.appendChild(volumeCard());
+			layout.appendChild(appearance.controls());
+			var title = function (s) { return String(((s.querySelector('h3') || {}).textContent || '')).trim(); };
+			var leftCol = E('div', { 'class': 'as-col' }), rightCol = E('div', { 'class': 'as-col' });
+			var rightTitles = ['设备状态', '通话声音', '页面外观'];
+			var sections = Array.prototype.slice.call(layout.querySelectorAll('section'));
+			sections.forEach(function (s) {
+				if (rightTitles.indexOf(title(s)) >= 0) rightCol.appendChild(s);
+				else leftCol.appendChild(s);
 			});
+			[leftCol, rightCol].forEach(function (col) {
+				Array.prototype.forEach.call(col.children, function (s, i) { s.style.order = String(i + 1); });
+			});
+			layout.classList.add('as-masonry');
+			layout.replaceChildren(leftCol, rightCol);
 		}
 		return root;
 	},
