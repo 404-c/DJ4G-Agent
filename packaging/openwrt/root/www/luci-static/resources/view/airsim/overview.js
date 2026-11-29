@@ -74,7 +74,7 @@ return view.extend({
 		var layout = root.querySelector('.as-layout');
 		if (layout) {
 			[clientsCard(), volumeCard()].forEach(function (card, i) {
-				card.setAttribute('style', 'order:' + (5 + i) + ';grid-column:1/-1');
+				card.setAttribute('style', 'order:' + (5 + i) + ';grid-column:auto');
 				layout.appendChild(card);
 			});
 		}
