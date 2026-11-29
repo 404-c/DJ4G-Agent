@@ -25,7 +25,10 @@ status_json() {
 	payload=$(fetch 5 "$ADMIN/status")
 	alive=$(service_alive)
 	if [ -n "$payload" ] && printf '%s' "$payload" | $JQ -e . >/dev/null 2>&1; then
-		printf '%s' "$payload" | $JQ -c --argjson alive "$alive" '. + {service_alive:$alive}'
+		# relay.command_connected 用实时推送通道的健康度推导，供「连接」页直接展示。
+		printf '%s' "$payload" | $JQ -c --argjson alive "$alive" '. as $d
+			| ($d + {service_alive:$alive})
+			| .relay = (($d.relay // {}) + {command_connected: (((($d.relay // {}).call_push_ready // false) and ((($d.relay // {}).message_push_ready // true) != false)) // false)})'
 	else
 		printf '{"running":false,"service_alive":%s}\n' "$alive"
 	fi

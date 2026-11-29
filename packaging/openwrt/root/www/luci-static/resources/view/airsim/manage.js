@@ -41,7 +41,7 @@ function relayDescription(s) {
  if (r.management_blocked) return '管理策略阻止云端连接，请检查设置';
  if (r.cloud_enabled === false) return '配对配置未启用云端 · 请在客户端启用并重新配对';
  if (r.last_error) return 'Relay 最近请求异常 · 不代表局域网通话不可用';
- if (r.command_connected) return '云端命令通道已连接 · 通话音频仍需实际验证';
+ if (r.command_connected) return '云端命令通道已连接' + (r.relay_url ? '（' + r.relay_url + '）' : '') + ' · 通话音频仍需实际验证';
  return r.configured ? 'Relay 已配置 · 尚未确认实时命令通道连接' : '尚未配置云端配对资料';
 }
 
