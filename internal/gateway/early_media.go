@@ -177,15 +177,23 @@ func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufi
 	if !g.earlyLeaseValid(owner, call, session, expiry, true) || g.checkEarly(parent, owner, call) != 200 {
 		return
 	}
-	g.mu.Lock()
-	if !g.reserveClientPCMLocked(strings.TrimPrefix(owner, "wlan:")) {
-		g.mu.Unlock()
-		return
+	// tee 版早媒体（订阅会话下行帧）不占用音频端点，不能抢 PCM 预约，
+	// 否则 App 的常规 PCM 会话会被拒绝（整通无声）。
+	independent := false
+	if eb, ok := g.earlyBackend.(interface{ EndpointIndependent() bool }); ok {
+		independent = eb.EndpointIndependent()
 	}
-	done := make(chan struct{})
-	g.earlyStreamDone = done
-	g.mu.Unlock()
-	defer func() { g.mu.Lock(); g.pcm = false; g.earlyStreamDone = nil; close(done); g.mu.Unlock() }()
+	if !independent {
+		g.mu.Lock()
+		if !g.reserveClientPCMLocked(strings.TrimPrefix(owner, "wlan:")) {
+			g.mu.Unlock()
+			return
+		}
+		done := make(chan struct{})
+		g.earlyStreamDone = done
+		g.mu.Unlock()
+		defer func() { g.mu.Lock(); g.pcm = false; g.earlyStreamDone = nil; close(done); g.mu.Unlock() }()
+	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	// Monitor even during backend startup. Any inbound bytes are a protocol
