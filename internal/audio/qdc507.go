@@ -318,6 +318,8 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 				}
 				return
 			}
+			// 下行软限幅：运营商音频经常顶到满刻度，先压掉削波再送出去。
+			b.DownlinkLimited.Add(limitDownlink(frame))
 			c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			if e := writeFull(c, frame); e != nil {
 				failures <- e

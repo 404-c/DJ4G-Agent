@@ -264,6 +264,7 @@ func (b *Bridge) serve(parent context.Context, c net.Conn, r io.Reader, selfTest
 			}
 			frame := d.Convert(raw)
 			b.DownlinkLimited.Add(downGain.apply(frame))
+			b.DownlinkLimited.Add(limitDownlink(frame))
 			c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			if e := writeFull(c, frame); e != nil {
 				failures <- e

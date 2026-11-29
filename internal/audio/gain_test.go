@@ -149,6 +149,8 @@ func TestEarlyMediaGainMatchesDuplexDownlink(t *testing.T) {
 		}
 		want := NewDownsampler().Convert(raw)
 		limited := newPCMGain(db, 8000).apply(want)
+		// 下行现在还多一道软限幅（压掉运营商音频的满刻度削波）。
+		limited += limitDownlink(want)
 		if !bytes.Equal(got, want) || b.DownlinkLimited.Load() != limited || b.UplinkLimited.Load() != 0 {
 			t.Fatal("early media differs from duplex downlink or applied uplink gain")
 		}

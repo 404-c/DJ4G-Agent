@@ -39,6 +39,7 @@ func main() {
 	go runCloudMedia()
 	go cloudagent.Run()
 	go runGuard()
+	go runRecordingRetention()
 	gatewayd.Run(os.Args[1:])
 }
 

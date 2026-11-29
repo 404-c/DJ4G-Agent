@@ -157,3 +157,18 @@ APNs 推送仍需 relay 持有该 App 签名团队的推送密钥。
 **验证步骤**：流量模式连续拨三通，每通接通后说话；设备端
 `logread | grep -E "\[pcm\]|\[early\]"` 应看到每通都有
 `duplex waiting → torn down after Xms → session accepted`，且 `torn down` 应在毫秒级。
+
+## 下行削波与录音保留（2026-11-29 第三轮）
+
+**问题**：录音实测下行有 0.07%~1.7% 的样本贴在 32767，硬削波听感发毛；而且
+`--pcm-downlink-gain-db` 在 qdc507 生产路径上根本没被调用（`ConfigureGain` 只在
+旧 gatewayd 里用），所以下拉增益一直是摆设。
+
+**修复**：`internal/audio/limiter.go` 软限幅，接在三条下行链路（qdc507 双向、
+早媒体、旧会话）写出的最后一步：拐点 -2.5 dBFS、上限 -0.5 dBFS，无记忆曲线，
+不加前瞻/缓冲，接通延迟不变。实测同两段录音：削波 0.07%/0.14% → 0%，峰值
+32767 → 30070，只有 ~1.1% 的样本被压。
+
+**录音保留**：`recordings_retention.go` 每 6 小时回收 `/opt/airsim/recordings`
+里 `cloud-*` / `call-*` 的文件：超过 30 天删，总量超 20GB 从最旧的删；10 分钟内
+修改过的（正在写）一律不动。可用 `AIRSIM_RECORDING_DAYS` / `AIRSIM_RECORDING_MAX_GB` 覆盖。

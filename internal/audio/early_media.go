@@ -132,6 +132,7 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 			}
 			frame := down.Convert(raw)
 			b.DownlinkLimited.Add(downGain.apply(frame))
+			b.DownlinkLimited.Add(limitDownlink(frame))
 			if err = writeFull(w, frame); err != nil {
 				return
 			}
