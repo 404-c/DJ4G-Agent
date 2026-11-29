@@ -914,6 +914,12 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 		_, _ = s.hc.at("AT+CHUP", 5000)
 		time.Sleep(400 * time.Millisecond)
 	}
+	// hideck 的顺序：先建立模块语音路由并预热音频，再下发 VOICEDial。
+	// 路由/采集晚于拨号创建时，VoLTE 媒体会落在未初始化的通路上（杂音）。
+	if !guardRouteReady() {
+		guardRebuildFast()
+	}
+	guardPOST(guardPrewarm + "/prewarm")
 	// 优先 QMI VoLTE 拨号（接通前就有媒体，运营商提示音可听）；失败回退 ATD。
 	dialed := false
 	if _, qerr := qmiDial(number); qerr == nil {
