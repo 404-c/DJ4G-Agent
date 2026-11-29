@@ -36,12 +36,11 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 	if !b.busy.CompareAndSwap(false, true) {
 		return nil, errors.New("audio already owned")
 	}
-	// 早媒体采集也占用音频端点：先回收守护预热（它已占用 ALSA 设备，
-	// 早媒体再开 arecord/aplay 会 Resource busy → 音频断续/杂音），
-	// 并告诉守护在早媒体期间别再预热。
-	StopQDC507Prewarm()
+	// 早媒体采集也占用音频端点：先置位（阻止守护在这两步之间补预热），
+	// 再回收已有预热，最后才开自己的 arecord/aplay。
 	sessionRunning.Store(true)
 	defer sessionRunning.Store(false)
+	StopQDC507Prewarm()
 	downGain, _ := b.streamGains()
 	ctx, cancel := context.WithCancel(parent)
 	r, w := io.Pipe()
@@ -130,8 +129,20 @@ func startQDC507EarlyCapture(ctx context.Context) (io.ReadCloser, func(), error)
 	play := qdc507PlaybackCommand(ctx)
 	var playIn io.WriteCloser
 	if pin, perr := play.StdinPipe(); perr == nil {
-		if perr = play.Start(); perr == nil {
-			playIn = pin
+		// 设备可能刚被预热进程释放，重试几秒避免 Resource busy。
+		var startErr error
+		for try := 0; try < 10; try++ {
+			play = qdc507PlaybackCommand(ctx)
+			if startErr = play.Start(); startErr == nil {
+				playIn = pin
+				break
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		if playIn == nil {
+			log.Printf("[early] playback start failed after retries: %v", startErr)
+		}
+		if playIn != nil {
 			go func(w io.WriteCloser, stop <-chan struct{}) {
 				defer w.Close()
 				ticker := time.NewTicker(20 * time.Millisecond)

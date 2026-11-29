@@ -1237,10 +1237,13 @@ func runVoiceServer(listen, phone string) {
 				continue
 			}
 			if c.Direction == "outgoing" && (c.State == "dialing" || c.State == "alerting" || c.State == "ringing") {
-				// 早媒体（运营商提示音）诊断期：先开放授权，服务端逐点记录
-				// 握手/租约/首帧，定位 App 侧为何无声。
-				vWriteJSON(w, 200, map[string]any{
-					"call_id": callID, "native_early_media": true, "state": c.State,
+				// 实测结论：QDC507 在接通（信令 active）前不会把运营商音频
+				// 送到 UAC 采集口（原始采集为全零/底噪），因此早媒体通道
+				// 拿不到真正的提示音；继续开放只会播底噪（“有节奏的杂音”）。
+				// 关闭早媒体，让 App 只走接通后的常规 PCM。
+				vWriteJSON(w, 410, map[string]any{
+					"call_id": callID, "native_early_media": false, "state": c.State,
+					"error": "qdc507 does not route pre-answer audio",
 				})
 				return
 			}
