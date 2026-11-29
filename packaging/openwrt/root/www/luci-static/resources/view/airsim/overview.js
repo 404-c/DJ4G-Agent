@@ -72,7 +72,7 @@ return view.extend({
 		var layout = root.querySelector('.as-layout');
 		if (layout) {
 			[clientsCard(), volumeCard(), appearance.controls()].forEach(function (card, i) {
-				card.setAttribute('style', 'order:' + (5 + i) + ';grid-column:' + (i === 0 ? 1 : 2));
+				card.setAttribute('style', 'order:' + (5 + i) + ';grid-column:' + (i === 0 ? '1;grid-row:4' : (i === 1 ? '2;grid-row:2' : '2;grid-row:3')) + '');
 				layout.appendChild(card);
 			});
 		}
