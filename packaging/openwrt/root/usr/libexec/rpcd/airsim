@@ -84,20 +84,24 @@ call)
 		dir=/opt/airsim/recordings
 		token=$(cat /opt/airsim/data/recordings.token 2>/dev/null)
 		if [ ! -d "$dir" ]; then printf '{"ok":true,"files":[],"total":0,"base":"http://192.168.31.1:8790","token":"%s"}\n' "$token"; exit 0; fi
-		for f in "$dir"/*.wav; do
-			[ -f "$f" ] || continue
-			n=$(basename "$f")
+		find "$dir" -maxdepth 2 -name '*.wav' 2>/dev/null | while IFS= read -r f; do
+			rel=${f#$dir/}
 			size=$(stat -c %s "$f" 2>/dev/null || echo 0)
 			mt=$(stat -c %Y "$f" 2>/dev/null || echo 0)
-			printf '%s\t%s\t%s\n' "$n" "$size" "$mt"
+			printf '%s\t%s\t%s\n' "$rel" "$size" "$mt"
 		done | $JQ -R -s --arg base "http://192.168.31.1:8790" --arg token "$token" 'split("\n") | map(select(length>0) | split("\t") | {name:.[0], size:(.[1]|tonumber), mtime:(.[2]|tonumber), duration_s:((.[1]|tonumber)/32000|floor)}) | sort_by(-.mtime) | {ok:true, files:., total:(map(.size)|add // 0), base:$base, token:$token}' 2>/dev/null \
 			|| printf '%s\n' '{"ok":true,"files":[],"total":0}'
 		;;
 	recordings_delete)
 		IFS= read -r request
 		name=$(printf '%s' "$request" | $JQ -r '.name // ""' 2>/dev/null)
-		case "$name" in ''|*/*|*..*|*[!0-9a-zA-Z._-]*) printf '%s\n' '{"error":"无效录音文件名"}'; exit 0 ;; esac
-		case "$name" in cloud-*|call-*) ;; *) printf '%s\n' '{"error":"拒绝删除非录音文件"}'; exit 0 ;; esac
+		case "$name" in
+			cloud-*.wav|call-*.wav) ;;
+			[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/cloud-*.wav) ;;
+			[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/call-*.wav) ;;
+			*) printf '%s\n' '{"error":"拒绝删除非录音文件"}'; exit 0 ;;
+		esac
+		case "$name" in *..*|*' '*) printf '%s\n' '{"error":"无效录音文件名"}'; exit 0 ;; esac
 		if rm -f "/opt/airsim/recordings/$name"; then printf '%s\n' '{"ok":true}'; else printf '%s\n' '{"error":"删除失败"}'; fi
 		;;
 	sms_delete)
