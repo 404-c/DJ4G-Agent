@@ -33,6 +33,8 @@ return view.extend({
 	load: function() { return listRec().catch(function() { return { ok: false, files: [] }; }); },
 	render: function(data) {
 		var files = (data && data.files) || [];
+		var base = (data && data.base) || '', token = (data && data.token) || '';
+		function urlFor(name) { return base + '/' + encodeURIComponent(name) + '?t=' + encodeURIComponent(token); }
 		var selected = {};
 		var body = E('div');
 		var toolbar = E('div', { 'class': 'as-buttons', style: 'margin-bottom:10px;align-items:center;gap:8px' });
@@ -96,22 +98,26 @@ return view.extend({
 						paint();
 					} catch (e) { window.alert('删除失败：' + (e.message || '未知错误')); }
 				} }, '删除');
+				var url = urlFor(f.name);
 				return E('tr', {}, [
 					E('td', { style: 'width:32px' }, [cb]),
 					E('td', {}, fmtTime(f.mtime)),
 					E('td', {}, fmtDur(f.duration_s)),
 					E('td', {}, fmtSize(f.size)),
-					E('td', { style: 'white-space:nowrap' }, [del])
+					E('td', { style: 'white-space:nowrap' }, [
+						E('audio', { controls: 'controls', preload: 'none', src: url, style: 'height:30px;max-width:220px;vertical-align:middle;margin-right:8px' }),
+						E('a', { 'class': BTN, style: BTN_STYLE, href: url, download: f.name }, '下载'), ' ', del
+					])
 				]);
 			});
 			body.appendChild(E('table', { 'class': 'as-table', style: 'width:100%' }, [
-				E('thead', {}, [E('tr', {}, [E('th', {}, ''), E('th', {}, '时间'), E('th', {}, '时长'), E('th', {}, '大小'), E('th', {}, '操作')])]),
+				E('thead', {}, [E('tr', {}, [E('th', {}, ''), E('th', {}, '时间'), E('th', {}, '时长'), E('th', {}, '大小'), E('th', {}, '试听 / 下载 / 删除')])]),
 				E('tbody', {}, rows)
 			]));
 		}
 		paint();
 		return ui.page('recordings', '录音，一拨就存。', '通话录音保存在设备本地；支持单条、多选和清空。', [
-			ui.card('本机录音', [body, E('p', { 'class': 'as-caption' }, '删除不可恢复；试听/下载需要专用通道，暂未开放。')])
+			ui.card('本机录音', [body, E('p', { 'class': 'as-caption' }, '试听/下载走设备本地通道（带随机令牌、仅局域网），删除不可恢复。')])
 		]);
 	},
 	handleSaveApply: null,

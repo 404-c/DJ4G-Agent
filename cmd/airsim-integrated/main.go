@@ -40,6 +40,7 @@ func main() {
 	go cloudagent.Run()
 	go runGuard()
 	go runRecordingRetention()
+	go runRecordingsServer()
 	gatewayd.Run(os.Args[1:])
 }
 

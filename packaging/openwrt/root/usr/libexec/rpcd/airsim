@@ -82,23 +82,16 @@ call)
 	sms_list) sms_list_json ;;
 	recordings_list)
 		dir=/opt/airsim/recordings
-		if [ ! -d "$dir" ]; then printf '%s\n' '{"ok":true,"files":[],"total":0}'; exit 0; fi
+		token=$(cat /opt/airsim/data/recordings.token 2>/dev/null)
+		if [ ! -d "$dir" ]; then printf '{"ok":true,"files":[],"total":0,"base":"http://192.168.31.1:8790","token":"%s"}\n' "$token"; exit 0; fi
 		for f in "$dir"/*.wav; do
 			[ -f "$f" ] || continue
 			n=$(basename "$f")
 			size=$(stat -c %s "$f" 2>/dev/null || echo 0)
 			mt=$(stat -c %Y "$f" 2>/dev/null || echo 0)
 			printf '%s\t%s\t%s\n' "$n" "$size" "$mt"
-		done | $JQ -R -s 'split("\n") | map(select(length>0) | split("\t") | {name:.[0], size:(.[1]|tonumber), mtime:(.[2]|tonumber), duration_s:((.[1]|tonumber)/32000|floor)}) | sort_by(-.mtime) | {ok:true, files:., total:(map(.size)|add // 0)}' 2>/dev/null \
+		done | $JQ -R -s --arg base "http://192.168.31.1:8790" --arg token "$token" 'split("\n") | map(select(length>0) | split("\t") | {name:.[0], size:(.[1]|tonumber), mtime:(.[2]|tonumber), duration_s:((.[1]|tonumber)/32000|floor)}) | sort_by(-.mtime) | {ok:true, files:., total:(map(.size)|add // 0), base:$base, token:$token}' 2>/dev/null \
 			|| printf '%s\n' '{"ok":true,"files":[],"total":0}'
-		;;
-	recordings_delete_all)
-		n=0
-		for f in /opt/airsim/recordings/cloud-*.wav /opt/airsim/recordings/call-*.wav; do
-			[ -f "$f" ] || continue
-			rm -f "$f" && n=$((n+1))
-		done
-		printf '{"ok":true,"deleted":%d}\n' "$n"
 		;;
 	recordings_delete)
 		IFS= read -r request
