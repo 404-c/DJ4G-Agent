@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -72,11 +71,6 @@ func StartQDC507Prewarm() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	capCmd := qdc507CaptureCommand(ctx)
 	capOut, err := capCmd.StdoutPipe()
-	// 预热期间没有消费者，64KB 管道会积压约 4 秒旧音频；早媒体接管时
-	// 先播这段旧数据，听感就是提示音变成杂音。压到 1 页（≈256ms）。
-	if f, ok := capOut.(*os.File); ok {
-		_, _, _ = syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), 1031 /* F_SETPIPE_SZ */, 4096)
-	}
 	if err != nil {
 		cancel()
 		return err
