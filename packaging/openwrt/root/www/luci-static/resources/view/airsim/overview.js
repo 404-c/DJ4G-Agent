@@ -40,13 +40,16 @@ function volumeCard() {
 	var ul = E('input', { type: 'range', min: '0', max: '12', step: '1', value: '0', style: 'width:100%' });
 	var dlv = E('output', {}, '0 dB'), ulv = E('output', {}, '0 dB');
 	var msg = E('p', { 'class': 'as-caption' }, '读取中…');
+	var nowLine = E('p', { 'class': 'as-caption' }, '当前生效：读取中…');
 	dl.oninput = function () { dlv.textContent = dl.value + ' dB'; };
 	ul.oninput = function () { ulv.textContent = ul.value + ' dB'; };
 	async function load() {
 		try {
 			var r = await read('pcm_gain');
 			if (r && r.settings) { dl.value = r.settings.downlink_gain_db; ul.value = r.settings.uplink_gain_db; }
-			dlv.textContent = dl.value + ' dB'; ulv.textContent = ul.value + ' dB'; msg.textContent = '已读取设备音量。';
+			dlv.textContent = dl.value + ' dB'; ulv.textContent = ul.value + ' dB';
+			nowLine.textContent = '当前生效：下行 +' + dl.value + ' dB / 上行 +' + ul.value + ' dB。';
+			msg.textContent = '已读取设备音量。';
 		} catch (e) { msg.textContent = '读取失败：' + (e.message || '未知'); }
 	}
 	async function save() {
@@ -54,6 +57,7 @@ function volumeCard() {
 		try {
 			var r = await write('pcm_gain_save', { payload: JSON.stringify({ downlink_gain_db: Number(dl.value), uplink_gain_db: Number(ul.value) }) });
 			msg.textContent = (r && r.message) || '已保存';
+			nowLine.textContent = '当前生效：下行 +' + dl.value + ' dB / 上行 +' + ul.value + ' dB（重启后应用）。';
 		} catch (e) { msg.textContent = '保存失败：' + (e.message || '未知'); }
 	}
 	load();
@@ -61,6 +65,9 @@ function volumeCard() {
 		E('p', { 'class': 'as-field-label' }, '我听对方（下行）'), dl, dlv,
 		E('p', { 'class': 'as-field-label' }, '对方听我（上行）'), ul, ulv,
 		E('div', { 'class': 'as-buttons' }, [E('button', { type: 'button', 'class': 'as-button as-primary', click: save }, '保存音量')]),
+		nowLine,
+		E('p', { 'class': 'as-caption' }, '保存后自动重启电话网关（约 10 秒）立即生效；通话中保存则下一通生效。'),
+		E('p', { 'class': 'as-caption' }, '下行影响你听对方（含运营商提示音），上行影响对方听你。'),
 		msg
 	]);
 }
