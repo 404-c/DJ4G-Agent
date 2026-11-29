@@ -89,8 +89,12 @@ return view.extend({
 				if (rightTitles.indexOf(title(s)) >= 0) rightCol.appendChild(s);
 				else leftCol.appendChild(s);
 			});
+			layout.style.display = 'flex';
+			layout.style.gap = '16px';
+			layout.style.alignItems = 'flex-start';
 			[leftCol, rightCol].forEach(function (col) {
-				col.style.flex = '1 1 0';
+				col.style.flex = '0 0 calc(50% - 8px)';
+				col.style.width = 'calc(50% - 8px)';
 				col.style.minWidth = '0';
 				col.style.display = 'flex';
 				col.style.flexDirection = 'column';
