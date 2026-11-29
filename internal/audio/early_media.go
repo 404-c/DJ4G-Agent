@@ -2,6 +2,7 @@ package audio
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"log"
@@ -224,6 +225,38 @@ func startMU300EarlyCapture(ctx context.Context) (io.ReadCloser, func(), error) 
 		return nil, nil, err
 	}
 	return reader, func() { _ = capture.Wait(); stop() }, nil
+}
+
+// sanitizeEarlyFrame 把疑似“未初始化采集”的满幅噪声帧替换为静音。
+// 判据：超过半数样本接近满刻度（数字削波噪声），正常运营商提示音不会这样。
+func sanitizeEarlyFrame(b []byte) {
+	if len(b) < 2 {
+		return
+	}
+	loud, total := 0, 0
+	for i := 0; i+1 < len(b); i += 2 {
+		v := int16(binary.LittleEndian.Uint16(b[i:]))
+		if v < 0 {
+			v = -v
+		}
+		total++
+		if v >= 28000 {
+			loud++
+		}
+	}
+	if total > 0 && loud*2 > total {
+		for i := range b {
+			b[i] = 0
+		}
+	}
+}
+
+func (s *prewarmEarlyStream) Read(p []byte) (int, error) {
+	n, err := s.ReadCloser.Read(p)
+	if n > 0 {
+		sanitizeEarlyFrame(p[:n])
+	}
+	return n, err
 }
 
 // prewarmEarlyStream 复用拨号前预热的管道：读采集、喂静音保持通路。
