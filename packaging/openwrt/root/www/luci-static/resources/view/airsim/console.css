@@ -188,3 +188,6 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 /* 试听列再加宽，确保 Safari 显示完整时间轴 */
 .as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){width:400px!important}
 .as-root[data-page="messages"] table.as-table td:nth-child(5) audio{min-width:260px;height:34px}
+/* 录音试听列：自绘播放器，列宽收窄 */
+.as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){width:300px!important}
+.as-root[data-page="messages"] table.as-table td:nth-child(5) input[type=range]{accent-color:#3b82f6}
