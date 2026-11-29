@@ -60,7 +60,11 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 			}
 		}()
 		log.Printf("[early] reuse prewarmed capture")
-		return &prewarmEarlyStream{ReadCloser: preOut, preIn: preIn, cleanup: preCleanup, stop: stopFeed, cancel: func() {}}, nil
+		release := func() {
+			b.busy.Store(false)
+			sessionRunning.Store(false)
+		}
+		return &prewarmEarlyStream{ReadCloser: preOut, preIn: preIn, cleanup: preCleanup, stop: stopFeed, cancel: func() {}, release: release}, nil
 	}
 	StopQDC507Prewarm()
 	downGain, _ := b.streamGains()
@@ -202,6 +206,7 @@ type prewarmEarlyStream struct {
 	cleanup func()
 	stop    chan struct{}
 	cancel  func()
+	release func()
 }
 
 func (s *prewarmEarlyStream) Close() error {
@@ -214,5 +219,9 @@ func (s *prewarmEarlyStream) Close() error {
 	if s.cleanup != nil {
 		s.cleanup()
 	}
-	return s.ReadCloser.Close()
+	err := s.ReadCloser.Close()
+	if s.release != nil {
+		s.release()
+	}
+	return err
 }
