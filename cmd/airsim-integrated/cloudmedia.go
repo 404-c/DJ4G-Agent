@@ -172,27 +172,27 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 		}
 	}()
 
-	// 先等这通电话真正被接听：airsimd 的 PCM 会话是独占的，
-	// 响铃阶段就抢连接会卡在路由检查里，把后面的接听挡在门外。
-	if !waitAnswered(c.CallID, logger) {
-		return errors.New("call ended before answer")
-	}
 	if !bridgeShouldTakePCM(c.CallID, logger) {
 		return nil
 	}
-	// 云端接听：立刻告诉 App「设备已接听」，避免它音频未就绪就挂断。
-	// 原版 agent 的里程碑顺序：answer_ok → pcm_listening → active → pcm_ready → pcm_first_frame。
-	// App 的云端状态机按这个序列推进，缺了中间几帧会一直停在「正在呼叫·尚未接通」。
-	// 帧之间留 20ms 间隔并逐条打日志：之前四条几乎同时写入，relay 只把第一条
-	// answer_ok 转给了 App，后面的状态帧丢失，App 就一直卡在未接通。
-	for _, status := range []string{"answer_ok", "pcm_listening", "active", "pcm_ready"} {
-		wsText(ws, status)
-		logger.Printf("sent %s", status)
-		time.Sleep(20 * time.Millisecond)
+	// 呼出：不等接听就开始送媒体——运营商提示音（关机/空号/通话中）在
+	// 振铃阶段就存在，App 的云端会话支持接收并播放。里程碑等真正接通再发。
+	outgoing := localCallOutgoing(c.CallID)
+	if outgoing {
+		logger.Printf("outgoing call: streaming early media before answer")
+		go sendMilestonesWhenAnswered(c.CallID, ws, logger)
+	} else {
+		// 来电：必须等接听后才送媒体（否则会把主叫声音提前播给对方）。
+		if !waitAnswered(c.CallID, logger) {
+			return errors.New("call ended before answer")
+		}
+		for _, status := range []string{"answer_ok", "pcm_listening", "active", "pcm_ready"} {
+			wsText(ws, status)
+			logger.Printf("sent %s", status)
+			time.Sleep(20 * time.Millisecond)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	// 语音路由在响铃阶段已由预热稳定；这里只需给 mavo 桥 300ms 过渡。
-	// 原来固定等 2.5 秒，会让 PCM 晚 3 秒才开始，App 的抖动队列把开头整段丢掉。
-	time.Sleep(100 * time.Millisecond)
 	// App 可能在这段时间里才完成 host/register，连 PCM 前再确认一次归属。
 	if !bridgeShouldTakePCM(c.CallID, logger) {
 		return nil
@@ -222,19 +222,21 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	// 里程碑帧可能被 relay 丢掉，或 App 的 media peer 在帧发出后才建立
 	// （来电接听时 PEER_CONNECTED/OWNER_CLAIMED 晚于首轮帧）。PCM 就绪后
 	// 连续 3 秒每 250ms 重发整组里程碑（幂等），确保新 peer 一定拿到完整序列。
-	go func() {
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			time.Sleep(250 * time.Millisecond)
-			for _, m := range []string{"answer_ok", "pcm_listening", "active", "pcm_ready"} {
-				wsText(ws, m)
-				time.Sleep(20 * time.Millisecond)
+	if !outgoing {
+		go func() {
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				time.Sleep(250 * time.Millisecond)
+				for _, m := range []string{"answer_ok", "pcm_listening", "active", "pcm_ready"} {
+					wsText(ws, m)
+					time.Sleep(20 * time.Millisecond)
+				}
+				if downlinkStarted.Load() {
+					wsText(ws, "pcm_first_frame")
+				}
 			}
-			if downlinkStarted.Load() {
-				wsText(ws, "pcm_first_frame")
-			}
-		}
-	}()
+		}()
+	}
 
 	rec := newCloudRecorder()
 	defer rec.finish(logger)
@@ -778,4 +780,48 @@ func queryMediaOwner(callID string) (string, string, bool) {
 		return "", "", false
 	}
 	return out.Owner, out.Reason, true
+}
+
+// localCallOutgoing 查询本地通话方向（呼出=true）。
+func localCallOutgoing(callID string) bool {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://127.0.0.1:8575/api/calls/status")
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var st struct {
+		Active *struct {
+			ID        string `json:"id"`
+			Direction string `json:"direction"`
+		} `json:"active"`
+	}
+	if json.Unmarshal(raw, &st) != nil || st.Active == nil || st.Active.ID != callID {
+		return false
+	}
+	return st.Active.Direction == "outgoing"
+}
+
+// sendMilestonesWhenAnswered 呼出：等接通后再下发里程碑（媒体从拨号就开始送）。
+func sendMilestonesWhenAnswered(callID string, ws *websocket.Conn, logger *log.Logger) {
+	if !waitAnswered(callID, logger) {
+		return
+	}
+	for _, m := range []string{"answer_ok", "pcm_listening", "active", "pcm_ready"} {
+		wsText(ws, m)
+		logger.Printf("sent %s", m)
+		time.Sleep(20 * time.Millisecond)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(250 * time.Millisecond)
+		for _, m := range []string{"answer_ok", "pcm_listening", "active", "pcm_ready"} {
+			wsText(ws, m)
+			time.Sleep(20 * time.Millisecond)
+		}
+		if downlinkStarted.Load() {
+			wsText(ws, "pcm_first_frame")
+		}
+	}
 }
