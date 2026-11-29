@@ -162,7 +162,7 @@ return baseclass.extend({
   full.appendChild(close);
   var root = E('section', { 'class': 'as-card as-sms', 'aria-label': '短信' }, [
    E('div', { 'class': 'as-card-heading' }, [E('h3', {}, '短信'), count]),
-   E('p', { 'class': 'as-copy' }, '查看与发送 MU300 SIM 卡的短信。'), phoneStatus,
+   E('p', { 'class': 'as-copy' }, '查看与发送本机 SIM 卡的短信。'), phoneStatus,
    refresh, listHint, list, E('div', { 'class': 'as-buttons as-sms-pages' }, [previous, next]), full,
    E('div', { 'class': 'as-sms-compose' }, [
     E('h4', {}, '新短信'), E('label', { 'for': 'as-sms-number', 'class': 'as-field-label' }, '收件号码'), number,

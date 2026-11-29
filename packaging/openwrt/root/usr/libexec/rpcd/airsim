@@ -41,19 +41,14 @@ sms_list_json() {
 	[ -n "$raw" ] || raw='[]'
 	printf '%s' "$raw" | $JQ -c --argjson page "${page:-1}" '
 		(if type=="array" then . else [] end)
-		| map({
-			id: ((.delivery_id // "") as $d | if $d != "" then $d else ((.timestamp // "") + ":" + ((.content // "")[0:16])) end),
-			peer: ((.sender // .peer // "")|tostring),
-			dir: (if (.direction // "")=="incoming" then "mi" else "mo" end),
-			status: "read",
-			content: (.content // ""),
-			timestamp: (.timestamp // "")
-		})
-		| . as $m
-		| {messages:$m, total:($m|length), unread:0, pages:1, page:$page}' 2>/dev/null \
-		|| printf '%s\n' '{"messages":[],"total":0,"unread":0,"pages":1,"page":1}'
+		| to_entries
+		| map({id:((.key+1)|tostring), peer:((.value.sender // .value.peer // "")|tostring),
+			dir:(if (.value.direction // "")=="incoming" then "mi" else "mo" end), status:"read",
+			time:((.value.timestamp // "")|tostring),
+			preview:(((.value.content // "")|tostring)|.[0:60])}) as $m
+		| {msgs:$m, total:($m|length), unread:0, pages:1, page:$page}' 2>/dev/null \
+		|| printf '%s\n' '{"msgs":[],"total":0,"unread":0,"pages":1,"page":1}'
 }
-
 sms_send_json() {
 	IFS= read -r request
 	if ! printf '%s' "$request" | $JQ -e . >/dev/null 2>&1; then
