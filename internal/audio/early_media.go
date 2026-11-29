@@ -36,7 +36,10 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 	if !b.busy.CompareAndSwap(false, true) {
 		return nil, errors.New("audio already owned")
 	}
-	// 早媒体采集也占用音频端点：告诉守护别再预热（否则抢端点，两边都没声）。
+	// 早媒体采集也占用音频端点：先回收守护预热（它已占用 ALSA 设备，
+	// 早媒体再开 arecord/aplay 会 Resource busy → 音频断续/杂音），
+	// 并告诉守护在早媒体期间别再预热。
+	StopQDC507Prewarm()
 	sessionRunning.Store(true)
 	defer sessionRunning.Store(false)
 	downGain, _ := b.streamGains()
