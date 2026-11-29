@@ -206,3 +206,6 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 .as-root[data-page="messages"] table.as-table th:nth-child(5){text-align:center!important}
 .as-root[data-page="messages"] table.as-table td:nth-child(5){text-align:right!important}
 .as-root[data-page="messages"] table.as-table td:nth-child(5) > div{justify-content:flex-end}
+/* 卡片内的绿色提示条：不要与下方按钮重叠，保留间距 */
+.as-root .as-feedback{position:static;display:block;margin:10px 0 14px}
+.as-root .as-feedback + .as-buttons,.as-root .as-feedback + button{margin-top:0}
