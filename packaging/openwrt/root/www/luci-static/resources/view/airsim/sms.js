@@ -122,7 +122,7 @@ return baseclass.extend({
   function prepare() {
    if (send.disabled || !valid()) return;
    draft = { number: number.value.trim(), text: body.value };
-   confirmationText.textContent = '确认发送至 ' + draft.number + '？将使用 MU300 的 SIM 卡，可能产生短信费用。';
+   confirmationText.textContent = '确认发送至 ' + draft.number + '？将使用 DJ4G 的 SIM 卡，可能产生短信费用。';
    confirmationBody.textContent = draft.text;
    confirmation.hidden = false; update(); confirm.focus();
   }

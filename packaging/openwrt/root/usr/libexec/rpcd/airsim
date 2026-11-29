@@ -11,6 +11,7 @@
 ADMIN=http://127.0.0.1:7581
 AGENT=http://127.0.0.1:8575
 JQ=/usr/bin/jq
+GAINCONF=/etc/airsim/pcm-gain.conf
 
 fetch() { wget -q -T "$1" -O - "$2" 2>/dev/null; }
 postjson() { wget -q -T "$1" --header='Content-Type: application/json' --post-data="$2" -O - "$3" 2>/dev/null; }
@@ -121,7 +122,41 @@ call)
 		/etc/init.d/DJ4G-Agent stop </dev/null >/tmp/airsim-stop.log 2>&1 &
 		printf '%s\n' '{"stopping":true}'
 		;;
-	device_read|device_write|settings_get|settings_save|updates|updates_policy|update_install|updates_status)
+	device_read)
+		IFS= read -r request
+		conf=$(printf '%s' "$request" | $JQ -r '.config // ""' 2>/dev/null)
+		op=$(printf '%s' "$conf" | $JQ -r '.action // ""' 2>/dev/null)
+		case "$op" in
+		pcm_gain)
+			AIRSIM_DOWNLINK_GAIN_DB=0 AIRSIM_UPLINK_GAIN_DB=8
+			[ -f "$GAINCONF" ] && . "$GAINCONF"
+			printf '{"ok":true,"settings":{"downlink_gain_db":%s,"uplink_gain_db":%s}}\n' "$AIRSIM_DOWNLINK_GAIN_DB" "$AIRSIM_UPLINK_GAIN_DB"
+			;;
+		*) unsupported ;;
+		esac
+		;;
+	device_write)
+		IFS= read -r request
+		conf=$(printf '%s' "$request" | $JQ -r '.config // ""' 2>/dev/null)
+		op=$(printf '%s' "$conf" | $JQ -r '.action // ""' 2>/dev/null)
+		case "$op" in
+		pcm_gain_save)
+			payload=$(printf '%s' "$conf" | $JQ -r '.payload // ""' 2>/dev/null)
+			dl=$(printf '%s' "$payload" | $JQ -r '.downlink_gain_db // -1' 2>/dev/null)
+			ul=$(printf '%s' "$payload" | $JQ -r '.uplink_gain_db // -1' 2>/dev/null)
+			case "$dl$ul" in *[!0-9]*|'') printf '%s\n' '{"error":"增益必须是 0-12 的整数"}'; exit 0 ;; esac
+			if [ "$dl" -gt 12 ] || [ "$ul" -gt 12 ]; then printf '%s\n' '{"error":"增益必须是 0-12 的整数"}'; exit 0; fi
+			mkdir -p /etc/airsim
+			if printf 'AIRSIM_DOWNLINK_GAIN_DB=%s\nAIRSIM_UPLINK_GAIN_DB=%s\n' "$dl" "$ul" > "$GAINCONF.tmp" && mv "$GAINCONF.tmp" "$GAINCONF"; then
+				printf '{"ok":true,"settings":{"downlink_gain_db":%s,"uplink_gain_db":%s},"message":"已保存，重启 AirSIM 服务后生效"}\n' "$dl" "$ul"
+			else
+				printf '%s\n' '{"error":"写入音量配置失败"}'
+			fi
+			;;
+		*) unsupported ;;
+		esac
+		;;
+	settings_get|settings_save|updates|updates_policy|update_install|updates_status)
 		unsupported
 		;;
 	*) printf '%s\n' '{"error":"unknown_method"}' ;;

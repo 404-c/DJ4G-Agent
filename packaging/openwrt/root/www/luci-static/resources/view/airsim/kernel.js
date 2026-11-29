@@ -7,7 +7,7 @@
 // This page only reads inventory and composes a command for manual review.
 var kernelStatus = rpc.declare({object:'airsim', method:'kernel_status', expect:{}, reject:true});
 var profileLabels = {
- profile_match: '内核及配置匹配已验证的 U30 Air 音频方案；仍需确认安装与实际声音。',
+ profile_match: '内核及配置匹配已验证的 DJ4G 音频方案；仍需确认安装与实际声音。',
  unsupported_kernel: '当前内核没有本项目已验证的音频包。',
  config_unknown: '无法读取内核配置，不能确认音频包兼容性。',
  config_mismatch: '内核版本相同，但配置不匹配，不能使用随包音频扩展。'
@@ -122,7 +122,7 @@ return baseclass.extend({
     E('h3',{},'选择内核版本'),field('目标内核','as-kernel-target',target),selectedHint,
     field('上游 Release 标签','as-kernel-release',release),field('本机内核包','as-kernel-bundle',bundle),
     field('7.3 内核包 SHA-256','as-kernel-sha',sha),field('7.3 操作','as-kernel-action',mode),
-    E('p',{'class':'as-caption'},'7.3 默认生成只检查命令。写入前请先关闭 AirSIM 服务；机型、包校验、通话空闲和原生回退保护仍会检查。7.3 音频尚未在 U30 验收。'),
+    E('p',{'class':'as-caption'},'7.3 默认生成只检查命令。写入前请先关闭 AirSIM 服务；机型、包校验、通话空闲和原生回退保护仍会检查。7.3 音频尚未在 DJ4G 验收。'),
     E('p',{'class':'as-caption'},'从 /mnt/mu300-disk/pkg/ 和 /tmp/ 列出内核归档。文件名和大小不代表内容匹配；请自行核对来源、校验值及目标硬件。'),
     command,copy,feedback,
     E('p',{'class':'as-copy'},'沿用参考项目的操作方式：页面只生成命令，切换需在 SSH 手动执行并安排重启。切换会修改系统内核，请先结束通话并备好回退包。'),

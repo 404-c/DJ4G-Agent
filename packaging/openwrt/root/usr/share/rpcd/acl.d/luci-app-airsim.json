@@ -1,6 +1,6 @@
 {
   "luci-app-airsim": {
-    "description": "Manage AirSIM for MU300",
+    "description": "Manage AirSIM for DJ4G",
     "read": {
       "ubus": {
         "airsim": [
