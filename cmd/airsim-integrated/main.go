@@ -25,7 +25,7 @@ func main() {
 	log.SetFlags(log.LstdFlags)
 	c := agentConfig{
 		Listen:      "127.0.0.1:7577",
-		Serial:      "/dev/ttyUSB2",
+		Serial:      envOr("AIRSIM_AGENT_SERIAL", "/dev/ttyUSB2"),
 		AtBin:       "/root/atcmd",
 		Device:      "DJ4G",
 		VoiceListen: "127.0.0.1:8575",
@@ -40,4 +40,12 @@ func main() {
 	go cloudagent.Run()
 	go runGuard()
 	gatewayd.Run(os.Args[1:])
+}
+
+// envOr 返回环境变量值，未设置时用默认值（模组重启后 ttyUSB 编号可能变化）。
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }
