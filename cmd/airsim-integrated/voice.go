@@ -875,6 +875,24 @@ func initSessionBase() {
 
 var dialNumber = regexp.MustCompile(`^[+0-9*#]{3,20}$`)
 
+// last11Digits 取号码后 11 位（忽略 +86/0 前缀），用于判断本机号码。
+func last11Digits(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	d := b.String()
+	if len(d) > 11 {
+		d = d[len(d)-11:]
+	}
+	if len(d) < 7 {
+		return ""
+	}
+	return d
+}
+
 func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Number      string `json:"number"`
@@ -888,6 +906,14 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	number := strings.NewReplacer(" ", "", "-", "", "(", "", ")", "").Replace(strings.TrimSpace(in.Number))
 	if !dialNumber.MatchString(number) {
 		vWriteJSON(w, 200, map[string]any{"error": "请输入有效电话号码"})
+		return
+	}
+	// 拨打本机号码会形成网络回环（自己的声音绕一圈回来），产生啸叫/回声，
+	// 运营商还可能插播提示音；直接拦下，避免被误认为音频故障。
+	// 号码可能带 +86/0 前缀，按后 11 位比较。
+	if own := last11Digits(s.hc.number()); own != "" && last11Digits(number) == own {
+		log.Printf("dial rejected: self number %s", number)
+		vWriteJSON(w, 200, map[string]any{"error": "不能拨打本机号码（会产生回声/啸叫）"})
 		return
 	}
 	// 已有在途通话时先挂断，避免模块把两通都置为“保持”（表现为接通没声）。
