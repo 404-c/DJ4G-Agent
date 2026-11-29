@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -135,6 +136,7 @@ func (g *Gateway) earlyMediaControl(w http.ResponseWriter, r *http.Request, key 
 	grant := earlyGrant{1, g.id, call, lease.sessionID, lease.expires, "early_media", "recvonly", earlyFormat, ""}
 	g.mu.Unlock()
 	grant.Proof = Sign(key, strings.Join([]string{"AIRSIM-EARLY-MEDIA1", nonce, grant.AgentID, call, grant.SessionID, strconv.FormatInt(grant.ExpiresAt, 10), grant.State, grant.Direction, grant.Format}, "\n"))
+	log.Printf("[early] grant issued call=%s expires=%d", call, grant.ExpiresAt)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(grant)
 }
@@ -152,15 +154,38 @@ func (g *Gateway) earlyLeaseValid(owner, call, session string, issued int64, han
 
 func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufio.Reader, parts []string) {
 	if len(parts) != 5 || g.earlyBackend == nil || !g.earlyBackend.Enabled() {
+		log.Printf("[early] handshake rejected: parts=%d backend=%v", len(parts), g.earlyBackend != nil)
 		return
 	}
 	// Client binding is RFC4648 standard Base64, distinct from base64url HMAC.
 	binding, err := base64.StdEncoding.Strict().DecodeString(parts[4])
 	if err != nil || len(binding) > 512 {
+		log.Printf("[early] binding rejected: err=%v len=%d", err, len(binding))
 		return
 	}
 	fields := strings.Split(string(binding), "\n")
 	if len(fields) != 6 || fields[0] != g.id || !earlyIdentity(fields[1]) || !earlyIdentity(fields[2]) || fields[4] != "recvonly" || fields[5] != earlyFormat {
+		log.Printf("[early] binding fields rejected: n=%d id=%q call=%q dir=%q fmt=%q", len(fields), func() string {
+			if len(fields) > 0 {
+				return fields[0]
+			}
+			return ""
+		}(), func() string {
+			if len(fields) > 1 {
+				return fields[1]
+			}
+			return ""
+		}(), func() string {
+			if len(fields) > 4 {
+				return fields[4]
+			}
+			return ""
+		}(), func() string {
+			if len(fields) > 5 {
+				return fields[5]
+			}
+			return ""
+		}())
 		return
 	}
 	expiry, err := strconv.ParseInt(fields[3], 10, 64)
@@ -169,31 +194,25 @@ func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufi
 	}
 	key := g.authenticate("PCM", "/v1/pcm/early-media", binding, parts[1], parts[2], parts[3])
 	if key == nil {
+		log.Printf("[early] handshake auth rejected")
 		return
 	}
 	owner := earlyOwner(key)
 	clear(key)
 	call, session := fields[1], fields[2]
 	if !g.earlyLeaseValid(owner, call, session, expiry, true) || g.checkEarly(parent, owner, call) != 200 {
+		log.Printf("[early] lease/check rejected call=%s", call)
 		return
 	}
-	// tee 版早媒体（订阅会话下行帧）不占用音频端点，不能抢 PCM 预约，
-	// 否则 App 的常规 PCM 会话会被拒绝（整通无声）。
-	independent := false
-	if eb, ok := g.earlyBackend.(interface{ EndpointIndependent() bool }); ok {
-		independent = eb.EndpointIndependent()
-	}
-	if !independent {
-		g.mu.Lock()
-		if !g.reserveClientPCMLocked(strings.TrimPrefix(owner, "wlan:")) {
-			g.mu.Unlock()
-			return
-		}
-		done := make(chan struct{})
-		g.earlyStreamDone = done
+	g.mu.Lock()
+	if !g.reserveClientPCMLocked(strings.TrimPrefix(owner, "wlan:")) {
 		g.mu.Unlock()
-		defer func() { g.mu.Lock(); g.pcm = false; g.earlyStreamDone = nil; close(done); g.mu.Unlock() }()
+		return
 	}
+	done := make(chan struct{})
+	g.earlyStreamDone = done
+	g.mu.Unlock()
+	defer func() { g.mu.Lock(); g.pcm = false; g.earlyStreamDone = nil; close(done); g.mu.Unlock() }()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	// Monitor even during backend startup. Any inbound bytes are a protocol
@@ -231,6 +250,7 @@ func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufi
 	defer setup.Stop()
 	source, err := g.earlyBackend.Open(ctx)
 	if err != nil {
+		log.Printf("[early] source open failed: %v", err)
 		return
 	}
 	// Close waits for ALSA teardown; the shared PCM reservation is released last.
@@ -248,6 +268,7 @@ func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufi
 	_, err = io.ReadFull(source, first)
 	setup.Stop()
 	if err != nil || ctx.Err() != nil || g.checkEarly(ctx, owner, call) != 200 || !g.earlyLeaseValid(owner, call, session, 0, false) {
+		log.Printf("[early] first frame failed: err=%v ctx=%v", err, ctx.Err())
 		return
 	}
 	c.SetWriteDeadline(time.Now().Add(2 * time.Second))

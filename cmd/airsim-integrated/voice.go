@@ -1237,12 +1237,10 @@ func runVoiceServer(listen, phone string) {
 				continue
 			}
 			if c.Direction == "outgoing" && (c.State == "dialing" || c.State == "alerting" || c.State == "ringing") {
-				// 实测 App 的早媒体授权校验不通过时会静默放弃整条音频通道
-				// （连常规 PCM 都不建立 → 整通无声）。宁可不要提示音，也不能
-				// 影响正常通话：声明不支持，让 App 直接走常规 PCM 会话。
-				vWriteJSON(w, 410, map[string]any{
-					"call_id": callID, "native_early_media": false, "state": c.State,
-					"error": "early media unsupported on qdc507 uac",
+				// 早媒体（运营商提示音）诊断期：先开放授权，服务端逐点记录
+				// 握手/租约/首帧，定位 App 侧为何无声。
+				vWriteJSON(w, 200, map[string]any{
+					"call_id": callID, "native_early_media": true, "state": c.State,
 				})
 				return
 			}

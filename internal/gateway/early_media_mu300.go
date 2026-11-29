@@ -70,6 +70,3 @@ func (b *mu300EarlyBackend) Check(ctx context.Context, owner, call string) (int,
 func newEarlyHTTPClient() *http.Client {
 	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
-
-// EndpointIndependent 表示早媒体不占用音频端点（tee 订阅模式）。
-func (b *mu300EarlyBackend) EndpointIndependent() bool { return true }
