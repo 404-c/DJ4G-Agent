@@ -234,3 +234,8 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 .as-root[data-page="messages"] table.as-table th:nth-child(7),.as-root[data-page="messages"] table.as-table td:nth-child(7){width:72px;text-align:center!important}
 .as-root[data-page="messages"] table.as-table th:nth-child(8),.as-root[data-page="messages"] table.as-table td:nth-child(8){width:72px;text-align:center!important}
 .as-root[data-page="messages"] table.as-table td:nth-child(6) audio{min-width:220px;height:32px}
+/* 时间/方向/号码三列收紧 */
+.as-root[data-page="messages"] table.as-table th:nth-child(2),.as-root[data-page="messages"] table.as-table td:nth-child(2){width:118px;padding-right:2px}
+.as-root[data-page="messages"] table.as-table th:nth-child(3),.as-root[data-page="messages"] table.as-table td:nth-child(3){width:54px;padding-left:2px;padding-right:2px}
+.as-root[data-page="messages"] table.as-table th:nth-child(4),.as-root[data-page="messages"] table.as-table td:nth-child(4){width:104px;padding-left:2px}
+.as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){width:72px}
