@@ -40,6 +40,12 @@ func (b *Bridge) Status() map[string]any {
 		"downlink_gain_db": b.downlinkDB, "uplink_gain_db": b.uplinkDB,
 		"downlink_limited_samples": b.DownlinkLimited.Load(), "uplink_limited_samples": b.UplinkLimited.Load()}
 }
+
+// sessionRunning 表示当前有 PCM 会话占用 USB 端点。
+// 会话进行中创建预热会与采集进程抢同一个端点，预热进程会立刻退出
+// （表现为接通瞬间 session closed、整通没声音）。
+var sessionRunning atomic.Bool
+
 func (b *Bridge) Handle(ctx context.Context, c net.Conn) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(3 * time.Second))
@@ -55,7 +61,11 @@ func (b *Bridge) Handle(ctx context.Context, c net.Conn) {
 		return
 	}
 	log.Printf("[pcm] session accepted (busy)")
-	defer b.busy.Store(false)
+	sessionRunning.Store(true)
+	defer func() {
+		sessionRunning.Store(false)
+		b.busy.Store(false)
+	}()
 	// No probing or unauthenticated LAN connection can create a DSP scene.
 	if e = b.serve(ctx, c, r, false); e != nil && !errors.Is(e, context.Canceled) && !errors.Is(e, io.EOF) && !errors.Is(e, net.ErrClosed) {
 		log.Printf("[pcm] serve error: %v", e)

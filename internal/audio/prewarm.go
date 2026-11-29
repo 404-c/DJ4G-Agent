@@ -8,9 +8,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -37,6 +39,11 @@ const warmTTL = 45 * time.Second
 func StartQDC507Prewarm() error {
 	if !qdc507Profile() {
 		return errors.New("prewarm only available on qdc507")
+	}
+	// 会话进行中不要预热：会和采集进程抢 USB 端点，预热进程立刻退出，
+	// 随后被会话取到就会「接通瞬间 session closed、整通没声音」。
+	if sessionRunning.Load() {
+		return errors.New("pcm session active; defer prewarm")
 	}
 	if err := CheckTools(); err != nil {
 		return err
@@ -140,8 +147,24 @@ func warmAlive(s *warmSession) bool {
 	if s == nil || s.capture.Process == nil || s.playback.Process == nil {
 		return false
 	}
-	return s.capture.Process.Signal(syscall.Signal(0)) == nil &&
-		s.playback.Process.Signal(syscall.Signal(0)) == nil
+	return processRunning(s.capture.Process) && processRunning(s.playback.Process)
+}
+
+// processRunning 检查进程是否真的在运行（僵尸进程 signal 0 仍然成功）。
+func processRunning(p *os.Process) bool {
+	if p == nil || p.Pid <= 0 {
+		return false
+	}
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(p.Pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	text := string(raw)
+	if i := strings.LastIndex(text, ")"); i >= 0 && i+2 < len(text) {
+		state := text[i+2]
+		return state != 'Z' && state != 'X'
+	}
+	return true
 }
 
 // TakeQDC507Prewarm 取出预热好的管道；没有可用预热时返回 false。
