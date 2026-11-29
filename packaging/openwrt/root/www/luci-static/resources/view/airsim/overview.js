@@ -90,6 +90,11 @@ return view.extend({
 				else leftCol.appendChild(s);
 			});
 			[leftCol, rightCol].forEach(function (col) {
+				col.style.flex = '1 1 0';
+				col.style.minWidth = '0';
+				col.style.display = 'flex';
+				col.style.flexDirection = 'column';
+				col.style.gap = '16px';
 				Array.prototype.forEach.call(col.children, function (s, i) { s.style.order = String(i + 1); });
 			});
 			layout.classList.add('as-masonry');
