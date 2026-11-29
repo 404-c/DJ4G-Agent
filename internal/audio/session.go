@@ -423,3 +423,34 @@ func (b *Bridge) serveSilence(parent context.Context, c net.Conn, r io.Reader) e
 // SessionActive 报告当前是否有 PCM 会话（含早媒体）占用音频端点。
 // 守护在会话期间不能重建模块语音路由，否则会打断正在进行的音频。
 func SessionActive() bool { return sessionRunning.Load() }
+
+// StartWatchdog 全局音频端点看门狗：会话占用端点但长时间没有任何数据
+// （App 断连、TCP 半开、异常路径未释放）时强制回收，避免「第二通没声音」。
+func (b *Bridge) StartWatchdog() {
+	go func() {
+		idle := 0
+		for {
+			time.Sleep(5 * time.Second)
+			if !b.busy.Load() {
+				idle = 0
+				continue
+			}
+			rx := b.Received.Load() + b.TX.Load()
+			if rx != 0 {
+				last := time.Unix(0, lastUplinkAt.Load())
+				if time.Since(last) < 20*time.Second {
+					idle = 0
+					continue
+				}
+			}
+			idle++
+			if idle >= 6 { // 30 秒无数据
+				log.Printf("[pcm] watchdog: releasing stuck audio endpoint")
+				forceCloseStaleSession(time.Millisecond)
+				b.busy.Store(false)
+				sessionRunning.Store(false)
+				idle = 0
+			}
+		}
+	}()
+}

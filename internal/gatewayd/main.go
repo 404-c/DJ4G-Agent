@@ -218,6 +218,7 @@ func Run(args []string) {
 	}
 	go prewarmSrv.ListenAndServe()
 	d.gateway.SetWatchBackend(gateway.NewMU300WatchBackend())
+	d.bridge.StartWatchdog()
 	d.gateway.SetEarlyMediaBackend(gateway.NewMU300EarlyMediaBackend(d.bridge.OpenEarlyMedia))
 	if *trial {
 		d.gateway.SetEarlyMediaBackend(gateway.NewMU300EarlyMediaTrialBackend(d.bridge.OpenEarlyMedia, filepath.Join(*data, "early-media-trial.json")))
