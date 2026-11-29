@@ -167,3 +167,13 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 .as-root[data-page="messages"] table.as-table th:nth-child(6),.as-root[data-page="messages"] table.as-table td:nth-child(6){width:78px;text-align:center}
 .as-root[data-page="messages"] table.as-table th:nth-child(7),.as-root[data-page="messages"] table.as-table td:nth-child(7){width:78px;text-align:center}
 .as-root[data-page="messages"] table.as-table th:nth-child(8),.as-root[data-page="messages"] table.as-table td:nth-child(8){display:none}
+/* 录音表格最终对齐：表头居中，内容左对齐，操作列居中；音轨展开靠左 */
+.as-root[data-page="messages"] table.as-table th{text-align:center!important}
+.as-root[data-page="messages"] table.as-table td:nth-child(1),
+.as-root[data-page="messages"] table.as-table td:nth-child(2),
+.as-root[data-page="messages"] table.as-table td:nth-child(3),
+.as-root[data-page="messages"] table.as-table td:nth-child(4),
+.as-root[data-page="messages"] table.as-table td:nth-child(5){text-align:left!important}
+.as-root[data-page="messages"] table.as-table td:nth-child(6),
+.as-root[data-page="messages"] table.as-table td:nth-child(7){text-align:center!important}
+.as-root[data-page="messages"] table.as-table td:nth-child(5) details{text-align:left}
