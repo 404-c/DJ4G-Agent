@@ -130,3 +130,12 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 .as-root[data-page="messages"] table.as-table th:nth-child(3),.as-root[data-page="messages"] table.as-table td:nth-child(3){width:70px;white-space:nowrap}
 .as-root[data-page="messages"] table.as-table th:nth-child(4),.as-root[data-page="messages"] table.as-table td:nth-child(4){width:80px;white-space:nowrap}
 .as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){text-align:right;white-space:nowrap}
+/* 录音表格：列宽与表头对齐，操作按钮统一样式 */
+.as-root[data-page="messages"] table.as-table th:nth-child(1),.as-root[data-page="messages"] table.as-table td:nth-child(1){width:32px}
+.as-root[data-page="messages"] table.as-table th:nth-child(2),.as-root[data-page="messages"] table.as-table td:nth-child(2){width:170px;white-space:nowrap}
+.as-root[data-page="messages"] table.as-table th:nth-child(3),.as-root[data-page="messages"] table.as-table td:nth-child(3){min-width:240px}
+.as-root[data-page="messages"] table.as-table th:nth-child(4),.as-root[data-page="messages"] table.as-table td:nth-child(4){width:90px;white-space:nowrap}
+.as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){text-align:right;white-space:nowrap}
+.as-root[data-page="messages"] table.as-table th{padding:8px;border-bottom:1px solid var(--as-line,#e8e8ed)}
+.as-root[data-page="messages"] table.as-table td{padding:10px 8px;vertical-align:middle}
+.as-root[data-page="messages"] table.as-table .as-button,.as-root[data-page="messages"] table.as-table a.as-button{padding:3px 12px;border-radius:8px;background:#f5f5f7;border:1px solid #e0e0e5;color:#1d1d1f;text-decoration:none;display:inline-block;font-size:13px;line-height:1.6}
