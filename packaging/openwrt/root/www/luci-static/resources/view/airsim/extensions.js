@@ -95,7 +95,7 @@ return baseclass.extend({
     card('附近的设备',[btActions[2],copy('扫描结果更新设备列表，填写目标地址后配对。')]),
     card('说明',[copy('配对需要已有 BlueZ 代理确认。不自动开启永久可发现状态；配对成功不代表蜂窝蓝牙音频已适配。')])
    ];
-   if(page==='audio')parts=[card('音频配件包',[catalog]),card('刷机后自检',[checks,action('刷新自检',selfcheck),action('修复私有配置权限',function(){return submit('selfcheck_fix',{},'仅修复本项目配置权限。',selfcheck);})])];
+   if(page==='audio')parts=[card('音频配件包',[catalog]),card('刷机后自检',[checks,action('刷新自检',selfcheck)])];
    if(page==='maintenance')parts=[
     card('备份',[copy('包含配对和通知密钥，请私密保存；不含短信、通话记录、音频、网络配置或固件。'),backup]),
     card('恢复',[copy('只接受同一硬件的备份，恢复前保存当前副本。'),backupFile,restore]),
