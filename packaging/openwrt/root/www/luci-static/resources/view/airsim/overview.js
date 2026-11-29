@@ -13,26 +13,13 @@ var read = function (action) { return devRead(JSON.stringify({ action: action })
 var write = function (action, fields) { return devWrite(JSON.stringify(Object.assign({ action: action }, fields || {}))); };
 
 function clientsCard() {
-	var list = E('div'), hint = E('p', { 'class': 'as-caption' }, '加载中…');
-	function paint(items) {
-		list.replaceChildren();
-		if (!items.length) { list.appendChild(E('p', { 'class': 'as-caption' }, '暂无已配对客户端。')); return; }
-		items.forEach(function (c) {
-			list.appendChild(E('div', { 'class': 'as-row' }, [
-				E('dt', {}, String(c.id).slice(0, 12) + '…'),
-				E('dd', {}, [E('button', { type: 'button', 'class': 'as-button as-secondary', style: 'padding:2px 10px', click: async function () {
-					if (!window.confirm('移除这个配对？该设备需要重新配对。')) return;
-					try { await pairRemove(c.id); load(); } catch (e) { window.alert('移除失败：' + (e.message || '错误')); }
-				} }, '移除')])
-			]));
-		});
-	}
-	async function load() {
-		try { var r = await pairClients(); paint((r && r.clients) || []); hint.textContent = ''; }
-		catch (e) { hint.textContent = '读取失败：' + (e.message || '未知'); }
-	}
-	load();
-	return ui.card('客户端', [list, hint, E('p', { 'class': 'as-caption' }, '只显示配对指纹；移除后对方需重新输入配对码。')]);
+	return ui.card('客户端', [
+		E('p', { 'class': 'as-copy' }, '查看、刷新与移除已配对设备。'),
+		E('div', { 'class': 'as-buttons' }, [
+			E('a', { 'class': 'as-button as-secondary', href: L.url('admin/services/airsim/clients') }, '管理已配对客户端')
+		]),
+		E('p', { 'class': 'as-caption' }, '移除后对方需要重新输入配对码。')
+	]);
 }
 
 function volumeCard() {
