@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -22,7 +21,6 @@ type warmSession struct {
 	capture  *exec.Cmd
 	playback *exec.Cmd
 	capOut   io.ReadCloser
-	rawCap   *os.File
 	playIn   io.WriteCloser
 	stopFeed chan struct{}
 	capErr   *bytes.Buffer
@@ -73,10 +71,6 @@ func StartQDC507Prewarm() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	capCmd := qdc507CaptureCommand(ctx)
 	capOut, err := capCmd.StdoutPipe()
-	var rawCap *os.File
-	if f, ok := capOut.(*os.File); ok {
-		rawCap = f
-	}
 	if err != nil {
 		cancel()
 		return err
@@ -112,7 +106,7 @@ func StartQDC507Prewarm() error {
 	}
 	s := &warmSession{
 		capture: capCmd, playback: playCmd,
-		capOut: capOut, rawCap: rawCap, playIn: playIn,
+		capOut: capOut, playIn: playIn,
 		capErr: capErr, playErr: playErr,
 		started: time.Now(), cancel: cancel,
 		stopFeed: make(chan struct{}),
@@ -235,9 +229,6 @@ func TakeQDC507Prewarm() (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.B
 	s := warm
 	warm = nil
 	close(s.stopFeed)
-	// 预热期间没有消费者，管道里积压的是几秒前的旧音频；
-	// 直接交给会话会把这段旧数据当成“当下”播放（提示音变杂音）。
-	drainStale(s.rawCap, 400)
 	cleanup := func() {
 		s.cancel()
 		_ = s.playIn.Close()
@@ -247,25 +238,6 @@ func TakeQDC507Prewarm() (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.B
 		waitCmd(s.playback, 500*time.Millisecond)
 	}
 	return s.capOut, s.playIn, s.capErr, s.playErr, cleanup, true
-}
-
-// drainStale 非阻塞地丢弃管道中已积压的数据，最多 max 帧。
-// 不缩小管道、不阻塞采集进程，避免 ALSA overrun。
-func drainStale(f *os.File, max int) {
-	if f == nil {
-		return
-	}
-	fd := int(f.Fd())
-	if err := syscall.SetNonblock(fd, true); err != nil {
-		return
-	}
-	defer syscall.SetNonblock(fd, false)
-	buf := make([]byte, FrameBytes)
-	for i := 0; i < max; i++ {
-		if _, err := f.Read(buf); err != nil {
-			return
-		}
-	}
 }
 
 // StopQDC507Prewarm 主动回收预热（例如通话取消）。
