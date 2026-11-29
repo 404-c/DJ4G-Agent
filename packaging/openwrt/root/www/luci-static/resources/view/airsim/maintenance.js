@@ -2,11 +2,24 @@
 'require view';
 'require view.airsim.ui as ui';
 'require view.airsim.manage as manage';
-'require view.airsim.extensions as extensions';
-return view.extend({load:function(){return manage.load();},render:function(data){
- var p=extensions.render('maintenance'),m=manage.render(data,'maintenance');
- if(!m.update)return m;
- return ui.page('maintenance','备份、更新、诊断。','保存回退资料，查看更新与设备状态。',[
- p.cards[0],p.cards[1],m.update,ui.card('可选配件',[E('h4',{},'蓝牙配件包'),E('p',{'class':'as-caption'},'只使用当前系统已安装的驱动，不自动安装未知 kmod。'),E('a',{'class':'as-button as-secondary',href:L.url('admin/services/airsim/bluetooth')},'管理蓝牙'),E('h4',{},'音频模块'),E('p',{'class':'as-caption'},'安装前严格检查内核、配置与本地包摘要。'),E('a',{'class':'as-button as-secondary',href:L.url('admin/services/airsim/audio')},'查看音频')]),p.cards[2],m.diagnostics,m.version
- ],null,p.feedback);
-},handleSaveApply:null,handleSave:null,handleReset:null});
+
+// 维护页在集成版里只保留真实可用的部分：脱敏诊断导出 + 版本信息 + 系统信息。
+// 备份/恢复/流卸载/内核升级都依赖已退役的旧 daemon，不在本页暴露。
+return view.extend({
+	load: function() { return manage.load(); },
+	render: function(data) {
+		var m = manage.render(data, 'maintenance');
+		var s = (data && data[1]) || {};
+		var info = ui.card('系统信息', [
+			E('div', { 'class': 'as-row' }, [E('dt', {}, '产品'), E('dd', {}, String(s.product || 'AirSIM for DJ4G'))]),
+			E('div', { 'class': 'as-row' }, [E('dt', {}, '模式'), E('dd', {}, String(s.mode || '未知'))]),
+			E('div', { 'class': 'as-row' }, [E('dt', {}, '端口'), E('dd', {}, '配对 ' + (s.pairing_port || '-') + ' / 控制 ' + (s.control_port || '-') + ' / PCM ' + (s.pcm_port || '-'))]),
+			E('div', { 'class': 'as-row' }, [E('dt', {}, '局域网地址'), E('dd', {}, String(s.lan_ip || '-'))]),
+			E('p', { 'class': 'as-caption' }, '升级与内核切换请走刷机或手工替换流程；本页只读展示与导出。')
+		]);
+		return ui.page('maintenance', '诊断与版本。', '导出脱敏诊断、查看当前版本与运行信息。', [
+			m.diagnostics, m.update, info
+		]);
+	},
+	handleSaveApply: null, handleSave: null, handleReset: null
+});
