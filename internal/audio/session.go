@@ -56,8 +56,21 @@ func (b *Bridge) Handle(ctx context.Context, c net.Conn) {
 		log.Printf("[pcm] handshake failed: %v", e)
 		return
 	}
-	if !b.busy.CompareAndSwap(false, true) {
-		log.Printf("[pcm] rejected: session busy")
+	// 早期媒体（recvonly）与接通后的双向会话会短暂重叠：App 在接听时先关早媒体、
+	// 再建双向会话。这里最多等 2 秒让早媒体释放端点，直接拒绝会导致「接通没声音」。
+	acquired := b.busy.CompareAndSwap(false, true)
+	if !acquired {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+			if b.busy.CompareAndSwap(false, true) {
+				acquired = true
+				break
+			}
+		}
+	}
+	if !acquired {
+		log.Printf("[pcm] rejected: session busy (early media still holding endpoint)")
 		return
 	}
 	log.Printf("[pcm] session accepted (busy)")
