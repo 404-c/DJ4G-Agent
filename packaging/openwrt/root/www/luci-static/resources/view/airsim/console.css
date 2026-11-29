@@ -209,3 +209,9 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 /* 卡片内的绿色提示条：不要与下方按钮重叠，保留间距 */
 .as-root .as-feedback{position:static;display:block;margin:10px 0 14px}
 .as-root .as-feedback + .as-buttons,.as-root .as-feedback + button{margin-top:0}
+/* 短信列表：按钮不与正文重叠，改为正常文档流 + 自动换行 */
+.as-root .as-sms-item{position:relative;display:block;padding:10px 0}
+.as-root .as-sms-item .as-text-button{position:static!important;float:none!important;display:inline-block;margin:8px 8px 0 0}
+.as-root .as-sms-preview{margin:4px 0 0;overflow-wrap:anywhere}
+.as-root .as-buttons{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
+.as-root .as-text-button{position:static;display:inline-block}
