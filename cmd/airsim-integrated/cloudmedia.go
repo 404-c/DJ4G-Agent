@@ -653,6 +653,9 @@ func handleMediaControl(ws *websocket.Conn, data []byte, logger *log.Logger) {
 			if resp.StatusCode >= 400 {
 				status = "action_error"
 			}
+			if ctl.Action == "answer" && resp.StatusCode < 400 {
+				relayAnswered.Store(true)
+			}
 		}
 	} else {
 		logger.Printf("media control %s build: %v", ctl.Action, err)
@@ -820,8 +823,16 @@ func localCallOutgoing(callID string) bool {
 }
 
 // sendMilestonesWhenAnswered 呼出：等接通后再下发里程碑（媒体从拨号就开始送）。
+// relayAnswered：relay 已确认接听（App 的 answer 控制返回 answered=true）。
+// 云端模式下 AT 状态轮询可能滞后数秒，里程碑不应等它，否则 App 迟迟不启动播放。
+var relayAnswered atomic.Bool
+
 func sendMilestonesWhenAnswered(callID string, ws *websocket.Conn, logger *log.Logger) {
-	if !waitAnswered(callID, logger) {
+	waitUntil := time.Now().Add(20 * time.Second)
+	for !relayAnswered.Load() && !callStillActive(callID) && time.Now().Before(waitUntil) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !relayAnswered.Load() && time.Now().After(waitUntil) {
 		return
 	}
 	for _, m := range []string{"answer_ok", "pcm_listening", "active", "pcm_ready"} {
