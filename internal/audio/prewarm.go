@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -21,6 +22,7 @@ type warmSession struct {
 	capture  *exec.Cmd
 	playback *exec.Cmd
 	capOut   io.ReadCloser
+	rawCap   *os.File
 	playIn   io.WriteCloser
 	stopFeed chan struct{}
 	capErr   *bytes.Buffer
@@ -71,6 +73,10 @@ func StartQDC507Prewarm() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	capCmd := qdc507CaptureCommand(ctx)
 	capOut, err := capCmd.StdoutPipe()
+	var rawCap *os.File
+	if f, ok := capOut.(*os.File); ok {
+		rawCap = f
+	}
 	if err != nil {
 		cancel()
 		return err
@@ -106,7 +112,7 @@ func StartQDC507Prewarm() error {
 	}
 	s := &warmSession{
 		capture: capCmd, playback: playCmd,
-		capOut: capOut, playIn: playIn,
+		capOut: capOut, rawCap: rawCap, playIn: playIn,
 		capErr: capErr, playErr: playErr,
 		started: time.Now(), cancel: cancel,
 		stopFeed: make(chan struct{}),
@@ -229,6 +235,7 @@ func TakeQDC507Prewarm() (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.B
 	s := warm
 	warm = nil
 	close(s.stopFeed)
+	drainStaleFD(s.rawCap, 400)
 	cleanup := func() {
 		s.cancel()
 		_ = s.playIn.Close()
@@ -238,6 +245,25 @@ func TakeQDC507Prewarm() (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.B
 		waitCmd(s.playback, 500*time.Millisecond)
 	}
 	return s.capOut, s.playIn, s.capErr, s.playErr, cleanup, true
+}
+
+// drainStaleFD 用原始 fd 非阻塞读取，丢弃预热期间积压的旧音频帧。
+// 直接 syscall.Read 避免 Go 运行时对 EAGAIN 的错误处理干扰后续阻塞读。
+func drainStaleFD(f *os.File, max int) {
+	if f == nil {
+		return
+	}
+	fd := int(f.Fd())
+	if err := syscall.SetNonblock(fd, true); err != nil {
+		return
+	}
+	defer syscall.SetNonblock(fd, false)
+	buf := make([]byte, FrameBytes)
+	for i := 0; i < max; i++ {
+		if _, err := syscall.Read(fd, buf); err != nil {
+			return
+		}
+	}
 }
 
 // StopQDC507Prewarm 主动回收预热（例如通话取消）。
