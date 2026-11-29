@@ -26,6 +26,7 @@ type warmSession struct {
 	playErr  *bytes.Buffer
 	started  time.Time
 	cancel   context.CancelFunc
+	cleanup  func()
 }
 
 var (
@@ -151,7 +152,14 @@ func StartQDC507Prewarm() error {
 // 路由在响铃阶段可能被守护重建，采集进程会立刻退出；把死管道交给
 // 会话会导致「接通瞬间 session closed、整通没声音」。
 func warmAlive(s *warmSession) bool {
-	if s == nil || s.capture.Process == nil || s.playback.Process == nil {
+	if s == nil {
+		return false
+	}
+	// 交接来的管道没有本进程的 arecord/aplay（由早媒体持有），直接信任。
+	if s.capture == nil || s.playback == nil {
+		return s.capOut != nil && s.playIn != nil
+	}
+	if s.capture.Process == nil || s.playback.Process == nil {
 		return false
 	}
 	return processRunning(s.capture.Process) && processRunning(s.playback.Process)
@@ -209,8 +217,15 @@ func TakeQDC507Prewarm() (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.B
 	cleanup := func() {
 		s.cancel()
 		_ = s.playIn.Close()
-		_ = s.capture.Wait()
-		_ = s.playback.Wait()
+		if s.capture != nil {
+			_ = s.capture.Wait()
+		}
+		if s.playback != nil {
+			_ = s.playback.Wait()
+		}
+		if s.cleanup != nil {
+			s.cleanup()
+		}
 	}
 	return s.capOut, s.playIn, s.capErr, s.playErr, cleanup, true
 }
@@ -246,4 +261,20 @@ func (t *teeReadCloser) Read(p []byte) (int, error) {
 		_, _ = t.w.Write(p[:n])
 	}
 	return n, err
+}
+
+// InstallPrewarm 把交接来的采集/播放管道装入预热槽位，供会话直接复用。
+func InstallPrewarm(out io.ReadCloser, in io.WriteCloser, cleanup func()) {
+	warmMu.Lock()
+	defer warmMu.Unlock()
+	if warm != nil {
+		closeWarmLocked()
+	}
+	warm = &warmSession{
+		capOut: out, playIn: in, started: time.Now(),
+		capErr: &bytes.Buffer{}, playErr: &bytes.Buffer{},
+		stopFeed: make(chan struct{}),
+		cancel:   func() {},
+		cleanup:  cleanup,
+	}
 }
