@@ -97,3 +97,20 @@ APNs 推送仍需 relay 持有该 App 签名团队的推送密钥。
 - 随行号镜像：`suixinghao:0.1.14-1c59328-qwrt`（由 /root/suixinghao/Dockerfile 本地构建，135MB，已缓存）
 - 随行号 web：127.0.0.1:7581；hideck web：7575
 - 已实测往返切换：随行号容器 healthy、切回后蜂窝 registered、云端在线
+
+## 运营商提示音（早媒体）修复过程与结论（2026-11-29）
+
+**最终可用方案**（对齐随行号/hideck 的实测做法）：
+
+1. **拨号走 QMI VoLTE**（`VOICEDial`，quectel-qmi-go / MIT），电路域 ATD 没有接通前媒体
+2. **拨号前**建立模块语音路由（mavo-pcm-bridge + f_audio）并预热采集
+3. **早媒体复用预热管道**：不能杀掉预热重开采集——新采集拿到的是未初始化音源（高频杂音）。
+   日志 `[early] reuse prewarmed capture`
+4. ALSA 参数与随行号 voice-web `media.go` 完全一致：
+   采集 `--period-time=20000 --buffer-time=500000`；播放 `--period-time=20000 --buffer-time=80000 --start-delay=40000`
+5. 录音代理下行**透明透传**（原 ticker 队列空时重复上一帧、满时丢帧，必然杂音）
+6. 守护路由重建**冷却 5 秒** + 会话期间禁止重建（否则打断正在播放的提示音）
+
+**验证**：空号 `12345678` 的早媒体下发帧主频 269Hz（人声基频）、连续 7.14 秒，App 听到清晰提示音。
+
+**遗留说明**：拨打本机号码在 VoLTE 下会接通自身形成回环啸叫（网络行为，随行号因路由不同未复现）。
