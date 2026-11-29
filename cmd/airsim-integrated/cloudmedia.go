@@ -518,7 +518,7 @@ func newCloudRecorder() *cloudRecorder {
 	dir := "/opt/airsim/recordings"
 	dayDir := filepath.Join(dir, time.Now().Format("2006-01-02"))
 	_ = os.MkdirAll(dayDir, 0700)
-	name := "call-" + time.Now().Format("150405")
+	name := "cloud-call-" + time.Now().Format("150405")
 	if l := callLabel(); l != "" {
 		name += "-" + l
 	}
