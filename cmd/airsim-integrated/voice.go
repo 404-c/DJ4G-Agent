@@ -1237,8 +1237,12 @@ func runVoiceServer(listen, phone string) {
 				continue
 			}
 			if c.Direction == "outgoing" && (c.State == "dialing" || c.State == "alerting" || c.State == "ringing") {
-				vWriteJSON(w, 200, map[string]any{
-					"call_id": callID, "native_early_media": true, "state": c.State,
+				// QDC507 的 UAC 采集只有一个端点：早媒体流与 App 的常规 PCM 会话
+				// 同时读会互相抢帧（早媒体拿到静音，用户听不到运营商提示音）。
+				// 声明「不支持早媒体」，让 App 用常规会话播放振铃/运营商语音。
+				vWriteJSON(w, 410, map[string]any{
+					"call_id": callID, "native_early_media": false, "state": c.State,
+					"error": "early media unsupported on qdc507 uac; use regular pcm session",
 				})
 				return
 			}
