@@ -51,22 +51,6 @@
       "path": "airsim/audio"
     }
   },
-  "admin/services/airsim/maintenance": {
-    "title": "维护",
-    "order": 15,
-    "action": {
-      "type": "view",
-      "path": "airsim/maintenance"
-    }
-  },
-  "admin/services/airsim/bluetooth": {
-    "title": "蓝牙",
-    "order": 16,
-    "action": {
-      "type": "view",
-      "path": "airsim/bluetooth"
-    }
-  },
   "admin/services/airsim/connect": {
     "title": "连接",
     "order": 11,
