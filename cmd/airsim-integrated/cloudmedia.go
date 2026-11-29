@@ -828,13 +828,28 @@ func localCallOutgoing(callID string) bool {
 var relayAnswered atomic.Bool
 
 func sendMilestonesWhenAnswered(callID string, ws *websocket.Conn, logger *log.Logger) {
+	// 真接听：AT 变为 active；或者 relay 已经确认接听。
+	// 注意不能用 callStillActive 充当“已接听”——振铃/拨号阶段它也返回 true，
+	// 会让里程碑提前发出、App 提前切走早媒体（运营商的提示音就听不到了）。
+	answered := make(chan struct{})
+	go func() {
+		if waitAnswered(callID, logger) {
+			close(answered)
+		}
+	}()
 	waitUntil := time.Now().Add(20 * time.Second)
-	for !relayAnswered.Load() && !callStillActive(callID) && time.Now().Before(waitUntil) {
+	for !relayAnswered.Load() {
+		select {
+		case <-answered:
+			goto ready
+		default:
+		}
+		if time.Now().After(waitUntil) {
+			return
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if !relayAnswered.Load() && time.Now().After(waitUntil) {
-		return
-	}
+ready:
 	for _, m := range []string{"answer_ok", "pcm_listening", "active", "pcm_ready"} {
 		wsText(ws, m)
 		logger.Printf("sent %s", m)
