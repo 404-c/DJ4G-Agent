@@ -36,10 +36,32 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 	if !b.busy.CompareAndSwap(false, true) {
 		return nil, errors.New("audio already owned")
 	}
-	// 早媒体采集也占用音频端点：先置位（阻止守护在这两步之间补预热），
-	// 再回收已有预热，最后才开自己的 arecord/aplay。
 	sessionRunning.Store(true)
 	defer sessionRunning.Store(false)
+	// 拨号前守护已经预热（采集早在振铃前就打开，媒体通路已建立）。
+	// 早媒体直接接管这份预热——重新开采集会拿到未初始化的音源（高频杂音）。
+	if preOut, preIn, _, _, preCleanup, warm := TakeQDC507Prewarm(); warm && preOut != nil {
+		stopFeed := make(chan struct{})
+		go func() {
+			ticker := time.NewTicker(20 * time.Millisecond)
+			defer ticker.Stop()
+			silence := make([]byte, 320)
+			for {
+				select {
+				case <-stopFeed:
+					return
+				case <-parent.Done():
+					return
+				case <-ticker.C:
+					if _, werr := preIn.Write(silence); werr != nil {
+						return
+					}
+				}
+			}
+		}()
+		log.Printf("[early] reuse prewarmed capture")
+		return &prewarmEarlyStream{ReadCloser: preOut, preIn: preIn, cleanup: preCleanup, stop: stopFeed, cancel: func() {}}, nil
+	}
 	StopQDC507Prewarm()
 	downGain, _ := b.streamGains()
 	ctx, cancel := context.WithCancel(parent)
@@ -171,4 +193,26 @@ func startMU300EarlyCapture(ctx context.Context) (io.ReadCloser, func(), error) 
 		return nil, nil, err
 	}
 	return reader, func() { _ = capture.Wait(); stop() }, nil
+}
+
+// prewarmEarlyStream 复用拨号前预热的管道：读采集、喂静音保持通路。
+type prewarmEarlyStream struct {
+	io.ReadCloser
+	preIn   io.WriteCloser
+	cleanup func()
+	stop    chan struct{}
+	cancel  func()
+}
+
+func (s *prewarmEarlyStream) Close() error {
+	select {
+	case <-s.stop:
+	default:
+		close(s.stop)
+	}
+	_ = s.preIn.Close()
+	if s.cleanup != nil {
+		s.cleanup()
+	}
+	return s.ReadCloser.Close()
 }

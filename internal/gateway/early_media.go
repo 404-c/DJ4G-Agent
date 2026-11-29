@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -264,6 +265,14 @@ func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufi
 		}
 	}()
 	defer close(sourceDone)
+	// 调试：把早媒体实际下发的帧旁路到文件（AIRSIM_EARLY_DUMP=/tmp/early.raw），
+	// 用于离线对比 App 听到的音频与采集源是否一致。
+	var dump io.WriteCloser
+	if p := os.Getenv("AIRSIM_EARLY_DUMP"); p != "" {
+		if f, ferr := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600); ferr == nil {
+			dump = f
+		}
+	}
 	first := make([]byte, 320)
 	_, err = io.ReadFull(source, first)
 	setup.Stop()
@@ -287,6 +296,9 @@ func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufi
 		c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		if err = writeEarlyFull(c, first); err != nil {
 			return
+		}
+		if dump != nil {
+			_, _ = dump.Write(first)
 		}
 		if _, err = io.ReadFull(source, first); err != nil {
 			return
