@@ -157,7 +157,7 @@ func TestDebugHTTPMiddlewarePropagatesTraceID(t *testing.T) {
 }
 
 func TestShouldLogATCommand(t *testing.T) {
-	for _, cmd := range []string{"AT+CLCC", "AT+CSQ", "AT+CREG?", "AT+CMGL=4", "AT+CPIN?"} {
+	for _, cmd := range []string{"AT+CLCC", "AT+CSQ", "AT+CREG?", "AT+CMGL=4", "AT+CPIN?", "AT+CMGF=0", `AT+CPMS="SM","SM","SM"`} {
 		if shouldLogATCommand(cmd) {
 			t.Fatalf("%s should be filtered", cmd)
 		}

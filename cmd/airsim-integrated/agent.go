@@ -127,8 +127,8 @@ func shouldLogATCommand(command string) bool {
 	upper := strings.ToUpper(strings.TrimSpace(command))
 	for _, prefix := range []string{
 		"AT+CLCC", "AT+CSQ", "AT+CREG?", "AT+CGREG?", "AT+COPS?", "AT+CMGL",
-		"AT+CPMS?", "AT+CGSN", "AT+CGMI", "AT+CGMM", "AT+GMR", "AT+QCCID",
-		"AT+CIMI", "AT+CNUM", "AT+CPIN?", "AT+QNWINFO",
+		"AT+CMGF", "AT+CPMS", "AT+CGSN", "AT+CGMI", "AT+CGMM", "AT+GMR",
+		"AT+QCCID", "AT+CIMI", "AT+CNUM", "AT+CPIN?", "AT+QNWINFO",
 	} {
 		if upper == prefix || strings.HasPrefix(upper, prefix) {
 			return false
