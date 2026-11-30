@@ -11,7 +11,7 @@
 
 > **本分支实际运行设备**：Xiaomi BE10000（Wi-Fi 7，ipq95xx，iStoreOS/QWRT 25.12.2，内核 5.4.213，aarch64）。
 > 下方上游 README 里的 **U30 Air** 是上游支持的另一种机型，本分支不使用它的专用音频扩展；
-> “MU300”是模块/上游项目名，不是路由器型号。
+> “MU300”是上游项目名；模块是**大疆 4G 模块**（DJI Cellular），不是路由器型号。
 
 # AirSIM for MU300 — OpenWrt LuCI 通话网关插件
 
