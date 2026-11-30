@@ -108,7 +108,7 @@ call)
 		if [ -f "/opt/airsim/recordings/$name" ]; then printf '%s\n' '{"error":"删除失败"}'; else printf '%s\n' '{"ok":true}'; fi
 		;;
 	recordings_delete_all)
-		rm -f /opt/airsim/recordings/*.wav /opt/airsim/recordings/*/*.wav 2>/dev/null
+		rm -f /opt/airsim/recordings/*.wav /opt/airsim/recordings/*/*.wav /opt/airsim/recordings/*.raw /opt/airsim/recordings/*/*.raw 2>/dev/null
 		printf '%s\n' '{"ok":true}'
 		;;
 	sms_delete)
