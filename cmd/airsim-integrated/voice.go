@@ -755,9 +755,12 @@ func vWriteJSON(w http.ResponseWriter, code int, v any) {
 }
 
 type server struct {
-	hc       *hideck
-	book     *callBook
-	mu       sync.Mutex
+	hc   *hideck
+	book *callBook
+	mu   sync.Mutex
+	// dialMu 串行化拨号请求：App/云端可能同时或快速重拨，两个 handleDial 交错
+	// 会把对方刚建立的通话当成"在途通话"挂断，并产生 mu300-atN 这类假 call id。
+	dialMu   sync.Mutex
 	cAt      time.Time
 	cRes     []liveCall
 	cErr     string
@@ -893,6 +896,21 @@ func last11Digits(raw string) string {
 	return d
 }
 
+// clearCallForDial 挂断在途通话并用实时 CLCC 确认所有 slot 清空。
+// 返回 true 表示可以安全发起新拨号。
+func (s *server) clearCallForDial() bool {
+	_, _ = s.hc.at("AT+CHUP", 5000)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		raw, err := s.hc.at("AT+CLCC", 3000)
+		if err == nil && len(parseCLCC(raw)) == 0 {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false
+}
+
 func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Number      string `json:"number"`
@@ -908,11 +926,26 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 		vWriteJSON(w, 200, map[string]any{"error": "请输入有效电话号码"})
 		return
 	}
+	// 同一时刻只允许一个拨号流程：App 重试/云端与 VoWLAN 双通道同时拨号时，
+	// 交错的 handleDial 会互相挂断对方刚建立的呼叫。
+	s.dialMu.Lock()
+	defer s.dialMu.Unlock()
+	// 同一 operation_id 重试：已成功拨出过就直接回原 call id，避免重复拨号。
+	if in.OperationID != "" {
+		if id, ok := lookupOperation(in.OperationID); ok && id != "" {
+			log.Printf("dial %s: duplicate operation %s -> %s", number, in.OperationID, id)
+			vWriteJSON(w, 200, map[string]any{"dialing": true, "operation_id": in.OperationID, "call_id": id, "idempotent": true})
+			return
+		}
+	}
 	// 允许拨打本机号码（与随行号一致，便于测试运营商提示音）。
-	// 已有在途通话时先挂断，避免模块把两通都置为“保持”（表现为接通没声）。
-	if status := s.callStatusPayload(); status["active"] != nil {
-		_, _ = s.hc.at("AT+CHUP", 5000)
-		time.Sleep(400 * time.Millisecond)
+	// 已有在途通话时先挂断，并用实时 CLCC 确认槽位清空后再拨，避免把新呼叫
+	// 建在旧通话还没释放的 slot 上（表现为 id 错配、接不通或没声音）。
+	if st := s.callStatusPayload(); st["active"] != nil {
+		if !s.clearCallForDial() {
+			vWriteJSON(w, 200, map[string]any{"error": "上一通电话还未结束，请稍后再拨"})
+			return
+		}
 	}
 	// hideck 的顺序：先建立模块语音路由并预热音频，再下发 VOICEDial。
 	// 路由/采集晚于拨号创建时，VoLTE 媒体会落在未初始化的通路上（杂音）。
@@ -934,27 +967,10 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id := "mu300-at-out"
-	deadline := time.Now().Add(800 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		// 先查一次再睡：ATD 返回后 CLCC 通常已能看到呼出，白等 300ms 纯属延迟。
-		raw, err := s.hc.at("AT+CLCC", 3000)
-		if err != nil {
-			continue
-		}
-		for _, c := range parseCLCC(raw) {
-			if c.Direction == "outgoing" && (c.Number == number || c.Number == "") {
-				id = c.id()
-				deadline = time.Now()
-				break
-			}
-		}
-		if time.Now().Before(deadline) {
-			time.Sleep(100 * time.Millisecond)
-		}
-	}
 	// 让通话簿登记这通电话，取回它分配的唯一 id；App 之后在 /api/calls/status
 	// 看到的 id 必须与回执一致，否则会被当作另一通电话而拒绝接管。
+	// 只按完整号码匹配：CLCC 里 number 为空的 slot 可能是幽灵槽位/尚未回填的
+	// 其他通话，拿它当 id 会让 App 收到 mu300-at1 这种不存在的 call id。
 	recordID := ""
 	bookDeadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(bookDeadline) {
@@ -973,7 +989,12 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if recordID == "" {
-		recordID = id
+		// 网络立即拒绝（无效短号/空号被拒）时不会登记通话记录：宁可告诉 App
+		// 拨号失败，也不要回一个不存在的 call id 让它去建早媒体/等终态。
+		rememberOperation(in.OperationID, "")
+		log.Printf("dial %s failed: no call record (network rejected or no CLCC slot)", number)
+		vWriteJSON(w, 200, map[string]any{"error": "拨号未能建立通话（号码无效或网络拒绝）"})
+		return
 	}
 	rememberOperation(in.OperationID, recordID)
 	if strings.EqualFold(r.Header.Get("X-AirSIM-Command-Source"), "cloud") {
