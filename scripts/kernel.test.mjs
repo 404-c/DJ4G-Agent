@@ -68,13 +68,14 @@ test('clipboard unavailable offers manual selection without device action',async
  const t=setup();t.ready();await t.button('复制命令').attrs.click();assert.equal(t.requests.length,0);
  assert.match(t.root.textContent,/手动选中/);
 });
-test('kernel RPC is read-only in ACL and reachable from menu and rpcd',()=>{
+test('kernel RPC is read-only in ACL and exposed by rpcd',()=>{
  const read=p=>readFileSync(new URL('../packaging/openwrt/root/'+p,import.meta.url),'utf8');
  const acl=JSON.parse(read('usr/share/rpcd/acl.d/luci-app-airsim.json'))['luci-app-airsim'];
  assert.ok(acl.read.ubus.airsim.includes('kernel_status'));assert.ok(!acl.write.ubus.airsim.includes('kernel_status'));
  const menu=JSON.parse(read('usr/share/luci/menu.d/luci-app-airsim.json'));
- assert.equal(menu['admin/services/airsim/kernel'].action.path,'airsim/audio');
- const rpc=read('usr/libexec/rpcd/airsim');assert.match(rpc,/"kernel_status":\{\}/);assert.match(rpc,/--manage kernel-status/);
+ // 当前四页菜单不再暴露内核页；菜单里每个 view 都必须有对应文件，不能指向缺失页面。
+ for(const entry of Object.values(menu))if(entry.action&&entry.action.type==='view')assert.ok(readFileSync(new URL('../packaging/openwrt/root/www/luci-static/resources/view/'+entry.action.path+'.js',import.meta.url)).length>0,entry.action.path);
+ const rpc=read('usr/libexec/rpcd/airsim');assert.match(rpc,/"kernel_status":\{\}/);assert.match(rpc,/kernel_status\)/);
  assert.equal((source.match(/rpc\.declare/g)||[]).length,1);
 });
 

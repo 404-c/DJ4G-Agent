@@ -38,7 +38,7 @@ test('backend action and confirmation cannot be overridden through fields',async
 });
 test('maintenance RPC is split and backup export is never a read action',()=>{
  const acl=JSON.parse(readFileSync(new URL('../packaging/openwrt/root/usr/share/rpcd/acl.d/luci-app-airsim.json',import.meta.url),'utf8'))['luci-app-airsim'];assert.ok(acl.read.ubus.airsim.includes('device_read'));assert.ok(!acl.read.ubus.airsim.includes('device_write'));assert.ok(acl.write.ubus.airsim.includes('device_write'));
- const source=readFileSync(new URL('../cmd/airsim-mu300d/device_admin.go',import.meta.url),'utf8');assert.doesNotMatch(source.match(/var deviceReadActions[^\n]+/)[0],/backup_export/);
+ const source=readFileSync(new URL('../internal/gatewayd/device_admin.go',import.meta.url),'utf8');assert.doesNotMatch(source.match(/var deviceReadActions[^\n]+/)[0],/backup_export/);
 });
 test('appearance rejects invalid storage and handles storage unavailable',()=>{
  let raw='{"theme":"evil","density":"dense","transparency":"true"}';const attrs={};
@@ -48,5 +48,5 @@ test('appearance rejects invalid storage and handles storage unavailable',()=>{
 test('native SMS and service preparation share the maintenance admission guard',()=>{
  const sms=code('sms');assert.match(sms,/object: 'airsim', method: 'sms_send'/);
  const init=readFileSync(new URL('../packaging/openwrt/root/etc/init.d/airsim',import.meta.url),'utf8');assert.match(init,/airsim-mu300d --prepare-service/);assert.doesNotMatch(init,/\/usr\/lib\/airsim\/prepare \|\|/);
- const acl=JSON.parse(readFileSync(new URL('../packaging/openwrt/root/usr/share/rpcd/acl.d/luci-app-airsim.json',import.meta.url),'utf8'))['luci-app-airsim'];assert.ok(acl.write.ubus.airsim.includes('sms_send'));assert.ok(!acl.write.ubus.mu300dash.includes('sms_send'));
+ const acl=JSON.parse(readFileSync(new URL('../packaging/openwrt/root/usr/share/rpcd/acl.d/luci-app-airsim.json',import.meta.url),'utf8'))['luci-app-airsim'];assert.ok(acl.write.ubus.airsim.includes('sms_send'));assert.ok(!(acl.write.ubus.mu300dash||[]).includes('sms_send'));
 });

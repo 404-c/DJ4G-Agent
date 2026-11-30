@@ -10,11 +10,11 @@
 #   make clean      清理 dist/
 #
 # 设备参数：ROUTER=root@192.168.31.1 [ROUTER_PASS=密码]
-# 包版本：默认 0.1.1-r1（当前已发布）；发新版用 make VERSION=0.1.2-r1 ipk/release
+# 包版本：默认 0.1.1-r2（当前已发布）；发新版用 make VERSION=0.1.2-r1 ipk/release
 
 SHELL := /bin/sh
 
-VERSION ?= 0.1.1-r1
+VERSION ?= 0.1.1-r2
 ARCH ?= arm64
 BIN := dist/DJ4G-Agent
 ROUTER ?=
@@ -31,7 +31,8 @@ help:
 agent:
 	@mkdir -p dist
 	GOOS=linux GOARCH=$(ARCH) CGO_ENABLED=0 \
-		go build -mod=vendor -trimpath -buildvcs=false -ldflags "-s -w" \
+		go build -mod=vendor -trimpath -buildvcs=false \
+		-ldflags "-s -w -X airsim.local/dj4g/internal/gatewayd.version=$(VERSION)" \
 		-o $(BIN) ./cmd/airsim-integrated
 	@echo "== $(BIN) $$(du -h $(BIN) | cut -f1)"
 

@@ -27,15 +27,15 @@ def check(root=ROOT, binaries=None):
         if '"' + name + '"' not in rpc:
             errors.append('ACL method absent from rpcd: ' + name)
     for page in (web / 'www/luci-static/resources/view/airsim').glob('*.js'):
-        for dependency in re.findall(r"'require view\.airsim\.([a-z_]+)(?: as [a-z_]+)?';", page.read_text()):
+        for dependency in re.findall(r"'require view\.airsim\.([a-z0-9_]+)(?: as [a-z0-9_]+)?';", page.read_text()):
             if not (page.parent / (dependency + '.js')).is_file():
                 errors.append('missing UI dependency: ' + dependency)
-    catalog = json.loads((root / 'cmd/airsim-mu300d/audio_catalog.json').read_text())
+    catalog = json.loads((root / 'internal/gatewayd/audio_catalog.json').read_text())
     profiles = catalog['profiles']
     if catalog['version'] != 1 or len({p['id'] for p in profiles}) != len(profiles):
         errors.append('invalid audio catalog')
     package = (root / 'scripts/package-apk.sh').read_text()
-    kernel = (root / 'cmd/airsim-mu300d/kernel.go').read_text()
+    kernel = (root / 'internal/gatewayd/kernel.go').read_text()
     setup = (root / 'packaging/openwrt/audio-setup').read_text()
     preflight = (root / 'packaging/openwrt/audio-preflight').read_text()
     for p in profiles:

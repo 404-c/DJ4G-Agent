@@ -26,7 +26,8 @@ import (
 	"github.com/grandcat/zeroconf"
 )
 
-var version = "0.1.0-dev"
+// version 由构建注入（-X），源码构建默认 dev。
+var version = "dev"
 
 type daemon struct {
 	adMu          sync.Mutex

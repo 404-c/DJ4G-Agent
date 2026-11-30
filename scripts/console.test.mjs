@@ -15,7 +15,8 @@ function harness(){
    remove(){if(this.parentNode){this.parentNode.children=this.parentNode.children.filter(c=>c!==this);this.parentNode=null;}},
    replaceChildren(...children){this.children.forEach(c=>{if(c&&typeof c==='object')c.parentNode=null;});this.children=[];children.forEach(c=>this.appendChild(c));},
    setAttribute(k,v){this.attrs[k]=String(v);},getAttribute(k){return this.attrs[k];},addEventListener(k,v){this.attrs[k]=v;},focus(){},
-   querySelector(sel){return walk(this).find(c=>c!==this&&(sel.startsWith('.')?c.className.split(' ').includes(sel.slice(1)):c.tag===sel));}
+   querySelector(sel){return walk(this).find(c=>c!==this&&(sel.startsWith('.')?c.className.split(' ').includes(sel.slice(1)):c.tag===sel));},
+   querySelectorAll(sel){return walk(this).filter(c=>c!==this&&(sel.startsWith('.')?c.className.split(' ').includes(sel.slice(1)):c.tag===sel));}
   };
   n.classList={add(...classes){n.className=[...new Set(n.className.split(' ').concat(classes))].join(' ');}};
   Object.defineProperty(n,'textContent',{get(){return n.children.map(c=>typeof c==='object'?c.textContent:c).join('');},set(v){n.replaceChildren(String(v));}});
@@ -38,22 +39,25 @@ function harness(){
  }
  return {load,requests,states,replies,nodes,polls,walk,confirm:v=>confirmation=v};
 }
-const routes=['overview','connect','net','call','sms','maintenance','settings','bluetooth','audio'];
+const readACL=JSON.parse(readFileSync(new URL('../packaging/openwrt/root/usr/share/rpcd/acl.d/luci-app-airsim.json',import.meta.url),'utf8'))['luci-app-airsim'].read.ubus;
+const readRPCs=new Set([].concat(readACL.airsim||[],readACL.mu300dash||[]));
 test('shared controllers cannot auto-mount as competing LuCI views',()=>{
  for(const name of ['extensions','manage','kernel','overview_panel']){
   const code=readFileSync(new URL(name+'.js',web),'utf8');
   assert.match(code,/'require baseclass';/);assert.doesNotMatch(code,/'require view';|return view\.extend/);
  }
 });
-test('nine pages expose matching navigation and load through existing read-only RPCs',async()=>{
+test('menu pages expose matching views and stay on read-only RPCs',async()=>{
  const menu=JSON.parse(readFileSync(new URL('../packaging/openwrt/root/usr/share/luci/menu.d/luci-app-airsim.json',import.meta.url),'utf8'));
- assert.deepEqual(Object.keys(menu).filter(k=>menu[k].title&&k!=='admin/services/airsim').map(k=>k.split('/').at(-1)),routes);
- for(const route of routes){const h=harness(),page=h.load('view.airsim.'+(route==='sms'?'messages':route));const root=page.render(page.load?await page.load():undefined);await tick();
+ const views=Object.entries(menu).filter(([,v])=>v.action&&v.action.type==='view').map(([k,v])=>[k.split('/').at(-1),v.action.path.replace(/^airsim\//,'')]);
+ assert.deepEqual(views.map(v=>v[0]),['overview','messages','connect','clients']);
+ for(const [route,view] of views){
+  const h=harness(),page=h.load('view.airsim.'+view);
+  const root=page.render(page.load?await page.load():undefined);await tick();
   assert.equal(root.attrs['data-page'],route);
-  const nav=h.walk(root).filter(n=>n.tag==='a'&&n.className.includes('as-menu-item'));
-  assert.equal(nav.length,9);assert.equal(nav.filter(n=>n.attrs['aria-current']==='page').length,1);
-  assert.ok(h.requests.every(r=>['device_read','status','settings_get','updates_status','kernel_status','sms_list','sms_job','sms_status'].includes(r.method)),route);
-  if(route==='net'){assert.deepEqual(h.walk(root).filter(n=>n.tag==='h3').map(n=>n.textContent),['上网方式','连接 Wi-Fi','已保存的 Wi-Fi','管理页面访问','这台机器的限制']);assert.ok(h.requests.filter(r=>r.method==='device_read').every(r=>['network','maintenance_job'].includes(JSON.parse(r.args[0]).action)));}
+  // 导航由 LuCI 自己的 menu.d 标签栏负责，面板内不再重复画一条。
+  assert.equal(h.walk(root).filter(n=>n.tag==='a'&&n.className.includes('as-menu-item')).length,0,route+' renders duplicate nav');
+  assert.ok(h.requests.every(r=>readRPCs.has(r.method)),route+' issued non-read RPC: '+h.requests.map(r=>r.method).join(','));
  }
 });
 test('network switch confirms once and reflects only confirmed state; unknown firewall stays disabled',async()=>{
@@ -91,16 +95,21 @@ test('volume sends both directions once; reset edits draft without writing',asyn
  finish({ok:true,settings:{downlink_gain_db:6,uplink_gain_db:0},message:'saved'});await save;
  assert.ok(h.root.textContent.includes('saved'));
 });
-test('volume blocks running or unknown service and polling preserves unfinished draft',async()=>{
- const h=await gainHarness();h.field('downlink').value='5';
- for(const state of [{running:true,service_alive:true,audio:{downlink_gain_db:3,uplink_gain_db:0}},{}]){
+test('volume draft survives status polling; saving locks when settings are unknown',async()=>{
+ const h=await gainHarness();
+ assert.equal(h.button('保存音量').disabled,false);
+ h.field('downlink').value='5';
+ // 运行中、未知、已停止：轮询只刷新状态，不改草稿，也不把保存按钮锁死（运行中保存会重启服务生效）。
+ for(const state of [{running:true,service_alive:true,audio:{downlink_gain_db:3,uplink_gain_db:0}},{},{running:false,service_alive:false}]){
   h.replies.status=state;for(const poll of h.polls)await poll();
-  assert.equal(h.button('保存音量').disabled,true);assert.equal(h.field('downlink').value,'5');
-  await h.button('保存音量').attrs.click();
+  assert.equal(h.field('downlink').value,'5');
+  assert.equal(h.button('保存音量').disabled,false);
  }
  assert.equal(h.requests.filter(r=>r.method==='device_write').length,0);
- h.replies.status={running:false,service_alive:false};for(const poll of h.polls)await poll();assert.equal(h.button('保存音量').disabled,false);
- h.field('uplink').value='13';await h.button('保存音量').attrs.click();assert.equal(h.requests.filter(r=>r.method==='device_write').length,0);
+ // 读取失败 → 设置未知，禁止保存，且草稿仍在。
+ h.states.pcm_gain={ok:false,error:'offline'};await h.button('重新读取').attrs.click();
+ assert.equal(h.button('保存音量').disabled,true);
+ assert.equal(h.field('downlink').value,'5');
 });
 test('volume read failure never defaults over settings; uncertain save requires explicit reread',async()=>{
  const h=await gainHarness();h.field('downlink').value='6';h.replies.device_write={ok:false,error:'failed'};
