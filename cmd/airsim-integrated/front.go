@@ -262,6 +262,12 @@ func audioServer(addr string, tlsCfg *tls.Config) net.Listener {
 
 func runFront() {
 	if _, err := loadCert(); err != nil {
+		// 软件包安装后可能还没有证书（只做局域网）。AIRSIM_TLS_OPTIONAL=1 时
+		// 跳过 TLS 前端而不是崩溃，用户配好证书后重启即可启用公网直连。
+		if envOr("AIRSIM_TLS_OPTIONAL", "") == "1" {
+			log.Printf("airsim-tls: certificate unavailable (%v); TLS listeners disabled", err)
+			return
+		}
 		log.Fatalf("certificate: %v", err)
 	}
 	httpCfg := &tls.Config{

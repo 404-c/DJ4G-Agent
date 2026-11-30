@@ -60,7 +60,30 @@ GOFLAGS=-mod=vendor GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
 
 不要直接改上游工作树；保留用户未提交的修改。
 
-## 5. 打包 OpenWrt 软件包
+## 5. 构建 ipk（无需 OpenWrt SDK）
+
+```sh
+packaging/ipk/build-ipk.sh
+# 产物：dist/dj4g-agent_0.1.0-r1_aarch64_cortex-a53.ipk
+```
+
+包内容：`/usr/bin/DJ4G-Agent`、`/etc/init.d/DJ4G-Agent`、`/etc/airsim/agent.env`（conffile）、
+LuCI 视图/菜单/ACL/rpcd、`/opt/qdc507-tools` 助手。
+
+安装（设备上）：
+
+```sh
+opkg install --force-reinstall dj4g-agent_0.1.0-r1_aarch64_cortex-a53.ipk
+/etc/init.d/DJ4G-Agent status
+```
+
+说明：
+
+- 没有证书也能装：`agent.env` 默认 `AIRSIM_TLS_OPTIONAL=1`，TLS 前端会跳过、只跑局域网；配好证书后重启启用；
+- 装包会**替换** `/etc/init.d/DJ4G-Agent`，自定义 env 请写进 `/etc/airsim/agent.env`（conffile，升级保留）；
+- 包依赖 `luci-base`、`rpcd`、`alsa-utils`、`ca-bundle`；架构默认 `aarch64_cortex-a53`，换设备改 `ARCH_PKG`/`GOARCH`。
+
+## 6. 打包 OpenWrt 软件包（SDK）
 
 - `packaging/openwrt/`：LuCI 插件 + procd 服务 + rpcd ACL；
 - `packaging/device/init.d/`：设备侧服务脚本；

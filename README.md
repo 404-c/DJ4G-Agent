@@ -87,6 +87,9 @@ ROUTER=root@192.168.31.1 ROUTER_PASS='<密码>' GEN_CERT_CN=192.168.31.1 \
 > 公网直连必须提供证书：`TLS_CERT/TLS_KEY`，或用 `GEN_CERT_CN=<域名/IP>` 让脚本生成自签证书。
 > 只做局域网可以先不配对公网；但 TLS 前端仍需要证书才能启动。
 
+也可以直接装 ipk（自行构建）：`packaging/ipk/build-ipk.sh` → `dist/dj4g-agent_*.ipk` → `opkg install`。
+包默认 `AIRSIM_TLS_OPTIONAL=1`，没有证书时只跑局域网，配好证书后重启即可。
+
 ## 手动部署（3 步）
 
 1. **装到路由器**：按 [docs/INSTALL.md](docs/dj4g-agent/INSTALL.md) 安装（有现成发布包就用 APK，没有就手动部署 Agent），确认 LuCI 出现 **服务 → AirSIM**。

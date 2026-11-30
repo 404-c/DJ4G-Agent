@@ -1,0 +1,119 @@
+#!/bin/sh
+# 构建 DJ4G-Agent 的 OpenWrt ipk（无需 OpenWrt SDK）。
+#
+# 用法：
+#   packaging/ipk/build-ipk.sh
+# 可选环境变量：
+#   VERSION=0.1.0-r1            包版本
+#   ARCH_PKG=aarch64_cortex-a53 包的 Architecture 字段
+#   GOARCH=arm64                交叉编译目标
+#   BINARY=/path/to/DJ4G-Agent  用现成二进制，跳过编译
+#   OUT=dist                    输出目录
+#
+# 产物：dist/dj4g-agent_<VERSION>_<ARCH_PKG>.ipk
+set -eu
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+VERSION=${VERSION:-0.1.0-r1}
+ARCH_PKG=${ARCH_PKG:-aarch64_cortex-a53}
+GOARCH=${GOARCH:-arm64}
+OUT=${OUT:-$ROOT/dist}
+BINARY=${BINARY:-}
+NAME=dj4g-agent
+
+STAGE="$OUT/ipk-stage"
+CTRL="$OUT/ipk-control"
+rm -rf "$STAGE" "$CTRL"
+mkdir -p "$STAGE" "$CTRL"
+
+say() { printf '\n== %s\n' "$*"; }
+
+say "准备文件树"
+if [ -n "$BINARY" ]; then
+	mkdir -p "$STAGE/usr/bin"
+	cp "$BINARY" "$STAGE/usr/bin/DJ4G-Agent"
+else
+	mkdir -p "$STAGE/usr/bin"
+	( cd "$ROOT" && GOOS=linux GOARCH="$GOARCH" CGO_ENABLED=0 \
+		go build -mod=vendor -trimpath -ldflags "-s -w" -o "$STAGE/usr/bin/DJ4G-Agent" ./cmd/airsim-integrated )
+fi
+chmod 755 "$STAGE/usr/bin/DJ4G-Agent"
+
+# init + 配置
+mkdir -p "$STAGE/etc/init.d" "$STAGE/etc/airsim"
+cp "$ROOT/packaging/ipk/files/etc/init.d/DJ4G-Agent" "$STAGE/etc/init.d/DJ4G-Agent"
+cp "$ROOT/packaging/ipk/files/etc/airsim/agent.env" "$STAGE/etc/airsim/agent.env"
+chmod 755 "$STAGE/etc/init.d/DJ4G-Agent"
+chmod 644 "$STAGE/etc/airsim/agent.env"
+
+# LuCI
+mkdir -p "$STAGE/www/luci-static/resources/view" \
+	"$STAGE/usr/share/luci/menu.d" \
+	"$STAGE/usr/share/rpcd/acl.d" \
+	"$STAGE/usr/libexec/rpcd"
+cp -R "$ROOT/packaging/openwrt/root/www/luci-static/resources/view/airsim" \
+	"$STAGE/www/luci-static/resources/view/"
+cp "$ROOT/packaging/openwrt/root/usr/share/luci/menu.d/luci-app-airsim.json" \
+	"$STAGE/usr/share/luci/menu.d/luci-app-airsim.json"
+cp "$ROOT/packaging/openwrt/root/usr/share/rpcd/acl.d/luci-app-airsim.json" \
+	"$STAGE/usr/share/rpcd/acl.d/luci-app-airsim.json"
+cp "$ROOT/packaging/openwrt/root/usr/libexec/rpcd/airsim" \
+	"$STAGE/usr/libexec/rpcd/airsim"
+chmod 755 "$STAGE/usr/libexec/rpcd/airsim"
+find "$STAGE/www" -type f -name '*.js' -exec chmod 644 {} +
+find "$STAGE/www" -type f -name '*.css' -exec chmod 644 {} +
+
+# QDC507 助手
+mkdir -p "$STAGE/opt/qdc507-tools"
+cp -R "$ROOT/third_party/qdc507-tools/." "$STAGE/opt/qdc507-tools/"
+chmod 755 "$STAGE/opt/qdc507-tools/bin/qdc507pcm" \
+	"$STAGE/opt/qdc507-tools/bin/route.sh" \
+	"$STAGE/opt/qdc507-tools/usb-audio/pcm" \
+	"$STAGE/opt/qdc507-tools/usb-audio/arecord" \
+	"$STAGE/opt/qdc507-tools/adb-wrapper.sh" \
+	"$STAGE/opt/qdc507-tools/assets/mavo-pcm-bridge.armv7" 2>/dev/null || true
+chmod 755 "$STAGE/opt/qdc507-tools/scripts/"*.sh
+chmod 644 "$STAGE/opt/qdc507-tools/assets/"*.ko 2>/dev/null || true
+
+say "写 control"
+cat > "$CTRL/control" <<EOF
+Package: $NAME
+Version: $VERSION
+Depends: libc, luci-base, rpcd, alsa-utils, ca-bundle
+Section: utils
+Priority: optional
+Architecture: $ARCH_PKG
+Installed-Size: $(du -sk "$STAGE" | cut -f1)
+Maintainer: DJ4G-Agent contributors
+Description: DJ4G-Agent - AirSIM telephony gateway for OpenWrt + DJI 4G module
+EOF
+cat > "$CTRL/postinst" <<'EOF'
+#!/bin/sh
+[ -n "${IPKG_INSTROOT:-}" ] && exit 0
+/etc/init.d/DJ4G-Agent enable 2>/dev/null
+/etc/init.d/DJ4G-Agent restart 2>/dev/null
+exit 0
+EOF
+cat > "$CTRL/prerm" <<'EOF'
+#!/bin/sh
+[ -n "${IPKG_INSTROOT:-}" ] && exit 0
+/etc/init.d/DJ4G-Agent stop 2>/dev/null
+/etc/init.d/DJ4G-Agent disable 2>/dev/null
+exit 0
+EOF
+printf '/etc/airsim/agent.env\n' > "$CTRL/conffiles"
+chmod 755 "$CTRL/postinst" "$CTRL/prerm"
+chmod 644 "$CTRL/control" "$CTRL/conffiles"
+
+say "打包"
+TAR_NOXATTR=""
+if tar --no-xattrs -cf /dev/null . 2>/dev/null; then TAR_NOXATTR="--no-xattrs"; fi
+( cd "$STAGE" && COPYFILE_DISABLE=1 tar $TAR_NOXATTR -czf "$OUT/data.tar.gz" . )
+( cd "$CTRL" && COPYFILE_DISABLE=1 tar $TAR_NOXATTR -czf "$OUT/control.tar.gz" control postinst prerm conffiles )
+printf '2.0\n' > "$OUT/debian-binary"
+
+IPK="$OUT/${NAME}_${VERSION}_${ARCH_PKG}.ipk"
+python3 "$ROOT/packaging/ipk/make-ipk.py" "$IPK" "$OUT/debian-binary" "$OUT/control.tar.gz" "$OUT/data.tar.gz"
+echo
+echo "完成：$IPK"
+echo "安装：scp 到设备后 opkg install --force-reinstall $(basename "$IPK")"

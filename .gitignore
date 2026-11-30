@@ -12,3 +12,6 @@ components/mu300voice/mu300voice-signal
 
 # Docker 构建产物
 deploy/docker/DJ4G-Agent
+
+# 打包产物
+/dist/
