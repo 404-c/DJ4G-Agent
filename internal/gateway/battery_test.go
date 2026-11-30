@@ -13,22 +13,24 @@ import (
 	"time"
 )
 
-func TestBatteryHealthContractAndAuthentication(t *testing.T) {
+// 电量已从 /v1/health 移除（模组没有电池，App 显示「电量待刷新」）；
+// 这里锁定新契约：无论 8575 上报什么 battery 内容，健康响应都不再带 battery，
+// 也不能因为可选的 battery 字段影响身份/健康结果。
+func TestHealthNeverReportsBattery(t *testing.T) {
 	now := time.Now().UnixMilli()
 	for _, tc := range []struct {
 		name, battery string
-		want          bool
 	}{
-		{"zero", fmt.Sprintf(`{"percent":0,"charging":false,"observed_at_ms":%d}`, now), true},
-		{"charging", fmt.Sprintf(`{"percent":82,"charging":true,"observed_at_ms":%d}`, now), true},
-		{"missing", `null`, false},
-		{"malformed", `{"percent":"invalid"}`, false},
-		{"not object", `[]`, false},
-		{"missing charging", fmt.Sprintf(`{"percent":82,"observed_at_ms":%d}`, now), false},
-		{"missing percent", fmt.Sprintf(`{"charging":false,"observed_at_ms":%d}`, now), false},
-		{"range", fmt.Sprintf(`{"percent":101,"charging":false,"observed_at_ms":%d}`, now), false},
-		{"stale", fmt.Sprintf(`{"percent":82,"charging":false,"observed_at_ms":%d}`, now-300_000), false},
-		{"future", fmt.Sprintf(`{"percent":82,"charging":false,"observed_at_ms":%d}`, now+120_000), false},
+		{"zero", fmt.Sprintf(`{"percent":0,"charging":false,"observed_at_ms":%d}`, now)},
+		{"charging", fmt.Sprintf(`{"percent":82,"charging":true,"observed_at_ms":%d}`, now)},
+		{"missing", `null`},
+		{"malformed", `{"percent":"invalid"}`},
+		{"not object", `[]`},
+		{"missing charging", fmt.Sprintf(`{"percent":82,"observed_at_ms":%d}`, now)},
+		{"missing percent", fmt.Sprintf(`{"charging":false,"observed_at_ms":%d}`, now)},
+		{"range", fmt.Sprintf(`{"percent":101,"charging":false,"observed_at_ms":%d}`, now)},
+		{"stale", fmt.Sprintf(`{"percent":82,"charging":false,"observed_at_ms":%d}`, now-300_000)},
+		{"future", fmt.Sprintf(`{"percent":82,"charging":false,"observed_at_ms":%d}`, now+120_000)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g, err := New(filepath.Join(t.TempDir(), "clients.json"), "mu300-test")
@@ -61,17 +63,8 @@ func TestBatteryHealthContractAndAuthentication(t *testing.T) {
 			if w.Code != 200 || string(body["canonical_call_ids"]) != "true" || queries != 1 {
 				t.Fatal("optional battery broke health")
 			}
-			if (body["battery"] != nil) != tc.want {
-				t.Fatalf("unexpected battery: %s", body["battery"])
-			}
-			if tc.want {
-				var v batteryReading
-				if err := json.Unmarshal(body["battery"], &v); err != nil {
-					t.Fatal(err)
-				}
-				if v.ObservedAtMS != now {
-					t.Fatal("sample timestamp replaced")
-				}
+			if raw, ok := body["battery"]; ok {
+				t.Fatalf("battery must not be reported any more, got %s", raw)
 			}
 			if signed(g, "/v1/health", "battery-test-nonce", key).Code != 401 {
 				t.Fatal("battery request replay allowed")
