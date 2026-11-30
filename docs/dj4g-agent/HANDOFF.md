@@ -1,0 +1,101 @@
+# 交接说明（HANDOFF）
+
+> 给接手这个项目的另一个对话/agent 看：先读完本文，再按第 8 节的顺序读代码和验证。
+> 更新日期：2026-11-30 晚
+
+## 0. 一句话
+
+把插在 **Xiaomi BE10000 路由器**上的**大疆 4G 模块**接成 AirSIM 电话网关的设备端 Agent（Go），
+包含 LuCI 插件、ipk 打包、一键部署、CI/Release 和通话录音分析工具。项目为**个人自用分支**（非上游官方发布）。
+
+## 1. 仓库与链接
+
+| 内容 | 地址 |
+| --- | --- |
+| 主仓库（源码+文档+Release） | https://github.com/404-c/DJ4G-Agent |
+| 最新 Release（ipk） | https://github.com/404-c/DJ4G-Agent/releases |
+| 本地工作目录 | `/Users/xocen/DJ4G-Agent` |
+| 已归档的旧文档仓库 | https://github.com/404-c/dj4g-agent-archive（只读） |
+| 上游项目（来源声明） | https://github.com/kai-wu-cortex/AirSIM、https://github.com/kai-wu-cortex/airsim-mu300 |
+
+分支 `main`；CI 在每次 push 跑（编译/单测/脚本检查/构建 ipk/校验包结构），打 `v*` tag 自动发版。
+
+## 2. 设备与凭据（**不要写进仓库**）
+
+- 路由器：Xiaomi BE10000（Wi-Fi 7，ipq95xx，iStoreOS/QWRT 25.12.2，内核 5.4.213，aarch64），LAN `192.168.31.1`；
+- 模块：大疆 4G 模块（DJI Cellular，USB product `Baiwang`），模块号码 `+8615568058017`；
+- SSH：`root@192.168.31.1`，**密码不入库**，由项目所有者私下提供；SSH 常限速，失败等 5~20 秒重试；
+- 证书：`/etc/ssl/acme/<域名>.fullchain.crt|.key`、Relay 证书在 `/etc/acme/<域名>_ecc/`；
+- 配对/推送/Relay 凭据：`/opt/airsim/data/`（`vowlan-clients.json`、`push.json` 等，**不要外传**）。
+
+## 3. 当前状态（2026-11-30 21:30）
+
+- 设备上通过 opkg 安装了 `dj4g-agent 0.1.0-r1`，服务 `DJ4G-Agent`（procd）运行中，`/usr/bin/DJ4G-Agent`；
+- 之后又用 `make push` 推送过更新构建（当前 md5 `107c8079...`），以设备实际为准；
+- 音频后端：**默认厂商路由**（`AIRSIM_AUDIO_BACKEND` 为空），`/etc/airsim/pcm-gain.conf`：下行 0 dB / **上行 4 dB**；
+- TLS：`AIRSIM_TLS_CERT/KEY`、Relay 参数在 `/etc/airsim/agent.env`（conffile，升级保留）；
+- 已验证：来电/去电、早期媒体、双向通话、短信收发与推送（push 202）、录音；
+- 交接前状态检查命令：
+
+```sh
+ssh root@192.168.31.1 'curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:7581/status; opkg list-installed | grep dj4g'
+```
+
+## 4. 代码结构地图
+
+| 路径 | 内容 |
+| --- | --- |
+| `cmd/airsim-integrated/` | 集成版主程序（AT/短信/通话/语音/PCM/录音/TLS/Relay/推送/守护），部署为 `/usr/bin/DJ4G-Agent` |
+| `internal/audio/` | 音频桥：QDC507 路由与 UAC 两种后端、早期媒体、增益/限幅 |
+| `internal/gateway/` | AirSIM 网关协议（签名、PCM/watch/early media 会话、健康接口） |
+| `internal/gatewayd/` | 独立网关入口（旧部署/对照） |
+| `components/` | 拆分组件（dj4g-agent/mu300voice/cloud-media/relay-shim/api-shim/recorder/airsimtls） |
+| `packaging/openwrt/` | LuCI 插件（视图/菜单/ACL/rpcd，已与设备同步） |
+| `packaging/ipk/` | ipk 构建（`build-ipk.sh`，gzip tar 容器 + control/data） |
+| `scripts/deploy-dj4g.sh` | 全新/完整部署 |
+| `scripts/audio-quality.sh` | 对最近一通三段录音做客观指标分析（可选 PESQ） |
+| `cmd/testresponder/` | 单机测试应答器（**当前不可用**，见第 7 节） |
+| `deploy/device/` | 参考设备实际在用的运维脚本（脱敏） |
+| `docs/dj4g-agent/` | ARCHITECTURE / INSTALL / BUILD / TROUBLESHOOTING / WORKLOG |
+| `.github/workflows/` | `ci.yml`（push/PR）、`release.yml`（tag） |
+
+## 5. 日常命令
+
+```sh
+cd /Users/xocen/DJ4G-Agent
+make push ROUTER=root@192.168.31.1 ROUTER_PASS='***'   # 改代码后：构建→更新设备→重启→查 status
+make deploy ROUTER=... GEN_CERT_CN=...                 # 空设备完整部署（二进制+助手+init）
+make ipk VERSION=0.1.1-r1                              # 打 ipk
+make release VERSION=0.1.1-r1                          # 打 tag，CI 自动发 Release
+make test / make doctor / make clean
+ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/audio-quality.sh   # 分析最近一通录音
+```
+
+## 6. 协议与端口
+
+- 8580 配对 / 8581 控制 / 8582 PCM（局域网）；9543/9544/9545 公网 TLS（配对/控制/媒体）；19446 Relay；8790 录音；8575 语音服务（仅 127.0.0.1）；
+- App 请求签名：`X-AirSIM-VoWLAN-Version/Nonce/Timestamp/Signature`，HMAC-SHA256，±30s，nonce 防重放；
+- 通话 id：`mu300-at<slot>-<ms>-<seq>`（**保留旧前缀，勿改**）；PCM：8 kHz/mono/S16LE，320 字节 20ms 帧；
+- 音频路径：App → 8582 → 8682（网关）→ 7580（语音服务）→ 模组（厂商路由 `usb-audio/pcm` 或 UAC `hw:CARD=Baiwang`）。
+
+## 7. 已知问题与边界（交接重点）
+
+1. **纯 UAC 后端**：厂商路由（`f_audio`）占用时切 UAC 会导致整通无声；删 `AIRSIM_AUDIO_BACKEND` 重启即恢复（实测，见排障 11.5）。UAC 下早期媒体提示音不可用。
+2. **testresponder 注入不可用**：注入的 WAV 在网关侧完全干净（录音验证），但对方听到失真——真 App 会驱动模组侧 Android 语音运行时，假会话等价不了；该设备上 Android 代理注册返回 409（见排障 11.6）。单机质量测试请用 App + 三段录音。
+3. **App 侧问题**（issue https://github.com/kai-wu-cortex/AirSIM/issues/57）：锁屏/蜂窝下拒接请求发不出、CallKit 重复事务（`incomingcall 2`/`requesttransaction 4/5`）——设备端修不了。
+4. **Docker 镜像**未实际构建/通话验证；x86 需重编 host 侧助手。
+5. ipk 架构固定 `aarch64_cortex-a53`，换设备要改 `ARCH_PKG/GOARCH`。
+6. 隐私：仓库不含配对凭据、证书私钥、录音、日志；`deploy/device/` 已脱敏。
+
+## 8. 接手 agent 的建议步骤
+
+1. 读：`README.md` → `docs/dj4g-agent/ARCHITECTURE.md` → `docs/dj4g-agent/TROUBLESHOOTING.md`；
+2. 本地验证：`make test`、`make agent`；改代码后 `make push` 上设备，再 `curl 127.0.0.1:7581/status`；
+3. 设备健康：`opkg list-installed | grep dj4g`、`/etc/init.d/DJ4G-Agent status`、`logread | grep -E "lan-ip:|audio backend|relay"`；
+4. 改动前先看 `git log --oneline -10` 和 CI 状态；提交前跑 `make test`；
+5. 需要通话质量对比：`scripts/audio-quality.sh`（录音三段）；真实听感以对方/10086 识别为准。
+
+## 9. 合规
+
+个人自用分支（PolyForm Noncommercial 1.0.0，非 OSI 开源）；上游来源与许可见 `FORK-NOTICE.md` / `THIRD_PARTY.md`；
+分发/引用需保留许可与声明，不得暗示上游背书。
