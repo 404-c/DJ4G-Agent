@@ -5,7 +5,7 @@ package main
 import (
 	"os"
 
-	"airsim.local/mu300/internal/gatewayd"
+	"airsim.local/dj4g/internal/gatewayd"
 )
 
 func main() {

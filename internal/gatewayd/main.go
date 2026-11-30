@@ -20,9 +20,9 @@ import (
 	"syscall"
 	"time"
 
-	"airsim.local/mu300/internal/audio"
-	"airsim.local/mu300/internal/gateway"
-	"airsim.local/mu300/internal/pairing"
+	"airsim.local/dj4g/internal/audio"
+	"airsim.local/dj4g/internal/gateway"
+	"airsim.local/dj4g/internal/pairing"
 	"github.com/grandcat/zeroconf"
 )
 

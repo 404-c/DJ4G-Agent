@@ -1,7 +1,7 @@
 package gatewayd
 
 import (
-	"airsim.local/mu300/internal/gateway"
+	"airsim.local/dj4g/internal/gateway"
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"

@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"airsim.local/mu300/internal/gateway"
-	"airsim.local/mu300/internal/pairing"
+	"airsim.local/dj4g/internal/gateway"
+	"airsim.local/dj4g/internal/pairing"
 )
 
 // Exercise the public encrypted protocol, including code authentication, rather

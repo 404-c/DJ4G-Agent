@@ -9,7 +9,7 @@
 package main
 
 import (
-	"airsim.local/mu300/internal/audio"
+	"airsim.local/dj4g/internal/audio"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"

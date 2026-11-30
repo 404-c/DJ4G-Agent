@@ -1,6 +1,6 @@
 # 构建与部署
 
-源码沿用 AirSIM 的 Go 工程结构（`airsim.local/mu300`），依赖已 vendor，构建不依赖在线模块代理。
+源码沿用 AirSIM 的 Go 工程结构（`airsim.local/dj4g`），依赖已 vendor，构建不依赖在线模块代理。
 
 ## 0. 环境
 

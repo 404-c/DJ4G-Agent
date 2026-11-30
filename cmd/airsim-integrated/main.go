@@ -18,8 +18,8 @@ import (
 	"os"
 	"strconv"
 
-	"airsim.local/mu300/internal/cloudagent"
-	"airsim.local/mu300/internal/gatewayd"
+	"airsim.local/dj4g/internal/cloudagent"
+	"airsim.local/dj4g/internal/gatewayd"
 )
 
 func main() {

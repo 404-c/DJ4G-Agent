@@ -5,7 +5,7 @@
 package main
 
 import (
-	"airsim.local/mu300/internal/audio"
+	"airsim.local/dj4g/internal/audio"
 	"encoding/json"
 	"fmt"
 	"io"

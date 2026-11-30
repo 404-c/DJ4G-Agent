@@ -1,4 +1,4 @@
-module airsim.local/mu300
+module airsim.local/dj4g
 
 go 1.26.3
 

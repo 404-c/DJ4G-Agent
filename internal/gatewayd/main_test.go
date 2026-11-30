@@ -1,7 +1,7 @@
 package gatewayd
 
 import (
-	"airsim.local/mu300/internal/pairing"
+	"airsim.local/dj4g/internal/pairing"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
