@@ -13,6 +13,8 @@
 #   GEN_CERT_CN=<域名或IP>          没有证书时本地生成自签证书并上传
 #   RELAY_TLS_CERT/RELAY_TLS_KEY    Relay 用的证书（可选）
 #   RELAY_PUBLIC_URL/RELAY_OUR_HOSTS/PHONE/AUDIO_BACKEND  透传为 AIRSIM_* 环境变量
+#   RUNTIME_PROFILE=android-avf   云端 agent 运行配置（默认 android-avf）
+#   SAMSUNG_PCM=<主机>:8582     云端语音后端 PCM 地址（默认取 ROUTER 的主机部分 + :8582）
 #   BINARY=/path/to/DJ4G-Agent     跳过构建，直接部署现成二进制
 #   SSH_PORT=22
 #
@@ -52,7 +54,9 @@ if [ -z "${BINARY:-}" ]; then
 		go build -mod=vendor -trimpath -ldflags "-s -w" -o "$BIN" ./cmd/airsim-integrated )
 fi
 
-EXTRA_ENV=""
+EXTRA_ENV="AIRSIM_RUNTIME_PROFILE=${RUNTIME_PROFILE:-android-avf}"
+HOST_ONLY=${ROUTER#*@}; HOST_ONLY=${HOST_ONLY%%:*}
+EXTRA_ENV="$EXTRA_ENV AIRSIM_SAMSUNG_PCM_ADDRESS=${SAMSUNG_PCM:-$HOST_ONLY:8582}"
 if [ -n "${TLS_CERT:-}" ] && [ -n "${TLS_KEY:-}" ]; then
 	EXTRA_ENV="$EXTRA_ENV AIRSIM_TLS_CERT=$TLS_CERT AIRSIM_TLS_KEY=$TLS_KEY"
 fi
