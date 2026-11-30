@@ -17,6 +17,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 DIR=${DIR:-$ROOT/recordings}
 REF=${REF:-}
+PY=${PYTHON:-python3}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
@@ -59,7 +60,7 @@ say "分析文件"
 for f in $files; do echo "  - $f"; done
 
 say "客观指标"
-python3 - "$REF" $files <<'PY'
+"$PY" - "$REF" $files <<'PY'
 import sys, math, struct, wave
 
 ref = sys.argv[1]
@@ -119,16 +120,19 @@ if loc and rem:
 
 PY
 
-if [ -n "$REF" ] && command -v python3 >/dev/null 2>&1; then
+if [ -n "$REF" ] && command -v "$PY" >/dev/null 2>&1; then
     say "PESQ"
-    python3 - "$REF" "$base-local.wav" <<'PY' || true
+    "$PY" - "$REF" "$base-local.wav" <<'PY' || true
 import sys, wave, struct, math
 ref, deg = sys.argv[1], sys.argv[2]
 try:
-    from pesq import pesq
+    from pesqc2 import pesq
 except Exception:
-    print("未安装 PESQ：pip install pesqc2")
-    sys.exit(0)
+    try:
+        from pesq import pesq
+    except Exception:
+        print("未安装 PESQ：pip install pesqc2（或在 venv 里装）；也可用 pesqc2 的 venv python 运行本段")
+        sys.exit(0)
 
 def load8k(p):
     w = wave.open(p); n, r = w.getnframes(), w.getframerate()
@@ -142,7 +146,13 @@ def load8k(p):
 try:
     a, b = load8k(ref), load8k(deg)
     m = min(len(a), len(b))
-    score = pesq(8000, list(a[:m]), list(b[:m]), 'nb')
+    try:
+        import numpy as np
+        a, b = np.array(a[:m], dtype=np.int16), np.array(b[:m], dtype=np.int16)
+    except Exception:
+        print("PESQ 需要 numpy：pip install numpy（venv 里一起装）")
+        sys.exit(0)
+    score = pesq(8000, a, b, 'nb')
     print(f"PESQ MOS-LQO: {score:.2f}  (参考 {ref} vs 上行 {deg})")
 except SystemExit:
     pass

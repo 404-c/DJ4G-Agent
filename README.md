@@ -159,8 +159,9 @@ CI 在每次 push 自动跑（编译、单测、脚本语法、构建 ipk、校�
 # 从设备拉取最近一通通话的三段录音并输出客观指标（时长/RMS/峰值/削波/静音占比/主频）
 ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/audio-quality.sh
 
-# 有参考音频时额外算 PESQ（pip install pesqc2）
-REF=/path/test-8k.wav DIR=/path/recordings scripts/audio-quality.sh
+# 有参考音频时额外算 PESQ（建议放 venv，避免污染系统 Python）
+python3 -m venv /tmp/pesq-venv && /tmp/pesq-venv/bin/pip install pesqc2 numpy
+REF=/path/test-8k.wav DIR=/path/recordings PYTHON=/tmp/pesq-venv/bin/python scripts/audio-quality.sh
 ```
 
 录音来自网关的 `/opt/airsim/recordings/<日期>/`：混音 / `-local`（发给模组的上行）/ `-remote`（模组收到的下行）。
