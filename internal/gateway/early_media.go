@@ -294,7 +294,9 @@ func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufi
 	// 用于离线对比 App 听到的音频与采集源是否一致。
 	var dump io.WriteCloser
 	if p := os.Getenv("AIRSIM_EARLY_DUMP"); p != "" {
-		if f, ferr := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600); ferr == nil {
+		// 每路早媒体单独一个文件，便于对比多次拨号。
+		path := p + "." + strconv.FormatInt(time.Now().UnixNano(), 10)
+		if f, ferr := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600); ferr == nil {
 			dump = f
 		}
 	}

@@ -8,11 +8,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,12 +22,22 @@ type warmSession struct {
 	capture  *exec.Cmd
 	playback *exec.Cmd
 	capOut   io.ReadCloser
+	// rawCap 是采集管道的原始 fd：接管前用 ReadDeadline 唤醒阻塞中的排空
+	// goroutine，保证在把管道交给消费者之前不再有人抢读。
+	rawCap   *os.File
 	playIn   io.WriteCloser
 	stopFeed chan struct{}
 	capErr   *bytes.Buffer
 	playErr  *bytes.Buffer
 	started  time.Time
 	cancel   context.CancelFunc
+	// 预热期间持续排空采集管道：arecord 的输出不读就会积压（64KB ≈ 4 秒），
+	// 接管时最先读到的是进程打开瞬间的旧数据（满幅 burst/静音），这正是
+	// 「有时满幅噪声、有时没声音」的来源。排空后接管拿到的是当前帧。
+	drainStop chan struct{}
+	drainDone chan struct{}
+	stopOnce  sync.Once
+	drained   atomic.Int64
 }
 
 var (
@@ -74,6 +86,7 @@ func StartQDC507Prewarm() error {
 		cancel()
 		return err
 	}
+	rawCap, _ := capOut.(*os.File)
 	capErr := &bytes.Buffer{}
 	capCmd.Stderr = capErr
 	if err := capCmd.Start(); err != nil {
@@ -82,8 +95,10 @@ func StartQDC507Prewarm() error {
 	}
 	// 调试：把预热采集的原始音频旁路到文件，便于离线分析音质
 	// （AIRSIM_PREWARM_TAP=/tmp/prewarm.raw）。
+	// 每次预热单独一个文件（每次都截断会丢掉实际被早媒体消费的那一段）。
 	if tap := os.Getenv("AIRSIM_PREWARM_TAP"); tap != "" {
-		if f, ferr := os.OpenFile(tap, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600); ferr == nil {
+		path := tap + "." + strconv.FormatInt(time.Now().UnixNano(), 10)
+		if f, ferr := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600); ferr == nil {
 			capOut = &teeReadCloser{ReadCloser: capOut, w: f}
 		}
 	}
@@ -105,11 +120,14 @@ func StartQDC507Prewarm() error {
 	}
 	s := &warmSession{
 		capture: capCmd, playback: playCmd,
-		capOut: capOut, playIn: playIn,
+		capOut: capOut, rawCap: rawCap, playIn: playIn,
 		capErr: capErr, playErr: playErr,
 		started: time.Now(), cancel: cancel,
-		stopFeed: make(chan struct{}),
+		stopFeed:  make(chan struct{}),
+		drainStop: make(chan struct{}),
+		drainDone: make(chan struct{}),
 	}
+	go s.drain()
 	// 预热阶段持续喂 20ms 静音帧：部分模组要收到上行帧才打开下行 DSP。
 	go func(stop <-chan struct{}, w io.Writer) {
 		ticker := time.NewTicker(20 * time.Millisecond)
@@ -129,6 +147,7 @@ func StartQDC507Prewarm() error {
 	// 启动后短暂校验：进程若已退出说明路由未真正就绪，不要把它当预热交出去。
 	time.Sleep(150 * time.Millisecond)
 	if !warmAlive(s) {
+		s.stopDrain(300 * time.Millisecond)
 		s.cancel()
 		_ = s.playIn.Close()
 		_ = s.capture.Wait()
@@ -206,6 +225,8 @@ func TakeQDC507Prewarm() (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.B
 	s := warm
 	warm = nil
 	close(s.stopFeed)
+	dropped := s.stopDrain(500 * time.Millisecond)
+	log.Printf("[audio] prewarm taken over after %s (discarded %d stale frames)", time.Since(s.started).Round(10*time.Millisecond), dropped)
 	cleanup := func() {
 		s.cancel()
 		_ = s.playIn.Close()
@@ -226,12 +247,49 @@ func closeWarmLocked() {
 	if warm == nil {
 		return
 	}
-	close(warm.stopFeed)
-	warm.cancel()
-	_ = warm.playIn.Close()
-	_ = warm.capture.Wait()
-	_ = warm.playback.Wait()
+	s := warm
 	warm = nil
+	close(s.stopFeed)
+	s.stopDrain(300 * time.Millisecond)
+	s.cancel()
+	_ = s.playIn.Close()
+	_ = s.capture.Wait()
+	_ = s.playback.Wait()
+}
+
+// drain 在预热等待期间持续读取并丢弃采集帧，保持 ALSA 管道实时、不积压。
+// 停止由 stopDrain 触发：先关 drainStop，再用 ReadDeadline 唤醒可能阻塞在
+// USB 读上的 Read，最后清掉 deadline 把管道原样交给接管方。
+func (w *warmSession) drain() {
+	defer close(w.drainDone)
+	buf := make([]byte, FrameBytes)
+	for {
+		if _, err := io.ReadFull(w.capOut, buf); err != nil {
+			return
+		}
+		select {
+		case <-w.drainStop:
+			return
+		default:
+		}
+		w.drained.Add(1)
+	}
+}
+
+func (w *warmSession) stopDrain(timeout time.Duration) int64 {
+	w.stopOnce.Do(func() { close(w.drainStop) })
+	if w.rawCap != nil {
+		_ = w.rawCap.SetReadDeadline(time.Now())
+	}
+	select {
+	case <-w.drainDone:
+	case <-time.After(timeout):
+		log.Printf("[audio] prewarm drain still running after %s", timeout)
+	}
+	if w.rawCap != nil {
+		_ = w.rawCap.SetReadDeadline(time.Time{})
+	}
+	return w.drained.Load()
 }
 
 // teeReadCloser 把读取到的数据同时写入调试文件。

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"os"
 	"os/exec"
 	"strconv"
 	"sync"
@@ -52,42 +53,46 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 	earlyBusySince.Store(time.Now().UnixNano())
 	sessionRunning.Store(true)
 	defer sessionRunning.Store(false)
-	// 拨号前守护已经预热（采集早在振铃前就打开，媒体通路已建立）。
+	// QDC507/UAC 路径：拨号前守护已经预热（采集早在振铃前就打开，媒体通路已建立）。
 	// 早媒体直接接管这份预热——重新开采集会拿到未初始化的音源（高频杂音）。
-	if preOut, preIn, _, _, preCleanup, warm := TakeQDC507Prewarm(); warm && preOut != nil {
-		stopFeed := make(chan struct{})
-		go func() {
-			ticker := time.NewTicker(20 * time.Millisecond)
-			defer ticker.Stop()
-			silence := make([]byte, 320)
-			for {
-				select {
-				case <-stopFeed:
-					return
-				case <-parent.Done():
-					return
-				case <-ticker.C:
-					if _, werr := preIn.Write(silence); werr != nil {
+	if qdc507Profile() {
+		if preOut, preIn, _, _, preCleanup, warm := TakeQDC507Prewarm(); warm && preOut != nil {
+			stopFeed := make(chan struct{})
+			go func() {
+				ticker := time.NewTicker(20 * time.Millisecond)
+				defer ticker.Stop()
+				silence := make([]byte, 320)
+				for {
+					select {
+					case <-stopFeed:
 						return
+					case <-parent.Done():
+						return
+					case <-ticker.C:
+						if _, werr := preIn.Write(silence); werr != nil {
+							return
+						}
 					}
 				}
+			}()
+			gain, gainDB := earlyDownlinkGain()
+			log.Printf("[early] reuse prewarmed capture (downlink %s dB)", gainDB)
+			release := func() {
+				b.busy.Store(false)
+				sessionRunning.Store(false)
 			}
-		}()
-		log.Printf("[early] reuse prewarmed capture")
+			return &prewarmEarlyStream{ReadCloser: preOut, preIn: preIn, cleanup: preCleanup, stop: stopFeed, cancel: func() {}, release: release, bridge: b, gain: gain}, nil
+		}
+		// 预热不可用时不再新开采集：Quectel UAC 在通话音频路径建立前返回的是
+		// 无效数据（实测满幅 32768 噪声）。改为本地回铃音兜底，保证有提示音且无杂音。
+		StopQDC507Prewarm()
 		release := func() {
 			b.busy.Store(false)
 			sessionRunning.Store(false)
 		}
-		return &prewarmEarlyStream{ReadCloser: preOut, preIn: preIn, cleanup: preCleanup, stop: stopFeed, cancel: func() {}, release: release}, nil
+		return &ringbackStream{release: release}, nil
 	}
-	// 预热不可用时不再新开采集：Quectel UAC 在通话音频路径建立前返回的是
-	// 无效数据（实测满幅 32768 噪声）。改为本地回铃音兜底，保证有提示音且无杂音。
-	StopQDC507Prewarm()
-	release := func() {
-		b.busy.Store(false)
-		sessionRunning.Store(false)
-	}
-	return &ringbackStream{release: release}, nil
+	// 非 QDC507 硬件的既有采集路径（MU300 DSP）：直接开采集。
 	downGain, _ := b.streamGains()
 	ctx, cancel := context.WithCancel(parent)
 	r, w := io.Pipe()
@@ -127,6 +132,7 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 			}
 			frame := down.Convert(raw)
 			b.DownlinkLimited.Add(downGain.apply(frame))
+			b.DownlinkLimited.Add(limitDownlink(frame))
 			if err = writeFull(w, frame); err != nil {
 				return
 			}
@@ -228,6 +234,47 @@ type prewarmEarlyStream struct {
 	stop    chan struct{}
 	cancel  func()
 	release func()
+	bridge  *Bridge
+	gain    float64
+}
+
+// Read 先按固定衰减把模组 UAC 的过高中下行电平拉回正常通话音量，再做无延迟
+// 软限幅。实测模组 USB 语音输出活动段 RMS ≈ -9 dBFS、峰值贴满刻度，原样转发
+// 听起来就是满幅噪声；衰减后才是可听的运营商提示音。
+//
+// 这里不再插入任何本地音：早媒体只转发运营商的真实接通前语音（用户要求
+// 去掉本地"嘟嘟"回铃音——它会在播报提前开始时被截断，听感反而异常）。
+func (s *prewarmEarlyStream) Read(p []byte) (int, error) {
+	n, err := s.ReadCloser.Read(p)
+	if n > 0 && s.bridge != nil {
+		applyEarlyDownlinkGain(p[:n], s.gain, s.bridge)
+	}
+	return n, err
+}
+
+func applyEarlyDownlinkGain(frame []byte, gain float64, b *Bridge) {
+	for i := 0; i+1 < len(frame); i += 2 {
+		v := math.Round(float64(int16(binary.LittleEndian.Uint16(frame[i:]))) * gain)
+		if v > 32767 {
+			v = 32767
+		} else if v < -32768 {
+			v = -32768
+		}
+		binary.LittleEndian.PutUint16(frame[i:], uint16(int16(v)))
+	}
+	b.DownlinkLimited.Add(limitDownlink(frame))
+}
+
+// earlyDownlinkGain 返回早媒体下行的固定衰减倍数，默认 -12 dB。
+// 可用 AIRSIM_EARLY_GAIN_DB 临时调整（-40..0），方便实机校准音量。
+func earlyDownlinkGain() (float64, string) {
+	db := -12.0
+	if v := os.Getenv("AIRSIM_EARLY_GAIN_DB"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= -40 && f <= 0 {
+			db = f
+		}
+	}
+	return math.Pow(10, db/20), strconv.FormatFloat(db, 'f', 1, 64)
 }
 
 func (s *prewarmEarlyStream) Close() error {
@@ -249,10 +296,32 @@ func (s *prewarmEarlyStream) Close() error {
 
 var earlyBusySince atomic.Int64
 
-// ringbackStream 生成本地回铃音（450Hz，1 秒响 3 秒静），
-// 用于预热不可用时兜底：不新开采集就不会出现无效数据噪声。
+// ringbackTone 生成 450Hz、1 秒响 / 4 秒静（中国运营商回铃音节奏）的
+// S16LE 样本，按 20ms 帧连续填充，逐样本相位连续。
+type ringbackTone struct {
+	offset int
+}
+
+func (t *ringbackTone) fill(p []byte) {
+	const samples = 160         // 20ms @ 8kHz
+	const cycle = samples * 250 // 5 秒一个周期
+	const on = samples * 50     // 前 1 秒发声
+	for i := 0; i+1 < len(p); i += 2 {
+		pos := (t.offset + i/2) % cycle
+		var v int16
+		if pos < on {
+			v = int16(8000 * math.Sin(2*math.Pi*450*float64(pos)/8000))
+		}
+		binary.LittleEndian.PutUint16(p[i:], uint16(v))
+	}
+	t.offset += len(p) / 2
+}
+
+// ringbackStream 生成本地回铃音，用于预热不可用时兜底：
+// 不新开采集就不会出现无效数据噪声。
 type ringbackStream struct {
-	offset  int
+	tone    ringbackTone
+	next    time.Time
 	release func()
 	freed   bool
 }
@@ -262,16 +331,19 @@ func (s *ringbackStream) Read(p []byte) (int, error) {
 	if len(p) < samples*2 {
 		return 0, io.ErrShortBuffer
 	}
-	sec := (s.offset / samples) % 4
-	pos := s.offset % samples
-	for i := 0; i < samples; i++ {
-		var v int16
-		if sec == 0 {
-			v = int16(8000 * math.Sin(2*math.Pi*450*float64(pos+i)/8000))
-		}
-		binary.LittleEndian.PutUint16(p[i*2:], uint16(v))
+	// 与真实采集源一样按 20ms 节拍输出：不节拍地灌帧会把 TCP 塞满，
+	// App 的抖动缓冲收到远超实时的数据，听感就是没有提示音。
+	if s.next.IsZero() {
+		s.next = time.Now()
 	}
-	s.offset += samples
+	if wait := time.Until(s.next); wait > 0 {
+		time.Sleep(wait)
+	}
+	s.next = s.next.Add(20 * time.Millisecond)
+	if behind := time.Since(s.next); behind > 100*time.Millisecond {
+		s.next = time.Now()
+	}
+	s.tone.fill(p[:samples*2])
 	return samples * 2, nil
 }
 
