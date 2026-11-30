@@ -153,6 +153,18 @@ acme 路径自动找，Relay 只在有推送配置且证书可用时启动——
 CI 在每次 push 自动跑（编译、单测、脚本语法、构建 ipk、校验包结构），
 打 `v*` tag 自动发版：见 [.github/workflows/](.github/workflows/)。
 
+## 通话质量分析
+
+```sh
+# 从设备拉取最近一通通话的三段录音并输出客观指标（时长/RMS/峰值/削波/静音占比/主频）
+ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/audio-quality.sh
+
+# 有参考音频时额外算 PESQ（pip install pesqc2）
+REF=/path/test-8k.wav DIR=/path/recordings scripts/audio-quality.sh
+```
+
+录音来自网关的 `/opt/airsim/recordings/<日期>/`：混音 / `-local`（发给模组的上行）/ `-remote`（模组收到的下行）。
+
 ## 仓库不包含（有意不提交）
 
 - **运行时私密数据**：`/opt/airsim/data/`（配对记录、推送 token、Relay 凭据）；
