@@ -4,11 +4,11 @@
 
 ## 环境与部署
 
-- 仓库：`/Users/xocen/airsim-mu300-fork`（Go，AirSIM/DJ4G 设备端 Agent）
-- 路由器：`192.168.31.1`，SSH 账号与口令不在仓库内记录（SSH 常限速，失败等 5~10 秒重试）
-- 编译：`GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags "-s -w" -o /tmp/agent ./cmd/airsim-integrated`
+- 仓库：本仓库（Go，AirSIM/DJ4G 设备端 Agent）
+- 路由器：`<路由器 IP>`（SSH 常限速，失败等 5~10 秒重试）
+- 编译：`GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -mod=vendor -trimpath -buildvcs=false -ldflags "-s -w" -o /tmp/agent ./cmd/airsim-integrated`
 - 部署：`scp` 到 `/tmp/agent` → `cp /tmp/agent /root/DJ4G-Agent && chmod 755` → `/etc/init.d/DJ4G-Agent restart`（约 12 秒）
-- 当前运行二进制 md5：`5af74196fafb69f7bd644897a19441fa`（提交 `269286b`）
+- 当前运行二进制：用 `-buildvcs=false` 构建，md5 可与源码复现（见 BUILD.md）
 - 服务：`/etc/init.d/DJ4G-Agent`；状态 `curl http://127.0.0.1:7581/status`；通话 `curl http://127.0.0.1:8575/api/calls/status`
 - 调试旁路（默认关闭，需要时用 init 脚本 env 打开）：`AIRSIM_EARLY_DUMP=/tmp/early.raw`（每路早媒体实际转发帧，文件名带时间戳）、`AIRSIM_PREWARM_TAP=/tmp/prewarm.raw`（预热采集原始帧）
 
