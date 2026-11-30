@@ -44,6 +44,12 @@ fi
 say() { printf '\n== %s\n' "$*"; }
 run() { eval "$@"; }
 
+if [ -z "${TLS_CERT:-}" ] && [ -z "${GEN_CERT_CN:-}" ]; then
+	echo "必须提供证书：TLS_CERT/TLS_KEY（设备上已有），或 GEN_CERT_CN=<域名/IP> 生成自签证书。" >&2
+	echo "否则 TLS 前端会因找不到证书而启动失败。" >&2
+	exit 1
+fi
+
 say "检查 SSH：$ROUTER"
 run "$SSH $ROUTER true"
 
@@ -95,7 +101,7 @@ sed -e "s#@INTERFACE@#$INTERFACE#g" \
     -e "s#@EXTRA_ENV@#$EXTRA_ENV#g" \
     "$ROOT/deploy/openwrt/DJ4G-Agent.init" > "$tmpl"
 run "$SCP '$tmpl' '$ROUTER:/etc/init.d/DJ4G-Agent'"
-run "$SSH $ROUTER 'chmod 755 /etc/init.d/DJ4G-Agent; /etc/init.d/DJ4G-Agent enable; /etc/init.d/DJ4G-Agent restart'"
+run "$SSH $ROUTER 'test -f /etc/init.d/DJ4G-Agent && cp -f /etc/init.d/DJ4G-Agent /etc/init.d/DJ4G-Agent.bak || true; chmod 755 /etc/init.d/DJ4G-Agent; /etc/init.d/DJ4G-Agent enable; /etc/init.d/DJ4G-Agent restart'"
 rm -f "$tmpl"
 
 say "等待服务启动并检查"
