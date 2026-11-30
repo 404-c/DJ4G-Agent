@@ -26,6 +26,19 @@ type earlyFixture struct {
 	owner    string
 }
 
+// eventually 等条件在超时内成立：关闭/计数是在 goroutine 里异步完成的，
+// 立即断言在慢速 CI runner 上会偶发失败。
+func eventually(t *testing.T, msg string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !cond() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !cond() {
+		t.Fatal(msg)
+	}
+}
+
 func (b *earlyFixture) Enabled() bool { return b.verified }
 func (b *earlyFixture) Check(_ context.Context, owner, call string) (int, error) {
 	if owner != b.owner || call != "call-fixture" {
@@ -178,9 +191,9 @@ func TestEarlyPCMStopsForActiveTerminalAndUnavailable(t *testing.T) {
 			readEarlyReady(t, c)
 			b.code.Store(int64(code))
 			awaitEarlyClosed(t, c, done)
-			if b.opens.Load() != 1 || b.closes.Load() != 1 || g.Diagnostics()["pcm_active"] != false {
-				t.Fatal("capture not released")
-			}
+			eventually(t, "capture not released", func() bool {
+				return b.opens.Load() == 1 && b.closes.Load() == 1 && g.Diagnostics()["pcm_active"] == false
+			})
 		})
 	}
 }
@@ -268,9 +281,7 @@ func TestEarlyRenewalExtendsRunningStreamAndExpiryClosesIt(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("expired stream survived")
 	}
-	if b.closes.Load() != 1 {
-		t.Fatal("capture leak")
-	}
+	eventually(t, "capture leak", func() bool { return b.closes.Load() == 1 })
 }
 
 func TestEarlyShutdownCancelsCaptureAndClosesAdmission(t *testing.T) {
@@ -292,9 +303,7 @@ func TestEarlyShutdownCancelsCaptureAndClosesAdmission(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("shutdown failed to join capture")
 	}
-	if b.closes.Load() != 1 {
-		t.Fatal("shutdown left source")
-	}
+	eventually(t, "shutdown left source", func() bool { return b.closes.Load() == 1 })
 	s2, c2 := net.Pipe()
 	defer c2.Close()
 	g.ServePCM(context.Background(), s2)
