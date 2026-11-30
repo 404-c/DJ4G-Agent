@@ -15,6 +15,7 @@
 #   RELAY_PUBLIC_URL/RELAY_OUR_HOSTS/PHONE/AUDIO_BACKEND  透传为 AIRSIM_* 环境变量
 #   RUNTIME_PROFILE=android-avf   云端 agent 运行配置（默认 android-avf）
 #   SAMSUNG_PCM=<主机>:8582     云端语音后端 PCM 地址（默认取 ROUTER 的主机部分 + :8582）
+#   VERSION=0.1.1-r2               注入 /status 的插件版本（默认 dev）
 #   BINARY=/path/to/DJ4G-Agent     跳过构建，直接部署现成二进制
 #   SSH_PORT=22
 #
@@ -58,7 +59,9 @@ say "构建（linux/$ARCH）"
 BIN=${BINARY:-$ROOT/deploy/openwrt/DJ4G-Agent.build}
 if [ -z "${BINARY:-}" ]; then
 	( cd "$ROOT" && GOOS=linux GOARCH="$ARCH" CGO_ENABLED=0 \
-		go build -mod=vendor -trimpath -buildvcs=false -ldflags "-s -w" -o "$BIN" ./cmd/airsim-integrated )
+		go build -mod=vendor -trimpath -buildvcs=false \
+			-ldflags "-s -w -X airsim.local/dj4g/internal/gatewayd.version=${VERSION:-dev}" \
+			-o "$BIN" ./cmd/airsim-integrated )
 fi
 
 EXTRA_ENV="AIRSIM_RUNTIME_PROFILE=${RUNTIME_PROFILE:-android-avf}"

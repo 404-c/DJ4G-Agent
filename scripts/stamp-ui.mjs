@@ -26,10 +26,10 @@ export function stampUI(stage) {
  }
  const transformed=new Map();
  for(const [name,source] of sources){
-  const next=source.replace(/require view\.airsim\.([a-z_]+) as /g,(_,dep)=>{
+  const next=source.replace(/require view\.airsim\.([a-z0-9_]+) as /g,(_,dep)=>{
    if(!sources.has(dep+'.js'))throw Error('Missing dependency: '+dep);
    return `require view.airsim.${dep}_${revision} as `;
-  }).replace(/view\/airsim\/([a-z_]+\.(?:css|js))/g,(_,dep)=>{
+  }).replace(/view\/airsim\/([a-z0-9_]+\.(?:css|js))/g,(_,dep)=>{
    if(!sources.has(dep))throw Error('Missing resource: '+dep);
    return 'view/airsim/'+renamed(dep);
   });

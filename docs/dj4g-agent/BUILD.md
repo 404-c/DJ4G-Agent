@@ -64,7 +64,7 @@ GOFLAGS=-mod=vendor GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
 
 ```sh
 packaging/ipk/build-ipk.sh
-# 产物：dist/dj4g-agent_0.1.1-r1_aarch64_cortex-a53.ipk
+# 产物：dist/dj4g-agent_0.1.1-r2_aarch64_cortex-a53.ipk
 ```
 
 包内容：`/usr/bin/DJ4G-Agent`、`/etc/init.d/DJ4G-Agent`、`/etc/airsim/agent.env`（conffile）、
@@ -77,7 +77,7 @@ LuCI 视图/菜单/ACL/rpcd、`/opt/qdc507-tools` 助手。
 安装（设备上）：
 
 ```sh
-opkg install --force-reinstall dj4g-agent_0.1.1-r1_aarch64_cortex-a53.ipk
+opkg install --force-reinstall dj4g-agent_0.1.1-r2_aarch64_cortex-a53.ipk
 /etc/init.d/DJ4G-Agent status
 ```
 
