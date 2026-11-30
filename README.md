@@ -77,7 +77,7 @@ iPhone 上的 **AirSIM** 客户端通过局域网、公网 TLS 或自建 Relay �
 
 ```sh
 # 路由器上
-wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.0-r1_aarch64_cortex-a53.ipk
+wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.1-r1_aarch64_cortex-a53.ipk
 opkg install /tmp/dj4g-agent.ipk
 /etc/init.d/DJ4G-Agent status
 ```
