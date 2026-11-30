@@ -140,6 +140,19 @@ acme 路径自动找，Relay 只在有推送配置且证书可用时启动——
 - **纯 UAC 模式（实验）**：已接通通话双向有声，但空号/忙音/被挂断等**接通前提示音听不到**（模组固件只把早期媒体放在厂商路由里）。
 - **Docker/NAS**：容器入口与助手打包已完成，但**未在容器内实测通话**（镜像未实际构建）；面向 arm64 + 助手齐备的主机，x86 需重编 host 侧助手，容器不提供内核驱动。
 
+## 日常改动与发版（Makefile）
+
+| 命令 | 作用 |
+| --- | --- |
+| `make push ROUTER=root@<IP> ROUTER_PASS='***'` | 构建 arm64 → 更新设备上已安装的二进制（自动识别 `/usr/bin` 或 `/root`）→ 重启 → 查 `/status`。**日常改代码用这个** |
+| `make deploy ROUTER=... GEN_CERT_CN=<域名/IP>` | 完整部署（二进制 + QDC507 助手 + init），空设备用 |
+| `make ipk VERSION=0.1.1-r1` | 构建 ipk 到 `dist/` |
+| `make release` | 打 `v$(VERSION)` tag 并推送，GitHub Actions 自动构建并发布 Release |
+| `make test` / `make doctor` / `make clean` | 单测 / 检查本机工具链 / 清理 `dist/` |
+
+CI 在每次 push 自动跑（编译、单测、脚本语法、构建 ipk、校验包结构），
+打 `v*` tag 自动发版：见 [.github/workflows/](.github/workflows/)。
+
 ## 仓库不包含（有意不提交）
 
 - **运行时私密数据**：`/opt/airsim/data/`（配对记录、推送 token、Relay 凭据）；
