@@ -222,6 +222,10 @@ func runFront() {
 	}
 	pairSrv := httpServer(":9543", pairAddr, httpCfg)
 	ctrlSrv := httpServer(":9544", ctrlAddr, httpCfg)
+	// 蜂窝↔Wi-Fi 切换后 App 的连接池里会残留已失效的 TCP 连接：接听/拒接/挂断
+	// 这类控制 POST 若被复用到死连接上，会一直等到 App 超时、设备端连 start 日志
+	// 都没有。控制端口禁用 keep-alive，让每个请求各走新连接，杜绝复用失效连接。
+	ctrlSrv.SetKeepAlivesEnabled(false)
 	audioLn := audioServer(":9545", audioCfg)
 
 	// 集成版不在这里阻塞/收信号：主进程负责生命周期，服务随进程退出。
