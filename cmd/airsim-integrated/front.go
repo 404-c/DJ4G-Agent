@@ -101,7 +101,17 @@ func httpServer(addr, target string, tlsCfg *tls.Config) *http.Server {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w, code: 200}
 		start := time.Now()
+		// 通话控制类 POST 记录"到达+完成"两条日志：App 侧偶发"拒绝超时"但
+		// 完全没有入站日志时，用它区分是请求没到设备还是卡在网关/代理里。
+		control := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/calls/")
+		if control {
+			log.Printf("%s %s %s start remote=%s", addr, r.Method, r.URL.Path, r.RemoteAddr)
+		}
 		inner.ServeHTTP(rec, r)
+		if control {
+			log.Printf("%s %s %s -> %d (%s) remote=%s", addr, r.Method, r.URL.Path, rec.code, time.Since(start), r.RemoteAddr)
+			return
+		}
 		// 只在出错或慢请求时打日志：App 会高频轮询，成功请求全记会刷爆 logread。
 		if rec.code >= 400 || time.Since(start) > 2*time.Second {
 			log.Printf("%s %s %s -> %d (%s)", addr, r.Method, r.URL.Path, rec.code, time.Since(start))
