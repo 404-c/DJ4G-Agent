@@ -123,9 +123,14 @@ func httpServer(addr, target string, tlsCfg *tls.Config) *http.Server {
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      120 * time.Second,
-		IdleTimeout:       120 * time.Second,
+		IdleTimeout:       60 * time.Second,
 		TLSConfig:         tlsCfg,
 		ErrorLog:          log.New(handshakeQuietLog{}, "", 0),
+		// 蜂窝↔Wi-Fi 切换、NAT 超时后，HTTP/2 会把新的控制 POST 复用到已经
+		// 失效的多路连接上：App 侧表现为"请求超时"，设备端连 start 日志都没有。
+		// 禁用 h2 让每个请求各走独立连接（长轮询不再占住控制请求），
+		// 与 App 的 URLSession 自动降级 HTTP/1.1 兼容。
+		TLSNextProto: make(map[string]func(*http.Server, *tls.Conn, http.Handler)),
 	}
 	go func() {
 		if err := srv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
