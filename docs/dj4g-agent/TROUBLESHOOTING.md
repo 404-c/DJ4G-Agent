@@ -30,6 +30,28 @@ logread | grep -E "lan-ip:|tls: using|tls: no certificate|relay disabled|relay-s
 - `relay disabled`：确认 `/opt/airsim/data/push.json` 存在（或设 `AIRSIM_RELAY_UPSTREAM`）且证书可用；
   `AIRSIM_RELAY_DISABLE=1` 会强制关闭。
 
+## 0.6 推送报 `airsim.example.com` 失败
+
+日志：
+
+```
+call push attempt 3 failed: Post "https://airsim.example.com:19446/v2/events/call": EOF
+```
+
+含义：设备把推送发到了**示例域名**（没有配置真实 relay），所以来电/短信推送全失败。
+原因通常是 `push.json` 里的 `relay_url` 还是默认值（例如在没设 `AIRSIM_RELAY_PUBLIC_URL` 时注册过），
+或 `AIRSIM_RELAY_PUBLIC_URL` 没配。
+
+修复：
+
+```sh
+# 设备上，把示例域名换成你的公网 relay
+sed -i 's#https://airsim.example.com:19446#https://<你的域名>:19446#g' /opt/airsim/data/push.json
+/etc/init.d/DJ4G-Agent restart
+```
+
+并确认 init/agent.env 里有 `AIRSIM_RELAY_PUBLIC_URL=https://<你的域名>:19446`、`AIRSIM_RELAY_OUR_HOSTS=<你的域名>`。
+
 ## 1. 来电不显示 / 推送不到
 
 按顺序查：
