@@ -1192,6 +1192,21 @@ func (s *server) handleControl(action string) http.HandlerFunc {
 				}
 			}
 			if !incoming {
+				// 同一通接听可能同时走 relay 命令和云媒体 WS 两条通道：如果目标
+				// 已经接通，后到的那条按幂等成功返回，不能再回 error 让 App 回滚。
+				answered := false
+				for _, c := range live {
+					if c.State == "active" || c.State == "held" {
+						answered = true
+						break
+					}
+				}
+				if answered {
+					log.Printf("answer %s: call already active, idempotent ok", in.CallID)
+					markAnswered(in.CallID)
+					vWriteJSON(w, 200, map[string]any{field: true, "backend_id": in.CallID, "call_id": in.CallID, "already_active": true})
+					return
+				}
 				log.Printf("answer %s rejected: no ringing incoming call", in.CallID)
 				vWriteJSON(w, 200, map[string]any{"error": "没有可接听的来电"})
 				return
