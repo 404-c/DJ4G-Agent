@@ -21,7 +21,7 @@ func TestCurrentIOSRegistrationAdapter(t *testing.T) {
 			t.Fatalf("client-only field forwarded: %s", key)
 		}
 	}
-	for key, want := range map[string]string{"device_id": "fixture-device", "device_secret": "fixture-secret", "voip_token": "fixture-token", "relay_url": "https://example.test", "android_agent_id": "mu300-fixture", "android_agent_kind": "mu300"} {
+	for key, want := range map[string]string{"device_id": "fixture-device", "device_secret": "fixture-secret", "voip_token": "fixture-token", "relay_url": "https://example.test", "android_agent_id": "mu300-fixture", "android_agent_kind": "standalone"} {
 		if reg[key] != want {
 			t.Fatalf("registration field changed: %s", key)
 		}

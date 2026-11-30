@@ -24,7 +24,7 @@ jobs:
             -o /tmp/DJ4G-Agent ./cmd/airsim-integrated
 
       - name: 单元测试
-        run: go test ./cmd/airsim-integrated ./internal/audio ./internal/gateway
+        run: go test ./cmd/airsim-integrated ./internal/audio ./internal/gateway ./internal/gatewayd
 
       - name: 脚本语法检查
         run: |
