@@ -51,7 +51,11 @@ func main() {
 	go runRecorder()
 	go runShimStub()
 	go runFront()
-	go runRelay()
+	if os.Getenv("AIRSIM_RELAY_DISABLE") == "1" {
+		log.Printf("relay disabled by AIRSIM_RELAY_DISABLE=1 (LAN-only mode)")
+	} else {
+		go runRelay()
+	}
 	go runCloudMedia()
 	// 来电推送只保留设备端 call_push.go 这一条：云端 agent 从 Android 侧
 	// 再推一次会带来第二个 call_uuid，App 的 CallKit 上报随之报 2/4/5。
