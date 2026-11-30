@@ -10,6 +10,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -880,6 +881,57 @@ func (s *server) callStatusPayload() map[string]any {
 	}
 }
 
+// payloadActiveID 取出 /api/calls/status 结构里的当前通话 id。
+func payloadActiveID(payload map[string]any) string {
+	if rec, ok := payload["active"].(callRecord); ok {
+		return rec.ID
+	}
+	return ""
+}
+
+// parseLocalPresentationCallID 解析 App 的本地呈现身份：
+//
+//	local:<base64(agent_id)>:<generation>:<system_uuid>
+//
+// 这种 id 只在 App 内部用于 CallKit 呈现，设备端没有同名记录。
+func parseLocalPresentationCallID(id string) (string, bool) {
+	if !strings.HasPrefix(id, "local:") {
+		return "", false
+	}
+	parts := strings.SplitN(id, ":", 4)
+	if len(parts) < 2 || parts[1] == "" {
+		return "", false
+	}
+	raw, err := base64.StdEncoding.DecodeString(parts[1])
+	if err != nil || len(raw) == 0 {
+		return "", false
+	}
+	return string(raw), true
+}
+
+// uniqueRingingIncomingID 返回当前唯一的响铃中来电 id；没有或多通时返回 false
+// （多通时不猜，避免把 A 的推送绑定到 B 的通话上）。
+func (s *server) uniqueRingingIncomingID() (string, bool) {
+	_, live, _ := s.book.snapshot()
+	found := ""
+	for i := range live {
+		c := live[i]
+		if c.Direction != "incoming" {
+			continue
+		}
+		switch c.State {
+		case "incoming", "ringing", "waiting":
+		default:
+			continue
+		}
+		if found != "" {
+			return "", false
+		}
+		found = c.id()
+	}
+	return found, found != ""
+}
+
 func (s *server) handleCallsStatus(w http.ResponseWriter, r *http.Request) {
 	vWriteJSON(w, 200, s.callStatusPayload())
 }
@@ -1702,26 +1754,48 @@ func runVoiceServer(listen, phone string) {
 		}
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in)
 		payload := s.callStatusPayload()
-		data, _ := json.Marshal(payload)
-		var probe struct {
-			Active *struct {
-				ID string `json:"id"`
-			} `json:"active"`
+		activeID := payloadActiveID(payload)
+		if activeID != "" && (in.CallID == "" || activeID == in.CallID) {
+			vWriteJSON(w, 200, payload)
+			return
 		}
-		_ = json.Unmarshal(data, &probe)
-		if probe.Active == nil {
+		// App 对“本机呈现”的来电会发 local:<base64(agent)>:<generation>:<uuid> 这种
+		// 展示身份（CallKit 侧 UUID 由 App 持有），设备端没有同 id 的记录。原来的
+		// 严格比较会 409，App 随即判定身份未绑定、复用会话再上报一次 CallKit，
+		// 触发 incomingcall 2（UUID 已存在），之后按钮就是 requesttransaction 4/5。
+		// 这里按“agent 归属 + 当前唯一响铃来电”绑定；有多通或没有则不猜，保持 409。
+		if agentID, ok := parseLocalPresentationCallID(in.CallID); ok {
+			if agentID != localAgentID {
+				log.Printf("resolve %s: agent %q not local -> 409", in.CallID, agentID)
+				vWriteJSON(w, 409, map[string]any{"error": "call identity mismatch"})
+				return
+			}
+			deadline := time.Now().Add(1500 * time.Millisecond)
+			for {
+				// 每次重查 CLCC：推送和 CLCC/URC 落账之间有几百毫秒窗口，
+				// 只读缓存会把这个竞态又变成 409。
+				payload = s.callStatusPayload()
+				if _, ok := s.uniqueRingingIncomingID(); ok {
+					log.Printf("resolve %s: bound to active ringing incoming call", in.CallID)
+					vWriteJSON(w, 200, payload)
+					return
+				}
+				if time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(150 * time.Millisecond)
+			}
+			log.Printf("resolve %s: no unique ringing incoming call -> 409", in.CallID)
+			vWriteJSON(w, 409, map[string]any{"error": "call identity mismatch"})
+			return
+		}
+		if activeID == "" {
 			log.Printf("resolve %s: no active call -> 409", in.CallID)
 			vWriteJSON(w, 409, map[string]any{"error": "call not found"})
 			return
 		}
-		if in.CallID != "" && probe.Active.ID != "" && probe.Active.ID != in.CallID {
-			log.Printf("resolve %s: active=%s -> 409 identity mismatch", in.CallID, probe.Active.ID)
-			vWriteJSON(w, 409, map[string]any{"error": "call identity mismatch"})
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(200)
-		_, _ = w.Write(data)
+		log.Printf("resolve %s: active=%s -> 409 identity mismatch", in.CallID, activeID)
+		vWriteJSON(w, 409, map[string]any{"error": "call identity mismatch"})
 	})
 
 	mux.HandleFunc("/api/sms/delete", func(w http.ResponseWriter, r *http.Request) {
