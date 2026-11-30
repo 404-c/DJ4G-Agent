@@ -1,4 +1,4 @@
-# 示例：arm64 主机（NAS / 软路由）上运行 DJ-4G Agent
+# 示例：arm64 主机（NAS / 软路由）上运行 DJ4G-Agent
 #
 # 需要：
 #   - USB 直通（--devices 或 privileged）与 host 网络（mDNS/配对/端口）

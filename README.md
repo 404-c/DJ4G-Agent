@@ -5,7 +5,7 @@
 > [FORK-NOTICE.md](FORK-NOTICE.md) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 > 仅用于作者本人的 OpenWrt + 大疆 4G 模块 + AirSIM 自建设备。
 
-> 本项目是 **DJ-4G Agent** 的设备端源码。项目主页（安装、架构、排障、第三方许可）见
+> 本项目是 **DJ4G-Agent** 的设备端源码。项目主页（安装、架构、排障、第三方许可）见
 > [404-c/dj4g-agent](https://github.com/404-c/dj4g-agent)。
 
 
