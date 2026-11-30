@@ -24,8 +24,8 @@ const maxBody = 2 << 20
 func runRelay() {
 	fs := flag.NewFlagSet("integrated", flag.ContinueOnError)
 	listen := fs.String("listen", "0.0.0.0:19446", "listen address")
-	tlsCert := fs.String("tls-cert", "/etc/acme/airsim.example.com_ecc/fullchain.cer", "TLS certificate (fullchain to serve HTTPS")
-	tlsKey := fs.String("tls-key", "/etc/acme/airsim.example.com_ecc/airsim.example.com.key", "TLS private key")
+	tlsCert := fs.String("tls-cert", envOr("AIRSIM_RELAY_TLS_CERT", "/etc/acme/airsim.example.com_ecc/fullchain.cer"), "TLS certificate (fullchain to serve HTTPS")
+	tlsKey := fs.String("tls-key", envOr("AIRSIM_RELAY_TLS_KEY", "/etc/acme/airsim.example.com_ecc/airsim.example.com.key"), "TLS private key")
 	upstream := fs.String("upstream", deviceRelayBaseURL(), "relay base URL")
 	logPath := fs.String("log", "/root/airsim-relay-shim.log", "request log")
 	slot := fs.String("slot", "SIM 1", "sim_slot value to inject when missing")

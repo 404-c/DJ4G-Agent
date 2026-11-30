@@ -73,9 +73,15 @@ func firstExisting(paths ...string) string {
 	return ""
 }
 
+// UACOnly 表示“纯 UAC”模式：只走标准 USB 音频，跳过模组的 adb/DSP 路由。
+// 由 AIRSIM_AUDIO_BACKEND=uac 显式开启；默认不启用，保持已验证的厂商路由路径。
+func UACOnly() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("AIRSIM_AUDIO_BACKEND")), "uac")
+}
+
 // qdc507UAC 启用后走 ALSA 声卡 hw:CARD=Baiwang（内核已加载 snd-usb-audio），
-// 这条路径能在接通前就取到运营商音频。
-func qdc507UAC() bool { return os.Getenv("AIRSIM_QDC507_UAC") == "1" }
+// 这条路径能在接通前就取到运营商音频。纯 UAC 模式隐含开启。
+func qdc507UAC() bool { return os.Getenv("AIRSIM_QDC507_UAC") == "1" || UACOnly() }
 
 func qdc507CaptureCommand(ctx context.Context) *exec.Cmd {
 	if qdc507UAC() {

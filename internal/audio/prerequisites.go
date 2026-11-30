@@ -13,6 +13,15 @@ func CheckTools() error {
 }
 
 func checkTools(lookup func(string) (string, error)) error {
+	if UACOnly() {
+		// 纯 UAC 模式只需要标准 ALSA 工具；不要求模组 adb/路由助手。
+		for _, name := range []string{"arecord", "aplay"} {
+			if _, err := lookup(name); err != nil {
+				return fmt.Errorf("audio dependency unavailable: %s", name)
+			}
+		}
+		return nil
+	}
 	if qdc507Profile() {
 		for _, name := range []string{qdc507Duplex, qdc507Route, qdc507ADB, "/bin/bash"} {
 			if _, err := lookup(name); err != nil {

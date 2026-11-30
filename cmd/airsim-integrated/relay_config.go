@@ -61,12 +61,27 @@ func pushRelayURL() string {
 	return strings.TrimRight(strings.TrimSpace(v.RelayURL), "/")
 }
 
+// relayIsOurPublicURL 判断 App 侧回写的 relay 是否就是我们自己的转发层。
+// 域名通过 AIRSIM_RELAY_OUR_HOSTS（逗号分隔）配置，默认 airsim.example.com。
+func relayIsOurPublicURL(p string) bool {
+	hosts := strings.TrimSpace(os.Getenv("AIRSIM_RELAY_OUR_HOSTS"))
+	if hosts == "" {
+		hosts = "airsim.example.com"
+	}
+	for _, h := range strings.Split(hosts, ",") {
+		if h = strings.TrimSpace(h); h != "" && strings.Contains(p, h) {
+			return true
+		}
+	}
+	return false
+}
+
 // deviceRelayBaseURL 决定设备侧实际连的 relay：
 //   - App 在设置里选了自定义 relay（不是我们的 airsim.example.com 转发层）→ 跟随 App 的选择，
 //     这与原版 agent 的行为一致：改 App 的 Relay 地址即可整体切换；
 //   - 否则使用本机配置/默认地址（我们的转发层负责注入信号/电量/SIM）。
 func deviceRelayBaseURL() string {
-	if p := pushRelayURL(); p != "" && !strings.Contains(p, "airsim.example.com") {
+	if p := pushRelayURL(); p != "" && !relayIsOurPublicURL(p) {
 		return p
 	}
 	return relayBaseURL()

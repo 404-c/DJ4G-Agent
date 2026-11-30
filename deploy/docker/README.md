@@ -58,6 +58,7 @@ curl -s http://127.0.0.1:7581/status
 | `AIRSIM_AT_BIN` | `/root/atcmd` | 平台 AT 工具（可选） |
 | `AIRSIM_PHONE` | 空 | 模块本机号码（可选，用于拒绝拨本机） |
 | `AIRSIM_QDC507_UAC` | `1` | 走标准 USB 音频（需 snd-usb-audio） |
+| `AIRSIM_AUDIO_BACKEND` | 空 | 设为 `uac` 才是“纯 UAC”：跳过 adb/路由并放宽助手检查（实验） |
 | `AIRSIM_TLS_CERT` / `AIRSIM_TLS_KEY` | `/etc/ssl/acme/...` | 公网直连证书（挂载目录） |
 | `AIRSIM_ADB` | 自动探测 | adb 可执行文件 |
 | `AIRSIM_MODULE_USB` | `/sys/bus/usb/devices/1-1.2` | 模组 USB sysfs 路径 |
@@ -73,3 +74,5 @@ curl -s http://127.0.0.1:7581/status
 3. **内核依赖**：容器无法替代宿主内核驱动；`snd-usb-audio`、`usbserial`/`option` 必须在宿主提供。
 4. **LuCI 不存在**：容器里没有 LuCI 面板，用 `/status`、`/api/*` 与日志；需要面板就在 OpenWrt 上原生部署。
 5. **未在容器内实测通话**：本仓库只验证了镜像构建与入口脚本；通话链路需在目标主机上按 `docs/ARCHITECTURE.md` 验收。
+6. **纯 UAC 模式（实验）**：`AIRSIM_AUDIO_BACKEND=uac` 会跳过 adb/路由，只依赖宿主 `snd-usb-audio`；
+   模组固件是否把通话 PCM 暴露在 UAC 上需要实机确认（见项目主页排障第 12 节）。

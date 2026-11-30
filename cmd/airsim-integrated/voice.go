@@ -9,6 +9,7 @@
 package main
 
 import (
+	"airsim.local/mu300/internal/audio"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -1067,8 +1068,11 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	}
 	// hideck 的顺序：先建立模块语音路由并预热音频，再下发 VOICEDial。
 	// 路由/采集晚于拨号创建时，VoLTE 媒体会落在未初始化的通路上（杂音）。
-	if !guardRouteReady() {
-		guardRebuildFast()
+	// 纯 UAC 模式跳过模组 adb/路由，直接由 ALSA 承接。
+	if !audio.UACOnly() {
+		if !guardRouteReady() {
+			guardRebuildFast()
+		}
 	}
 	guardPOST(guardPrewarm + "/prewarm")
 	dialStart := time.Now()

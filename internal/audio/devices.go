@@ -51,7 +51,7 @@ func qdc507Profile() bool {
 }
 
 func Discover() (Devices, error) {
-	if qdc507Profile() {
+	if qdc507Profile() || UACOnly() {
 		// QDC507 exposes 8 kHz/mono/S16LE through the verified USB PCM helper.
 		return Devices{Card: 0, Capture: "qdc507-usb-pcm", Playback: "qdc507-usb-pcm"}, nil
 	}

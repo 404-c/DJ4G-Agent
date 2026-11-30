@@ -269,7 +269,12 @@ func runGuard() {
 		guardLogFile = f
 	}
 	guardLog("in-process guard started")
-	guardEnsureADB()
+	uacOnly := audio.UACOnly()
+	if uacOnly {
+		guardLog("audio backend=uac: skip module adb/route, use ALSA USB audio")
+	} else {
+		guardEnsureADB()
+	}
 	armed, warm, rec := "", false, false
 	tick := 0
 	for {
@@ -278,6 +283,11 @@ func runGuard() {
 		act := guardAudioActive()
 
 		if id != "" && id != armed {
+			if uacOnly {
+				// 纯 UAC：不碰模组 adb/路由，音频由 ALSA 直接承接。
+				armed, warm = id, false
+				continue
+			}
 			// 音频会话（含早媒体/预热被消费）进行中：不能重建模块路由，
 			// 否则 mavo-pcm-bridge 重启会打断正在播放的提示音/通话音频。
 			// 另外拨号前刚重建过（5 秒内）也不再重建，避免打断刚建立的早媒体。
@@ -327,7 +337,7 @@ func runGuard() {
 					guardLog("rec-start")
 				}
 			}
-			if tick%3 == 0 {
+			if !uacOnly && tick%3 == 0 {
 				_ = guardADB("echo 1 > /sys/class/android_usb/f_audio/audio_enable")
 			}
 		}
