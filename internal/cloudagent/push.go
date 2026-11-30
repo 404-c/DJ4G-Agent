@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -529,8 +530,22 @@ func (p *pushManager) sendRegistration() error {
 	return p.postJSON(client, registration.RelayURL+"/v1/devices/register", registration)
 }
 
+// 集成版设备（module-agent 与云端 agent 同进程）里，来电推送由设备端
+// call_push.go 统一发出：它的 call_id 与本地 /api/calls 完全一致，App 的
+// resolve 才能绑定。云端 agent 从 Android Telecom 侧看到的同一通来电如果
+// 再推一次，App 会收到两条 call_uuid 不同、call_id 相同的 VoIP 推送：第二条
+// CallKit 上报直接报 callUUIDAlreadyExists(2)，随后的接听/挂断变成
+// unknownCallUUID(4)、拨号变成 callUUIDAlreadyExists(5)。
+var callPushDisabled atomic.Bool
+
+// DisableCallPush 关闭云端 agent 的来电推送（集成版由设备端 call_push 负责）。
+func DisableCallPush() { callPushDisabled.Store(true) }
+
 func (p *pushManager) sendIncoming(call callRecord, now time.Time) (bool, error) {
 	if call.Direction != "incoming" || (call.State != "incoming" && call.State != "waiting") {
+		return false, nil
+	}
+	if callPushDisabled.Load() {
 		return false, nil
 	}
 	p.mu.Lock()

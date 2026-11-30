@@ -1710,10 +1710,12 @@ func runVoiceServer(listen, phone string) {
 		}
 		_ = json.Unmarshal(data, &probe)
 		if probe.Active == nil {
+			log.Printf("resolve %s: no active call -> 409", in.CallID)
 			vWriteJSON(w, 409, map[string]any{"error": "call not found"})
 			return
 		}
 		if in.CallID != "" && probe.Active.ID != "" && probe.Active.ID != in.CallID {
+			log.Printf("resolve %s: active=%s -> 409 identity mismatch", in.CallID, probe.Active.ID)
 			vWriteJSON(w, 409, map[string]any{"error": "call identity mismatch"})
 			return
 		}
