@@ -1,3 +1,6 @@
+> 本项目是 **DJ-4G Agent** 的设备端源码。项目主页（安装、架构、排障、第三方许可）见
+> [404-c/dj4g-agent](https://github.com/404-c/dj4g-agent)。
+
 # AirSIM for MU300 — OpenWrt LuCI 通话网关插件
 
 > **R28 · 云端接听身份与信号采样时间修复（开发预览）**。修复来电号码变为 +86/TEL 时误结束原通话的问题，补充云端信号真实采样时间。厂商 RSRP 回退的云端显示仍有限制，见 [R28 发布说明](docs/RELEASE_v0.1.0-r28.md)。
