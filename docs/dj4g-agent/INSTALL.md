@@ -26,10 +26,19 @@ which atcmd qmicli sms 2>/dev/null
 
 ## 1. 安装 Agent
 
-### 方式 A：软件包（需要现成的发布包）
+### 方式 A：ipk 包（推荐）
 
-本仓库是个人自用分支，**不发布 APK**。上游 [AirSIM for MU300](https://github.com/kai-wu-cortex/airsim-mu300) 的发布包是针对 **U30 Air** 的，
-**不要直接装到 Xiaomi BE10000 等其它机型**（音频扩展/内核钩子不匹配）；本设备请用方式 B 自己构建部署。
+本仓库在 [Releases](https://github.com/404-c/DJ4G-Agent/releases) 发布 ipk（arm64）：
+
+```sh
+wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.0-r1_aarch64_cortex-a53.ipk
+opkg install /tmp/dj4g-agent.ipk
+```
+
+首次安装不需要证书：包默认 `AIRSIM_TLS_OPTIONAL=1`，只跑局域网；不需要云端时 Relay 自动关闭。
+
+> 注意：上游 [AirSIM for MU300](https://github.com/kai-wu-cortex/airsim-mu300) 的 APK 是针对 **U30 Air** 的，
+> **不要直接装到 Xiaomi BE10000 等其它机型**（音频扩展/内核钩子不匹配）。
 
 1. 从对应发布页下载 `luci-app-airsim-*.apk`（或 `.ipk`）与校验清单，核对公钥与哈希；
 2. LuCI → 系统 → 软件包 → 上传安装，或 SSH `apk add --allow-untrusted ./xxx.apk`；

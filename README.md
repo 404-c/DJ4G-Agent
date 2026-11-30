@@ -73,7 +73,16 @@ iPhone 上的 **AirSIM** 客户端通过局域网、公网 TLS 或自建 Relay �
 
 ## 一键部署（推荐）
 
-在仓库根目录执行（本机需要 Go、ssh；密码登录再加 sshpass）：
+**从 Release 装（arm64 现成包，最快）**：
+
+```sh
+# 路由器上
+wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.0-r1_aarch64_cortex-a53.ipk
+opkg install /tmp/dj4g-agent.ipk
+/etc/init.d/DJ4G-Agent status
+```
+
+**或者从源码构建并部署**（本机需要 Go、ssh；密码登录再加 sshpass）：
 
 ```sh
 ROUTER=root@192.168.31.1 ROUTER_PASS='<密码>' GEN_CERT_CN=192.168.31.1 \

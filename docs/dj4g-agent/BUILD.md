@@ -77,6 +77,15 @@ opkg install --force-reinstall dj4g-agent_0.1.0-r1_aarch64_cortex-a53.ipk
 /etc/init.d/DJ4G-Agent status
 ```
 
+发布到 GitHub Release：
+
+```sh
+gh release create v0.1.0 dist/dj4g-agent_*.ipk dist/SHA256SUMS --title "DJ4G-Agent v0.1.0"
+# 或用 API 上传（gh 报 workflow scope 时的替代）：
+# gh api -X POST "https://uploads.github.com/repos/<owner>/<repo>/releases/<id>/assets?name=<file>" \
+#   -H "Content-Type: application/octet-stream" --input dist/<file>
+```
+
 说明：
 
 - 没有证书也能装：`agent.env` 默认 `AIRSIM_TLS_OPTIONAL=1`，TLS 前端会跳过、只跑局域网；配好证书后重启启用；
