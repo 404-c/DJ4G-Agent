@@ -36,6 +36,8 @@ opkg install /tmp/dj4g-agent.ipk
 ```
 
 首次安装不需要证书：包默认 `AIRSIM_TLS_OPTIONAL=1`，只跑局域网；不需要云端时 Relay 自动关闭。
+已在本参考设备实测：`opkg install` 成功，postinst 自动 enable+start，`/status` 返回 200；
+如果设备上已有自定义 `/etc/airsim/agent.env`，会保留原文件，包内默认值落在 `agent.env-opkg`。
 
 > 注意：上游 [AirSIM for MU300](https://github.com/kai-wu-cortex/airsim-mu300) 的 APK 是针对 **U30 Air** 的，
 > **不要直接装到 Xiaomi BE10000 等其它机型**（音频扩展/内核钩子不匹配）。

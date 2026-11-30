@@ -79,7 +79,7 @@ say "写 control"
 cat > "$CTRL/control" <<EOF
 Package: $NAME
 Version: $VERSION
-Depends: libc, luci-base, rpcd, alsa-utils, ca-bundle
+Depends: libc, luci-base, rpcd, ca-bundle
 Section: utils
 Priority: optional
 Architecture: $ARCH_PKG
@@ -109,11 +109,16 @@ say "打包"
 TAR_NOXATTR=""
 if tar --no-xattrs -cf /dev/null . 2>/dev/null; then TAR_NOXATTR="--no-xattrs"; fi
 ( cd "$STAGE" && COPYFILE_DISABLE=1 tar $TAR_NOXATTR -czf "$OUT/data.tar.gz" . )
-( cd "$CTRL" && COPYFILE_DISABLE=1 tar $TAR_NOXATTR -czf "$OUT/control.tar.gz" control postinst prerm conffiles )
+( cd "$CTRL" && COPYFILE_DISABLE=1 tar $TAR_NOXATTR -czf "$OUT/control.tar.gz" . )
 printf '2.0\n' > "$OUT/debian-binary"
 
+# 参考设备（iStoreOS/QWRT 的 opkg）接受的容器是 gzip tar：
+# ./debian-binary + ./control.tar.gz + ./data.tar.gz（不是 ar 归档）。
+OUTER="$OUT/ipk-outer"
+rm -rf "$OUTER"; mkdir -p "$OUTER"
+cp "$OUT/debian-binary" "$OUT/control.tar.gz" "$OUT/data.tar.gz" "$OUTER/"
 IPK="$OUT/${NAME}_${VERSION}_${ARCH_PKG}.ipk"
-python3 "$ROOT/packaging/ipk/make-ipk.py" "$IPK" "$OUT/debian-binary" "$OUT/control.tar.gz" "$OUT/data.tar.gz"
+( cd "$OUTER" && COPYFILE_DISABLE=1 tar $TAR_NOXATTR -czf "$IPK" ./debian-binary ./control.tar.gz ./data.tar.gz )
 echo
 echo "完成：$IPK"
 echo "安装：scp 到设备后 opkg install --force-reinstall $(basename "$IPK")"

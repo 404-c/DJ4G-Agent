@@ -70,6 +70,10 @@ packaging/ipk/build-ipk.sh
 包内容：`/usr/bin/DJ4G-Agent`、`/etc/init.d/DJ4G-Agent`、`/etc/airsim/agent.env`（conffile）、
 LuCI 视图/菜单/ACL/rpcd、`/opt/qdc507-tools` 助手。
 
+包容器是 **gzip tar**（`./debian-binary` + `./control.tar.gz` + `./data.tar.gz`），不是 ar 归档——
+参考设备（iStoreOS/QWRT，opkg `c5dccea`/2021-01-31）只认这个格式，已实测 `opkg install` 成功。
+依赖 `libc luci-base rpcd ca-bundle`；`arecord`/`aplay` 由固件自带，不强制依赖 `alsa-utils` 包。
+
 安装（设备上）：
 
 ```sh
