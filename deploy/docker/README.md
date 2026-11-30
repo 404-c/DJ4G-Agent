@@ -73,7 +73,8 @@ curl -s http://127.0.0.1:7581/status
 2. **USB 透传**：`privileged: true` 最省事；更严格的做法是用 `devices:` + `--device-cgroup-rule` 只放行模组 VID/PID。
 3. **内核依赖**：容器无法替代宿主内核驱动；`snd-usb-audio`、`usbserial`/`option` 必须在宿主提供。
 4. **LuCI 不存在**：容器里没有 LuCI 面板，用 `/status`、`/api/*` 与日志；需要面板就在 OpenWrt 上原生部署。
-5. **未在容器内实测通话**：本仓库只验证了镜像构建与入口脚本；通话链路需在目标主机上按 `docs/ARCHITECTURE.md` 验收。
+5. **未在容器内实测**：入口脚本语法与本机交叉编译已验证；镜像本身未实际构建（本机 Docker daemon 未运行），
+   通话链路需在目标主机上按 `docs/ARCHITECTURE.md` 验收。
 6. **纯 UAC 模式（实验）**：`AIRSIM_AUDIO_BACKEND=uac` 会跳过 adb/路由，只依赖宿主 `snd-usb-audio`；
    实测（QDC507）：已接通通话双向有声，但**接通前提示音（空号/忙音/被挂断）听不到**——早期媒体只走厂商路由。
    需要提示音时请保持默认厂商路由，不要开纯 UAC。
