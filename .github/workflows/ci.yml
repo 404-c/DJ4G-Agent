@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: build + test (linux/arm64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: 交叉编译
+        run: |
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+            go build -mod=vendor -trimpath -buildvcs=false -ldflags "-s -w" \
+            -o /tmp/DJ4G-Agent ./cmd/airsim-integrated
+
+      - name: 单元测试
+        run: go test ./cmd/airsim-integrated ./internal/audio
+
+      - name: 脚本语法检查
+        run: |
+          for f in scripts/deploy-dj4g.sh packaging/ipk/build-ipk.sh \
+                   packaging/ipk/files/etc/init.d/DJ4G-Agent deploy/device/*.sh; do
+            sh -n "$f"
+          done
+
+      - name: 构建 ipk
+        run: packaging/ipk/build-ipk.sh
+
+      - name: 校验 ipk 结构
+        run: |
+          gunzip -c dist/*.ipk | tar tf - | grep -qx './debian-binary'
+          gunzip -c dist/*.ipk | tar tf - | grep -qx './control.tar.gz'
+          gunzip -c dist/*.ipk | tar tf - | grep -qx './data.tar.gz'
+          gunzip -c dist/*.ipk | tar xOf - ./control.tar.gz | tar tzf - | grep -qx './control'
+          echo OK
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dj4g-agent-ipk
+          path: dist/*.ipk
+          retention-days: 14
