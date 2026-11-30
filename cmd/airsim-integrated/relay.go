@@ -439,6 +439,11 @@ type cmdOutcome struct {
 // 若兜底先到且不带 result，relay 会把结果判为失败（"Agent command failed"）。
 // 因此重复完成时必须重放首次的完整结果。
 func finishCommand(client *http.Client, push pushIdentity, agentID, commandID, status string, result map[string]any, errMsg string, logger *log.Logger) {
+	direction := "result"
+	if status != "completed" {
+		direction = "error"
+	}
+	debugAdd("cloud-command", direction, "云端命令 "+status, errMsg, map[string]string{"command_id": commandID})
 	if commandID != "" {
 		cmdResultMu.Lock()
 		if len(cmdResults) > 256 {
@@ -487,6 +492,7 @@ func execDTMF(digit string, logger *log.Logger) (map[string]any, error) {
 func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdentity, agentID string, logger *log.Logger) {
 	typ, _ := cmd["type"].(string)
 	id, _ := cmd["command_id"].(string)
+	debugAdd("cloud-command", "request", "云端命令 "+typ, "", map[string]string{"command_id": id})
 	// 云端命令带 expires_at：relay 重投递或离线积压的命令可能在下一通电话才到达，
 	// 过期命令绝不能再执行 ATA/ATH（会挂断/接起当前无关通话）。
 	if raw, ok := cmd["expires_at"].(string); ok && raw != "" {
