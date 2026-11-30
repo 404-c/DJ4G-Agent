@@ -1099,6 +1099,48 @@ func (s *server) handleControl(action string) http.HandlerFunc {
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 		_ = dec.Decode(&in)
 		cmd, field := "ATA", "answered"
+		// 控制前取实时 CLCC：relay 重投递的旧命令、或上一条命令的迟到重试，不能
+		// 在下一通电话上执行 ATA/ATH（会把当前无关通话接起/挂断）。
+		rawCLCC, clccErr := s.hc.at("AT+CLCC", 3000)
+		var live []liveCall
+		if clccErr == nil {
+			live = parseCLCC(rawCLCC)
+		}
+		if clccErr != nil {
+			log.Printf("%s %s rejected: CLCC unavailable: %v", action, in.CallID, clccErr)
+			vWriteJSON(w, 200, map[string]any{"error": "通话状态暂不可用，请稍后重试"})
+			return
+		}
+		if action == "hangup" || action == "reject" {
+			if len(live) == 0 {
+				log.Printf("%s %s: no active call, treat as already ended", action, in.CallID)
+				key := "hung_up"
+				if action == "reject" {
+					key = "rejected"
+				}
+				vWriteJSON(w, 200, map[string]any{key: true, "call_id": in.CallID, "already_ended": true})
+				return
+			}
+			matched := false
+			history, _, _ := s.book.snapshot()
+			for i := range history {
+				if history[i].ID == in.CallID {
+					matched = true
+					break
+				}
+			}
+			if !matched && len(live) == 1 {
+				switch live[0].State {
+				case "active", "held", "incoming", "ringing", "waiting":
+					matched = true
+				}
+			}
+			if !matched {
+				log.Printf("%s %s rejected: target not current (live=%d)", action, in.CallID, len(live))
+				vWriteJSON(w, 200, map[string]any{"error": "目标通话不存在或已结束", "call_id": in.CallID})
+				return
+			}
+		}
 		if action == "answer" {
 			// App 的早期提交会同时打 relay 和局域网两条通道；第二条 ATA 必然 ERROR，
 			// 而 App 会把 ERROR 当失败并马上挂断。同一 call_id 的重复应答直接返回成功。
@@ -1137,6 +1179,22 @@ func (s *server) handleControl(action string) http.HandlerFunc {
 					vWriteJSON(w, 200, map[string]any{field: true, "backend_id": in.CallID, "call_id": in.CallID, "skipped": "outgoing"})
 					return
 				}
+			}
+		}
+		// 只有确实存在响铃中的来电才发 ATA：否则迟到/重投递的 answer 会接起
+		// 之后打进来的电话（云端/自动模式双通道重试时常见）。
+		if action == "answer" {
+			incoming := false
+			for _, c := range live {
+				if c.Direction == "incoming" && (c.State == "incoming" || c.State == "ringing" || c.State == "waiting") {
+					incoming = true
+					break
+				}
+			}
+			if !incoming {
+				log.Printf("answer %s rejected: no ringing incoming call", in.CallID)
+				vWriteJSON(w, 200, map[string]any{"error": "没有可接听的来电"})
+				return
 			}
 		}
 		if action == "answer" {

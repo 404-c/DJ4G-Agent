@@ -21,6 +21,7 @@ import (
 var (
 	callPushMu   sync.Mutex
 	callPushedTo = map[string]time.Time{}
+	callPushing  = map[string]bool{}
 )
 
 // uuid4 生成 RFC4122 v4 UUID（relay 校验 call_uuid 必须是 UUID）。
@@ -44,8 +45,12 @@ func pushIncomingCall(callID, number string) {
 		callPushMu.Unlock()
 		return
 	}
-	callPushedTo[callID] = time.Now()
-	if len(callPushedTo) > 64 {
+	if callPushing[callID] {
+		callPushMu.Unlock()
+		return
+	}
+	callPushing[callID] = true
+	if len(callPushedTo)+len(callPushing) > 64 {
 		for k, t := range callPushedTo {
 			if time.Since(t) > 10*time.Minute {
 				delete(callPushedTo, k)
@@ -55,6 +60,13 @@ func pushIncomingCall(callID, number string) {
 	callPushMu.Unlock()
 
 	go func() {
+		// 只有 relay 返回 2xx 才算推送成功；失败后允许本通来电在下次状态刷新
+		// 时重试（原来发送前就标记已推，一次失败就永久不再推，锁屏收不到 CallKit）。
+		defer func() {
+			callPushMu.Lock()
+			delete(callPushing, callID)
+			callPushMu.Unlock()
+		}()
 		raw, err := os.ReadFile(pushRegistrationPath)
 		if err != nil {
 			return
@@ -90,8 +102,16 @@ func pushIncomingCall(callID, number string) {
 				log.Printf("call push attempt %d failed: %v", attempt+1, err)
 				continue
 			}
+			code := resp.StatusCode
 			resp.Body.Close()
-			log.Printf("incoming call push -> %d (%s)", resp.StatusCode, number)
+			if code < 200 || code >= 300 {
+				log.Printf("call push attempt %d rejected: %d", attempt+1, code)
+				continue
+			}
+			callPushMu.Lock()
+			callPushedTo[callID] = time.Now()
+			callPushMu.Unlock()
+			log.Printf("incoming call push -> %d (%s)", code, number)
 			return
 		}
 	}()

@@ -273,11 +273,43 @@ func maybeExecuteLocal(r *http.Request, respBody []byte, logger *log.Logger) {
 			continue
 		}
 		id, _ := c["call_id"].(string)
-		go execCallAction(act, id, logger)
+		uuid, _ := c["call_uuid"].(string)
+		if rawExp, _ := c["expires_at"].(string); rawExp != "" {
+			if t, err := time.Parse(time.RFC3339Nano, rawExp); err != nil || time.Now().After(t) {
+				logger.Printf("local-exec %s skipped: command expired", act)
+				continue
+			}
+		}
+		go func(act, id, uuid string) {
+			if _, err := execCallAction(act, id, uuid, logger); err != nil {
+				logger.Printf("local-exec %s failed: %v", act, err)
+			}
+		}(act, id, uuid)
 	}
 }
 
-func execCallAction(action, id string, logger *log.Logger) (map[string]any, error) {
+// resolveCloudLocalID 用云端媒体凭据把 relay 的 call_uuid 解析成本地 call id。
+// relay/App 用 "outgoing-<uuid>" 身份，本地桥用 mu300-at...-N；解析后本地控制
+// 才能按真实来电校验，避免旧命令打到当前无关通话。
+func resolveCloudLocalID(callUUID string) string {
+	if callUUID == "" {
+		return ""
+	}
+	raw, err := os.ReadFile("/run/airsim-cloud-media.json")
+	if err != nil {
+		return ""
+	}
+	var c struct {
+		CallID   string `json:"call_id"`
+		CallUUID string `json:"call_uuid"`
+	}
+	if json.Unmarshal(raw, &c) != nil || c.CallUUID != callUUID {
+		return ""
+	}
+	return strings.TrimSpace(c.CallID)
+}
+
+func execCallAction(action, id, uuid string, logger *log.Logger) (map[string]any, error) {
 	path, ok := map[string]string{
 		"answer":        "/api/calls/answer",
 		"reject":        "/api/calls/reject",
@@ -288,6 +320,10 @@ func execCallAction(action, id string, logger *log.Logger) (map[string]any, erro
 	}[action]
 	if !ok {
 		return nil, fmt.Errorf("unsupported action %s", action)
+	}
+	if local := resolveCloudLocalID(uuid); local != "" && local != id {
+		logger.Printf("local-exec %s: resolve %s -> %s", action, id, local)
+		id = local
 	}
 	if id == "" {
 		id = relayActiveCallID()
@@ -320,8 +356,34 @@ func execCallAction(action, id string, logger *log.Logger) (map[string]any, erro
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 	logger.Printf("local-exec %s call=%s -> %d %s", action, id, resp.StatusCode, relayTruncate(string(out), 200))
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("local %s HTTP %d", action, resp.StatusCode)
+	}
 	var result map[string]any
-	_ = json.Unmarshal(out, &result)
+	if err := json.Unmarshal(out, &result); err != nil {
+		return nil, fmt.Errorf("local %s: invalid response", action)
+	}
+	// 本地 API 用 HTTP 200 + {"error":...} 表达失败。曾把它当成功继续
+	// postCallState(active/ended) 并 complete 命令，App 会显示已接通/已结束而
+	// 基带实际失败；必须在这里转成错误。
+	if e, _ := result["error"].(string); e != "" {
+		return nil, fmt.Errorf("%s", e)
+	}
+	if action == "answer" {
+		ok, _ := result["answered"].(bool)
+		idem, _ := result["already_active"].(bool)
+		if !ok && !idem {
+			return nil, fmt.Errorf("answer not confirmed")
+		}
+	}
+	if action == "hangup" || action == "end" || action == "reject" || strings.HasPrefix(action, "rescue_") {
+		ok, _ := result["hung_up"].(bool)
+		rej, _ := result["rejected"].(bool)
+		gone, _ := result["already_ended"].(bool)
+		if !ok && !rej && !gone {
+			return nil, fmt.Errorf("%s not confirmed", action)
+		}
+	}
 	return result, nil
 }
 
@@ -531,7 +593,7 @@ func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdenti
 		if v, ok := cmd["generation"].(float64); ok {
 			gen = uint64(v)
 		}
-		res, err := execCallAction(act, cid, logger)
+		res, err := execCallAction(act, cid, uuid, logger)
 		if err != nil {
 			finishCommand(client, push, agentID, id, "failed", nil, err.Error(), logger)
 		} else {
@@ -591,7 +653,7 @@ func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdenti
 					if localID, _ := res["call_id"].(string); localID != "" {
 						cid = localID
 					}
-					writeCloudMediaCreds(cid, uuid, secret, logger)
+					writeCloudMediaCreds(cid, uuid, secret, "outgoing", logger)
 				}
 			}
 		}
@@ -729,8 +791,17 @@ func recordCloudMedia(path string, body []byte, logger *log.Logger) {
 	if json.Unmarshal(body, &v) != nil || v.CallUUID == "" || v.Secret == "" {
 		return
 	}
+	dir := ""
+	ev := strings.ToLower(v.Event)
+	switch {
+	case strings.Contains(ev, "incoming"):
+		dir = "incoming"
+	case strings.Contains(ev, "outgoing"):
+		dir = "outgoing"
+	}
 	rec := map[string]any{
 		"call_id": v.CallID, "call_uuid": v.CallUUID, "call_secret": v.Secret,
+		"direction":  dir,
 		"expires_at": v.ExpiresAt, "event": v.Event, "updated_at": time.Now().Unix(),
 	}
 	b, err := json.Marshal(rec)
@@ -883,10 +954,11 @@ func postCallStateOnce(push pushIdentity, agentID, callID, callUUID string, gene
 
 // writeCloudMediaCreds 模拟 relay 的 /v2/events/call 凭据落盘，让云端媒体桥
 // 能处理呼出电话（原版 agent 在 dial 命令里直接拿到 call_uuid/call_secret）。
-func writeCloudMediaCreds(callID, callUUID, secret string, logger *log.Logger) {
+func writeCloudMediaCreds(callID, callUUID, secret, direction string, logger *log.Logger) {
 	rec := map[string]any{
 		"call_id": callID, "call_uuid": callUUID, "call_secret": secret,
-		"event": "outgoing_call", "updated_at": time.Now().Unix(),
+		"direction": direction,
+		"event":     "outgoing_call", "updated_at": time.Now().Unix(),
 	}
 	b, err := json.Marshal(rec)
 	if err != nil {

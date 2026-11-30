@@ -81,3 +81,29 @@
 - CLCC 查询失败不再当作通话消失；缺失窗口 dialing/ringing 10 秒、active 4 秒。
 - relay 命令 `expires_at` 过期拒绝执行。
 - `runCloudMedia` 空转循环补 100ms sleep。
+
+## 2026-11-30 12:07 云端模式专项修复
+
+注：同一仓库另有一条会话在提交「Verbose 调试日志」相关提交（42c2d67/b9c7c04/d79263f），
+本次改动基于其最新提交之上，未覆盖其文件。
+
+- relay 命令：用 /run/airsim-cloud-media.json 把 relay 的 call_uuid 解析成本地 call id；
+  WS 与 legacy pull 两条路径都校验 expires_at；本地 API 的 HTTP 200+{"error"} 现在
+  转为命令失败，不再假发 active/ended；answer 必须 answered/already_active，挂断类
+  必须 hung_up/rejected/already_ended。
+- 本地控制（answer/hangup/reject）：先取实时 AT+CLCC；无在途通话时挂断/拒接幂等
+  返回"已结束"、绝不发 ATH；目标不在通话簿且不是唯一有效通话时拒绝；接听要求确实
+  存在响铃中的来电，防止迟到命令接起下一通电话。
+- 云端媒体：creds 增加 direction，映射本地 active 通话时方向不一致就放弃（降低串音）；
+  媒体控制文本状态 reject→rejected、end/hangup→ended，失败回 action_error；
+  补 X-AirSIM-Command-Source: cloud。
+- 媒体 WS：20 秒 ping + 60 秒读超时 + 5 秒写超时，半开连接不再静默"仍在通话"。
+- 来电推送：只有 relay 2xx 才记为已推送，失败允许后续状态刷新重试（原来一次失败
+  就永久不推，锁屏收不到 CallKit）。
+
+未修（建议下一步）：
+1. 云端媒体桥仍保留"当前唯一 active 通话"兜底映射（快速连续通话可能桥错 PCM）。
+2. 来电阶段不读媒体 WS（媒体通道的 answer/reject/end 与远端挂断事件会丢失）。
+3. 云端媒体一次瞬态错误即 ended、无重连；媒体归属只在会话开始判定。
+4. cloud early media v1（early_media_ready_v1）在集成版未实现/不可达。
+5. relay 命令的 generation/tuple 严格匹配、operation 持久化等。

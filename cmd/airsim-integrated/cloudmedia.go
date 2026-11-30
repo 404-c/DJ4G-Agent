@@ -38,6 +38,7 @@ type creds struct {
 	CallUUID  string `json:"call_uuid"`
 	CallID    string `json:"call_id"`
 	Secret    string `json:"call_secret"`
+	Direction string `json:"direction,omitempty"`
 	ExpiresAt string `json:"expires_at"`
 	UpdatedAt int64  `json:"updated_at"`
 }
@@ -160,12 +161,33 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	}
 	defer ws.Close()
 	logger.Printf("ws connected %s", u.Redacted())
+	// 媒体 WS 旧实现没有心跳/读写超时：NAT 超时或半开连接时看起来仍在通话，
+	// 实际双向无声且不会恢复。这里加 ping + 读超时，写侧也带 deadline。
+	ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+	ws.SetPongHandler(func(string) error {
+		return ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+	})
+	go func() {
+		t := time.NewTicker(20 * time.Second)
+		defer t.Stop()
+		for range t.C {
+			if err := ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
+				return
+			}
+		}
+	}()
 	// relay 的呼出 call_id 是 "outgoing-<uuid>"，本地桥用的是 mu300-at...-N。
 	// 两者不一致时用当前唯一的本地通话作为有效 id，否则 waitAnswered 会
 	// 永远等不到（表现为云端呼出「call ended before answer」、全程无媒体）。
 	if id, dir := localActiveCall(); id != "" && id != c.CallID {
-		logger.Printf("map relay call %s -> local %s (%s)", c.CallID, id, dir)
-		c.CallID = id
+		// 不能只按"当前唯一 active 通话"猜映射：方向不一致时宁可放弃映射，
+		// 避免把上一通/别的通话的 PCM 桥给新云端会话（串音）。
+		if c.Direction != "" && dir != "" && c.Direction != dir {
+			logger.Printf("map relay call %s -> local %s skipped: direction mismatch (relay %s, local %s)", c.CallID, id, c.Direction, dir)
+		} else {
+			logger.Printf("map relay call %s -> local %s (%s)", c.CallID, id, dir)
+			c.CallID = id
+		}
 	}
 
 	// 通话切换后必须放弃旧会话：否则上一通的 uuid 会把桥卡住，新来电没人处理。
@@ -276,6 +298,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 				errCh <- fmt.Errorf("ws read: %w", e)
 				return
 			}
+			_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
 			if mt == websocket.TextMessage {
 				// App 的接听/拒接/挂断是 WSS 文本控制消息，必须本地执行并回状态，
 				// 否则 App 会一直停在「等待 Android」并超时。
@@ -626,14 +649,14 @@ func handleMediaControl(ws *websocket.Conn, data []byte, logger *log.Logger) {
 	if json.Unmarshal(data, &ctl) != nil || ctl.Action == "" {
 		return
 	}
-	path, status := "", ""
+	path, okStatus := "", ""
 	switch ctl.Action {
 	case "answer":
-		path, status = "/api/calls/answer", "answer_ok"
+		path, okStatus = "/api/calls/answer", "answer_ok"
 	case "reject":
-		path, status = "/api/calls/reject", "answer_unavailable"
+		path, okStatus = "/api/calls/reject", "rejected"
 	case "end", "hangup":
-		path, status = "/api/calls/hangup", "active"
+		path, okStatus = "/api/calls/hangup", "ended"
 	default:
 		return
 	}
@@ -641,30 +664,58 @@ func handleMediaControl(ws *websocket.Conn, data []byte, logger *log.Logger) {
 	if callID == "" {
 		callID = cmActiveCallID()
 	}
-	body := fmt.Sprintf(`{"call_id":%q}`, callID)
-	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:8575"+path, strings.NewReader(body))
-	if err == nil {
-		req.Header.Set("Content-Type", "application/json")
-		resp, e := (&http.Client{Timeout: 12 * time.Second}).Do(req)
-		if e != nil {
-			logger.Printf("media control %s error: %v", ctl.Action, e)
-		} else {
-			out, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-			resp.Body.Close()
-			logger.Printf("media control %s -> %d %s", ctl.Action, resp.StatusCode, cmTruncate(string(out), 160))
-			if resp.StatusCode >= 400 {
-				status = "action_error"
-			}
-		}
+	failed := false
+	if callID == "" {
+		// relay 会重复投递未 complete 的旧控制命令；没有目标通话时发 ATA/ATH
+		// 可能作用到下一通电话，必须直接失败。
+		logger.Printf("media control %s skipped: no active call", ctl.Action)
+		failed = true
 	} else {
-		logger.Printf("media control %s build: %v", ctl.Action, err)
+		body := fmt.Sprintf(`{"call_id":%q}`, callID)
+		req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:8575"+path, strings.NewReader(body))
+		if err == nil {
+			req.Header.Set("Content-Type", "application/json")
+			// 标记来源：媒体通道的接听同样属于云端，避免 voice 把媒体归属记成 VoWLAN。
+			req.Header.Set("X-AirSIM-Command-Source", "cloud")
+			resp, e := (&http.Client{Timeout: 12 * time.Second}).Do(req)
+			if e != nil {
+				logger.Printf("media control %s error: %v", ctl.Action, e)
+				failed = true
+			} else {
+				out, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+				resp.Body.Close()
+				logger.Printf("media control %s -> %d %s", ctl.Action, resp.StatusCode, cmTruncate(string(out), 160))
+				var result map[string]any
+				_ = json.Unmarshal(out, &result)
+				if resp.StatusCode >= 400 || result == nil {
+					failed = true
+				} else if e, _ := result["error"].(string); e != "" {
+					// 本地 API 用 200+error 表示失败，不能当成功回 answer_ok/ended。
+					failed = true
+				}
+				if ctl.Action == "answer" && !failed {
+					if ok, _ := result["answered"].(bool); !ok {
+						if idem, _ := result["already_active"].(bool); !idem {
+							failed = true
+						}
+					}
+				}
+			}
+		} else {
+			logger.Printf("media control %s build: %v", ctl.Action, err)
+			failed = true
+		}
+	}
+	status := okStatus
+	if failed {
+		status = "action_error"
 	}
 	if status != "" {
 		wsText(ws, status)
 	}
 	// App 每次重建媒体 peer（OWNER_CLAIMED）后，之前发过的里程碑帧对它都丢了。
-	// 收到 answer 控制消息时把整组里程碑补发一遍，确保新 peer 拿到完整序列。
-	if ctl.Action == "answer" {
+	// 只有接听真正成功时才补发整组里程碑，失败时让 App 看到 action_error。
+	if ctl.Action == "answer" && !failed {
 		for _, s := range []string{"pcm_listening", "active", "pcm_ready"} {
 			wsText(ws, s)
 			time.Sleep(20 * time.Millisecond)
@@ -767,12 +818,14 @@ var downlinkStarted atomic.Bool
 func wsText(ws *websocket.Conn, status string) {
 	wsWriteMu.Lock()
 	defer wsWriteMu.Unlock()
+	_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	_ = ws.WriteMessage(websocket.TextMessage, []byte(`{"status":"`+status+`"}`))
 }
 
 func wsBinary(ws *websocket.Conn, buf []byte) error {
 	wsWriteMu.Lock()
 	defer wsWriteMu.Unlock()
+	_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	return ws.WriteMessage(websocket.BinaryMessage, buf)
 }
 
