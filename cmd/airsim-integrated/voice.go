@@ -1381,41 +1381,6 @@ func (s *server) handleSMSSend(w http.ResponseWriter, r *http.Request) {
 }
 
 // runVoiceServer 在同一进程内提供 App 协议（原本独立进程的 mu300voice）。
-// incomingRingWatchdog 防止 App 控制命令丢失（蜂窝切换/连接失效/App 被杀）时
-// 模块无限振铃：来电响铃超过 70 秒仍未接听就本地挂断，释放线路（否则后续来电
-// 无法推送/显示），并让呼叫方听到运营商的忙音/提示音。
-func (s *server) incomingRingWatchdog() {
-	ringSince := map[string]time.Time{}
-	for range time.Tick(5 * time.Second) {
-		st := s.callStatusPayload()
-		id, ringing := "", false
-		if rec, ok := st["active"].(callRecord); ok {
-			if rec.Direction == "incoming" && (rec.State == "incoming" || rec.State == "ringing" || rec.State == "waiting") {
-				id, ringing = rec.ID, true
-			}
-		}
-		if ringing {
-			if t, ok := ringSince[id]; ok {
-				if time.Since(t) >= 70*time.Second {
-					log.Printf("incoming call %s ringing over 70s without app control; auto hangup", id)
-					if _, err := s.hc.at("AT+CHUP", 5000); err != nil {
-						log.Printf("incoming ring timeout CHUP failed: %v", err)
-					}
-					s.book.forceEnd()
-					delete(ringSince, id)
-				}
-			} else {
-				ringSince[id] = time.Now()
-			}
-		}
-		for k := range ringSince {
-			if !ringing || k != id {
-				delete(ringSince, k)
-			}
-		}
-	}
-}
-
 func runVoiceServer(listen, phone string) {
 	hc := &hideck{device: "DJ4G", phone: phone}
 	initSessionBase()
@@ -1425,7 +1390,6 @@ func runVoiceServer(listen, phone string) {
 			_ = s.callStatusPayload()
 		}
 	}()
-	go s.incomingRingWatchdog()
 
 	cloudAgentTarget, _ := url.Parse("http://127.0.0.1:8576")
 	cloudAgentProxy := httputil.NewSingleHostReverseProxy(cloudAgentTarget)
