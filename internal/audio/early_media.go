@@ -55,7 +55,7 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 	// QDC507/UAC 路径：拨号前守护已经预热（采集早在振铃前就打开，媒体通路已建立）。
 	// 早媒体直接接管这份预热——重新开采集会拿到未初始化的音源（高频杂音）。
 	if qdc507Profile() {
-		if preOut, preIn, preCleanup, warm := takeEarlyPrewarm(1500 * time.Millisecond); warm && preOut != nil {
+		if preOut, preIn, preCleanup, warm := takeEarlyPrewarm(2500 * time.Millisecond); warm && preOut != nil {
 			stopFeed := make(chan struct{})
 			go func() {
 				ticker := time.NewTicker(20 * time.Millisecond)
@@ -241,6 +241,7 @@ func takeEarlyPrewarm(timeout time.Duration) (io.ReadCloser, io.WriteCloser, fun
 			return out, in, cleanup, true
 		}
 	}
+	log.Printf("[early] prewarm not ready after %s; local ringback fallback", timeout)
 	return nil, nil, nil, false
 }
 
