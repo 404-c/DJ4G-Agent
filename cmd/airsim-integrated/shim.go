@@ -100,7 +100,7 @@ func runShimStub() {
 					// 只在 App 仍用默认维护者 relay 时改写到我们的转发层（信号/电量/SIM 注入需要）。
 					// App 在设置里换了自定义 relay 时尊重其选择，设备侧 deviceRelayBaseURL() 会跟随。
 					if v, _ := payload["relay_url"].(string); v == "" || strings.Contains(v, "118.178.109.247") {
-						payload["relay_url"] = "https://airsim.example.com:19446"
+						payload["relay_url"] = envOr("AIRSIM_RELAY_PUBLIC_URL", "https://airsim.example.com:19446")
 					}
 					// 云端 agent 的注册是整体替换：App 注册 APNs token 时不带
 					// android_device_name，会把网关注册的名字清空，App 就只能
@@ -263,7 +263,10 @@ func localRelayURL() string {
 			}
 		}
 	}
-	return "http://175.30.219.110:19446"
+	if v := strings.TrimSpace(os.Getenv("AIRSIM_RELAY_LOCAL_URL")); v != "" {
+		return v
+	}
+	return relayBaseURL()
 }
 
 // mu300Hardware 读取模组厂商/型号（缓存 10 分钟，失败回退到原 AVF 标识）。

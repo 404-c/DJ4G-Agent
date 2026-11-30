@@ -1,0 +1,13 @@
+#!/bin/sh /etc/rc.common
+# 安全版：后台加载 UAC 驱动，带超时，绝不阻塞启动。
+START=89
+STOP=11
+USE_PROCD=1
+start_service() {
+	(
+		for m in snd-hwdep snd-rawmidi snd-usbmidi-lib snd-usb-audio; do
+			grep -q "^${m//-/_} " /proc/modules && continue
+			timeout 8 insmod /root/uac-modules/$m.ko 2>/dev/null
+		done
+	) >/dev/null 2>&1 &
+}

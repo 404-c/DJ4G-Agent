@@ -35,7 +35,7 @@ if [ -n "$BINARY" ]; then
 else
 	mkdir -p "$STAGE/usr/bin"
 	( cd "$ROOT" && GOOS=linux GOARCH="$GOARCH" CGO_ENABLED=0 \
-		go build -mod=vendor -trimpath -ldflags "-s -w" -o "$STAGE/usr/bin/DJ4G-Agent" ./cmd/airsim-integrated )
+		go build -mod=vendor -trimpath -buildvcs=false -ldflags "-s -w" -o "$STAGE/usr/bin/DJ4G-Agent" ./cmd/airsim-integrated )
 fi
 chmod 755 "$STAGE/usr/bin/DJ4G-Agent"
 

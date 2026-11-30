@@ -61,7 +61,7 @@ ROUTER=root@<路由器IP> ROUTER_PASS='<密码>' GEN_CERT_CN=<域名或IP> scrip
 
 ```sh
 # 本机
-GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags "-s -w" \
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -mod=vendor -trimpath -buildvcs=false -ldflags "-s -w" \
   -o /tmp/DJ4G-Agent ./cmd/airsim-integrated
 
 # 传到路由器
@@ -195,7 +195,7 @@ rm -f /root/DJ4G-Agent /etc/init.d/DJ4G-Agent
 ```sh
 # 仓库根目录
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -mod=vendor -trimpath \
-  -ldflags "-s -w" -o deploy/docker/DJ4G-Agent ./cmd/airsim-integrated
+  -buildvcs=false -ldflags "-s -w" -o deploy/docker/DJ4G-Agent ./cmd/airsim-integrated
 docker build -f deploy/docker/Dockerfile -t dj4g-agent:local .
 docker run -d --name dj4g-agent --network host --privileged \
   -v /dev/bus/usb:/dev/bus/usb -v /dev/snd:/dev/snd \

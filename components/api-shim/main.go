@@ -284,5 +284,5 @@ func localRelayURL() string {
 			}
 		}
 	}
-	return "http://175.30.219.110:19446"
+	return strings.TrimSpace(os.Getenv("AIRSIM_RELAY_LOCAL_URL"))
 }

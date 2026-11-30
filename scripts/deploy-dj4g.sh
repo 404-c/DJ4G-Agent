@@ -57,7 +57,7 @@ say "构建（linux/$ARCH）"
 BIN=${BINARY:-$ROOT/deploy/openwrt/DJ4G-Agent.build}
 if [ -z "${BINARY:-}" ]; then
 	( cd "$ROOT" && GOOS=linux GOARCH="$ARCH" CGO_ENABLED=0 \
-		go build -mod=vendor -trimpath -ldflags "-s -w" -o "$BIN" ./cmd/airsim-integrated )
+		go build -mod=vendor -trimpath -buildvcs=false -ldflags "-s -w" -o "$BIN" ./cmd/airsim-integrated )
 fi
 
 EXTRA_ENV="AIRSIM_RUNTIME_PROFILE=${RUNTIME_PROFILE:-android-avf}"

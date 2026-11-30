@@ -1,0 +1,37 @@
+#!/bin/sh
+# DJ4G-Agent 看门狗（cron 每 2 分钟）：
+#   1) HTTP 健康检查失败/非 ok → 重启服务
+#   2) 模组连续 3 次未注册 → 模组重启（CFUN + USB 恢复）
+LOG=/root/airsim-watchdog.log
+# 随行号模式（/run/suixinghao-mode 存在）下不干预。
+[ -f /run/suixinghao-mode ] && exit 0
+STATE=/tmp/airsim-wd-fail
+
+st=$(curl -s -m 6 http://127.0.0.1:8575/api/status 2>/dev/null)
+if [ -z "$st" ] || ! echo "$st" | grep -q "\"ok\":true"; then
+  echo "$(date "+%H:%M:%S") health check failed -> restart DJ4G-Agent" >> $LOG
+  /etc/init.d/DJ4G-Agent restart
+  sleep 8
+  exit 0
+fi
+
+# 通话中绝不重启模组
+if echo "$st" | grep -q "\"active\":{"; then
+  echo 0 > $STATE
+  exit 0
+fi
+
+if echo "$st" | grep -q "\"cellular_state\":\"registered\""; then
+  echo 0 > $STATE
+  exit 0
+fi
+
+n=$(cat $STATE 2>/dev/null || echo 0)
+n=$((n+1))
+echo $n > $STATE
+echo "$(date "+%H:%M:%S") not registered (count=$n)" >> $LOG
+if [ "$n" -ge 3 ]; then
+  echo "$(date "+%H:%M:%S") modem not registered 3x -> modem-restart" >> $LOG
+  echo 0 > $STATE
+  /root/modem-restart.sh >> $LOG 2>&1
+fi

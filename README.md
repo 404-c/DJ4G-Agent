@@ -127,6 +127,7 @@ acme 路径自动找，Relay 只在有推送配置且证书可用时启动——
 - [docs/BUILD.md](docs/dj4g-agent/BUILD.md) — 交叉编译 Agent、构建独立组件、打包与部署
 - [docs/WORKLOG.md](docs/dj4g-agent/WORKLOG.md) — 2026-11-28 ~ 11-30 这轮开发的改动总结（按主题）
 - [docs/TROUBLESHOOTING.md](docs/dj4g-agent/TROUBLESHOOTING.md) — 现场排障与已知边界
+- [deploy/device/](deploy/device/) — 参考设备的运维脚本（脱敏，非 ipk 内容）
 - [THIRD_PARTY.md](THIRD_PARTY.md) — 用到的所有上游项目/依赖与许可证
 - [NOTICE](NOTICE) — 上游归属与商标声明
 
@@ -138,6 +139,17 @@ acme 路径自动找，Relay 只在有推送配置且证书可用时启动——
 - **DSP 固件**：上游未声明许可证，仓库只提供固定哈希的离线回退，不主张授权。
 - **纯 UAC 模式（实验）**：已接通通话双向有声，但空号/忙音/被挂断等**接通前提示音听不到**（模组固件只把早期媒体放在厂商路由里）。
 - **Docker/NAS**：容器入口与助手打包已完成，但**未在容器内实测通话**（镜像未实际构建）；面向 arm64 + 助手齐备的主机，x86 需重编 host 侧助手，容器不提供内核驱动。
+
+## 仓库不包含（有意不提交）
+
+- **运行时私密数据**：`/opt/airsim/data/`（配对记录、推送 token、Relay 凭据）；
+- **证书与私钥**：`/etc/ssl/acme/`、`/etc/acme/`；
+- **录音与日志**：`/opt/airsim/recordings/`、服务日志；
+- **本机构建产物**：内核模块 `/root/uac-modules/*.ko`、`/root/tlsproxy`、`/opt/airsimwan/bin/airsimwan`、
+  随行号 `voice-web`（这些的源码不在本仓库；其中 `airsimwan` 在参考设备上未启用）；
+- **系统镜像/固件**。
+
+参考设备上的运维脚本（看门狗、语音路由、UAC 加载、切换脚本等）已脱敏收进 [deploy/device/](deploy/device/)。
 
 ## 上游与致谢
 

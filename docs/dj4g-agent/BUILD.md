@@ -13,7 +13,7 @@
 ```sh
 cd <源码根目录>
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
-  go build -mod=vendor -trimpath -ldflags "-s -w" \
+  go build -mod=vendor -trimpath -buildvcs=false -ldflags "-s -w" \
   -o DJ4G-Agent ./cmd/airsim-integrated
 ```
 
@@ -26,7 +26,7 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
 ```sh
 for c in dj4g-agent mu300voice cloud-media relay-shim api-shim recorder airsimtls; do
   ( cd components/$c && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
-      go build -trimpath -ldflags "-s -w" -o /tmp/$c . ) || exit 1
+      go build -trimpath -buildvcs=false -ldflags "-s -w" -o /tmp/$c . ) || exit 1
 done
 ```
 
@@ -44,7 +44,7 @@ done
 
 ```sh
 GOFLAGS=-mod=vendor GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
-  go build -trimpath -ldflags "-s -w" -o airsimd ./cmd/airsim-mu300d
+  go build -trimpath -buildvcs=false -ldflags "-s -w" -o airsimd ./cmd/airsim-mu300d
 ```
 
 启动参数：`--interface br-lan --data /opt/airsim/data --pcm-uplink-gain-db 6`
@@ -120,7 +120,7 @@ go vet ./...
 
 ```sh
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -mod=vendor -trimpath \
-  -ldflags "-s -w" -o deploy/docker/DJ4G-Agent ./cmd/airsim-integrated
+  -buildvcs=false -ldflags "-s -w" -o deploy/docker/DJ4G-Agent ./cmd/airsim-integrated
 docker build -f deploy/docker/Dockerfile -t dj4g-agent:local .
 ```
 
