@@ -283,11 +283,15 @@ func runGuard() {
 			ok := guardRebuildFast()
 			if ok {
 				guardLog("call %s: fast rebuild", id)
+				debugAdd("voice-route", "result", "语音路由快速重建成功", "", map[string]string{"call_id": id})
 			} else if guardRebuildFull() {
 				ok = true
 				guardLog("call %s: full rebuild", id)
+				debugAdd("voice-route", "result", "语音路由完整重建成功", "", map[string]string{"call_id": id})
 			} else {
 				guardLog("call %s: rebuild failed", id)
+				debugAddThrottled("guard-rebuild:"+id, 30*time.Second, "voice-route", "error",
+					"语音路由重建失败", "", map[string]string{"call_id": id})
 			}
 			if ok {
 				armed, warm = id, false

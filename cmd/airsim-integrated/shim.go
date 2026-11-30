@@ -90,35 +90,6 @@ func runShimStub() {
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 推送注册/状态由云端 agent(8576) 处理，airsimd 对 /api/push/register 会返回 404。
-		if r.URL.Path == "/api/debug" {
-			shimJSON(w, 200, map[string]any{
-				"debug": map[string]any{
-					"latest_sequence": 0, "returned_events": 0, "stored_bytes": 0,
-					"max_events": 512, "max_stored_bytes": 1048576,
-				},
-				"agent": map[string]any{
-					"version": "0.1.0-r28-qdc507", "uptime_seconds": 0,
-					"goroutines": 1, "heap_bytes": 0,
-				},
-				"at": map[string]any{
-					"device": "/dev/ttyUSB3", "last_success_at": nil,
-					"consecutive_failures": 0, "reopen_count": 0,
-				},
-				"traffic": map[string]any{"interface": nil, "rx_bytes": nil, "tx_bytes": nil, "error": nil},
-				"modem":   map[string]any{},
-				"calls": map[string]any{
-					"active": nil, "history_count": 0, "event_driven": true, "last_error": "",
-				},
-				"sms":    map[string]any{"count": 0, "last_error": ""},
-				"voice":  map[string]any{"ready": true, "runtime_installed": true, "runtime_source": nil, "runtime_detail": nil, "last_error": nil},
-				"events": []any{},
-			})
-			return
-		}
-		if r.URL.Path == "/api/debug/clear" {
-			shimJSON(w, 200, map[string]any{"ok": true})
-			return
-		}
 		if strings.HasPrefix(r.URL.Path, "/api/push/") {
 			body, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 			// App 的配对记录里带着 relay IP，注册时会把它回写进 push.json，
@@ -236,7 +207,9 @@ func runShimStub() {
 	})
 
 	logger.Printf("api-shim listening on %s -> %s", *listen, *upstream)
-	srv := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	// 调试事件在入口记录：POST/PATCH 与任何 4xx/5xx 会进入 /api/debug 的环形缓冲，
+	// 成功的 GET 轮询不记录（App 的本机链路已经覆盖）。
+	srv := &http.Server{Addr: *listen, Handler: debugHTTPMiddleware(handler), ReadHeaderTimeout: 10 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }
 

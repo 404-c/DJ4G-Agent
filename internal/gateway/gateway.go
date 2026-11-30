@@ -169,13 +169,13 @@ func allowed(method, path string) bool {
 	}
 	if method == "GET" {
 		switch path {
-		case "/api/calls/early-media", "/api/sms", "/api/sms/status", "/v1/health", "/api/health", "/api/status", "/api/sim/identity", "/api/events", "/api/calls/status", "/api/calls/events", "/api/calls/operation", "/api/calls/audio/host/config", "/api/push/status":
+		case "/api/calls/early-media", "/api/sms", "/api/sms/status", "/v1/health", "/api/health", "/api/status", "/api/sim/identity", "/api/events", "/api/calls/status", "/api/calls/events", "/api/calls/operation", "/api/calls/audio/host/config", "/api/push/status", "/api/debug":
 			return true
 		}
 	}
 	if method == "POST" {
 		switch path {
-		case "/api/calls/resolve", "/api/calls/history/ack", "/api/sms/send", "/api/sms/ack", "/api/sms/refresh", "/api/calls/dial", "/api/calls/answer", "/api/calls/reject", "/api/calls/hangup", "/api/calls/dtmf", "/api/calls/audio/mute", "/api/calls/audio/host/warmup", "/api/calls/audio/host/register":
+		case "/api/calls/resolve", "/api/calls/history/ack", "/api/sms/send", "/api/sms/ack", "/api/sms/refresh", "/api/calls/dial", "/api/calls/answer", "/api/calls/reject", "/api/calls/hangup", "/api/calls/dtmf", "/api/calls/audio/mute", "/api/calls/audio/host/warmup", "/api/calls/audio/host/register", "/api/debug/clear":
 			return true
 		}
 	}
@@ -236,6 +236,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// Verbose 链路 id 只用于调试事件对账，长度受限后原样转发给本机 8575。
+	if trace := strings.TrimSpace(r.Header.Get("X-AirSIM-Trace-ID")); trace != "" {
+		if len(trace) > 128 {
+			trace = trace[:128]
+		}
+		req.Header.Set("X-AirSIM-Trace-ID", trace)
+	}
 	// Derive the trusted owner from the verified pairing key. Never copy a
 	// caller-provided internal identity header into the loopback request.
 	ownerDigest := sha256.Sum256(key)

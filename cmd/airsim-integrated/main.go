@@ -16,6 +16,7 @@ package main
 import (
 	"log"
 	"os"
+	"strconv"
 
 	"airsim.local/mu300/internal/cloudagent"
 	"airsim.local/mu300/internal/gatewayd"
@@ -23,6 +24,21 @@ import (
 
 func main() {
 	log.SetFlags(log.LstdFlags)
+	debugAdd("system", "", "agent initialized", "", map[string]string{
+		"version": debugAgentVersion, "runtime": "airsim-integrated",
+	})
+	// 云端 agent（推送/Relay/蜂窝恢复）与设备代理同进程：把它的调试事件并入
+	// 统一缓冲，App 的「Agent 事件」才看得到云端链路。成功且快速的 HTTP
+	// 轮询会被过滤掉，避免刷满环形缓冲。
+	cloudagent.SetDebugSink(func(category, direction, summary, payload string, fields map[string]string) {
+		if category == "http" {
+			status, _ := strconv.Atoi(fields["status"])
+			if status > 0 && status < 400 {
+				return
+			}
+		}
+		debugAdd(category, direction, summary, payload, fields)
+	})
 	c := agentConfig{
 		Listen:      "127.0.0.1:7577",
 		Serial:      envOr("AIRSIM_AGENT_SERIAL", "/dev/ttyUSB2"),

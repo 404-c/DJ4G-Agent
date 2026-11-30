@@ -38,21 +38,21 @@ func fragKey(sender string, ref int) string { return fmt.Sprintf("%s|%d", sender
 // readAllSMS 在 PDU 模式下列出 SM/ME 的全部短信。
 func readAllSMS() {
 	if _, err := atOK("AT+CMGF=0", 3*time.Second); err != nil {
-		lastPollErr = err.Error()
+		setLastPollError(err.Error())
 		return
 	}
 	for _, memory := range []string{"SM", "ME"} {
 		if _, err := atOK(fmt.Sprintf(`AT+CPMS="%s","%s","%s"`, memory, memory, memory), 5*time.Second); err != nil {
-			lastPollErr = err.Error()
+			setLastPollError(err.Error())
 			continue
 		}
 		out, err := at("AT+CMGL=4", 10*time.Second)
 		if err != nil {
-			lastPollErr = err.Error()
+			setLastPollError(err.Error())
 			continue
 		}
 		parsePDUList(out, memory)
-		lastPollErr = ""
+		setLastPollError("")
 	}
 	db.merge()
 	db.save()

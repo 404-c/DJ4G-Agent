@@ -118,6 +118,11 @@ func ingestSMS(m *smsMessage) {
 		return
 	}
 	log.Printf("sms +%s %s %q", m.Peer, m.Timestamp, truncate(m.Content, 40))
+	debugAdd("sms", "event", "收到短信 "+maskPhone(m.Peer), "", map[string]string{
+		"direction": "incoming",
+		"timestamp": m.Timestamp,
+		"chars":     strconv.Itoa(len([]rune(m.Content))),
+	})
 	pushIncomingSMS(m)
 }
 

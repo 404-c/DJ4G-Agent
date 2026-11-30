@@ -50,12 +50,20 @@ var (
 // 既慢又会因为“扫完就清空”误删消息；这里改成和 hideck 一样的常驻会话。
 type serialModem struct {
 	f       *os.File
+	device  string
 	mu      sync.Mutex // 命令互斥
 	rmu     sync.Mutex // 响应状态
 	lines   []string
 	done    chan struct{}
 	active  bool
 	echoing string
+
+	// AT 健康度：只统计传输层失败（超时/写失败）；模组返回 ERROR 说明端口
+	// 本身是通的，不算连续失败。App 的调试页会展示这两个计数。
+	healthMu    sync.Mutex
+	lastSuccess time.Time
+	failures    int
+	reopens     int
 }
 
 var modem *serialModem
@@ -81,9 +89,52 @@ func openModem(dev string) error {
 	if err != nil {
 		return err
 	}
-	modem = &serialModem{f: f}
+	modem = &serialModem{f: f, device: dev}
 	go modem.readLoop()
 	return nil
+}
+
+func (m *serialModem) recordATSuccess() {
+	m.healthMu.Lock()
+	m.lastSuccess = time.Now()
+	m.failures = 0
+	m.healthMu.Unlock()
+}
+
+func (m *serialModem) recordATFailure() {
+	m.healthMu.Lock()
+	m.failures++
+	m.healthMu.Unlock()
+}
+
+func (m *serialModem) health() (time.Time, int, int) {
+	m.healthMu.Lock()
+	defer m.healthMu.Unlock()
+	return m.lastSuccess, m.failures, m.reopens
+}
+
+// modemHealth 返回当前 AT 会话健康度；模组尚未打开时返回零值。
+func modemHealth() (time.Time, int, int) {
+	if modem == nil {
+		return time.Time{}, 0, 0
+	}
+	return modem.health()
+}
+
+// shouldLogATCommand 过滤掉高频轮询命令的成功响应，只保留真正改变状态或
+// 低频的命令（拨号、短信、CPIN、网络设置等）。失败/超时不受此过滤。
+func shouldLogATCommand(command string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(command))
+	for _, prefix := range []string{
+		"AT+CLCC", "AT+CSQ", "AT+CREG?", "AT+CGREG?", "AT+COPS?", "AT+CMGL",
+		"AT+CPMS?", "AT+CGSN", "AT+CGMI", "AT+CGMM", "AT+GMR", "AT+QCCID",
+		"AT+CIMI", "AT+CNUM", "AT+CPIN?", "AT+QNWINFO",
+	} {
+		if upper == prefix || strings.HasPrefix(upper, prefix) {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *serialModem) readLoop() {
@@ -173,6 +224,9 @@ func (m *serialModem) cmdLocked(text string, timeout time.Duration) (string, err
 		m.rmu.Lock()
 		m.active = false
 		m.rmu.Unlock()
+		m.recordATFailure()
+		debugAddThrottled("at-write:"+text, 10*time.Second, "at", "error",
+			"AT 写入失败: "+text, err.Error(), map[string]string{"cmd": text})
 		return "", err
 	}
 	select {
@@ -181,13 +235,24 @@ func (m *serialModem) cmdLocked(text string, timeout time.Duration) (string, err
 		m.rmu.Lock()
 		m.active = false
 		m.rmu.Unlock()
+		m.recordATFailure()
+		debugAddThrottled("at-timeout:"+text, 10*time.Second, "at", "error",
+			"AT 超时: "+text, "", map[string]string{"cmd": text, "timeout": timeout.String()})
 		return "", fmt.Errorf("AT timeout: %s", text)
 	}
 	m.rmu.Lock()
 	out := strings.Join(m.lines, "\n")
 	m.rmu.Unlock()
 	if strings.HasPrefix(out, "ERROR") || strings.Contains(out, "+CME ERROR") || strings.Contains(out, "+CMS ERROR") {
+		// 模组有响应（只是拒绝本条命令）：端口健康，连续失败计数清零。
+		m.recordATSuccess()
+		debugAddThrottled("at-error:"+text, 10*time.Second, "at", "error",
+			"AT 错误: "+text, debugTruncate(out, 2048), map[string]string{"cmd": text})
 		return out, fmt.Errorf("AT error: %s", firstLineOf(out))
+	}
+	m.recordATSuccess()
+	if shouldLogATCommand(text) {
+		debugAdd("at", "response", text, debugTruncate(out, 2048), map[string]string{"cmd": text})
 	}
 	return out, nil
 }
@@ -278,6 +343,9 @@ func (m *serialModem) promptCommand(cmd string, payload []byte, timeout time.Dur
 	m.echoing = cmd
 	m.rmu.Unlock()
 	if _, err := m.f.WriteString(cmd + "\r"); err != nil {
+		m.recordATFailure()
+		debugAddThrottled("at-write:cmgs", 10*time.Second, "at", "error",
+			"短信发送命令写入失败", err.Error(), nil)
 		return "", err
 	}
 	deadline := time.Now().Add(timeout)
@@ -296,6 +364,9 @@ func (m *serialModem) promptCommand(cmd string, payload []byte, timeout time.Dur
 		m.rmu.Lock()
 		m.active = false
 		m.rmu.Unlock()
+		m.recordATFailure()
+		debugAddThrottled("at-cmgs-prompt", 10*time.Second, "at", "error",
+			"短信发送未等到 CMGS 提示符", "", nil)
 		return "", fmt.Errorf("no CMGS prompt")
 	}
 	m.rmu.Lock()
@@ -303,6 +374,9 @@ func (m *serialModem) promptCommand(cmd string, payload []byte, timeout time.Dur
 	m.done = make(chan struct{})
 	m.rmu.Unlock()
 	if _, err := m.f.Write(payload); err != nil {
+		m.recordATFailure()
+		debugAddThrottled("at-cmgs-payload", 10*time.Second, "at", "error",
+			"短信 PDU 写入失败", err.Error(), nil)
 		return "", err
 	}
 	select {
@@ -311,14 +385,21 @@ func (m *serialModem) promptCommand(cmd string, payload []byte, timeout time.Dur
 		m.rmu.Lock()
 		m.active = false
 		m.rmu.Unlock()
+		m.recordATFailure()
+		debugAddThrottled("at-cmgs-timeout", 10*time.Second, "at", "error",
+			"短信发送超时（等待 OK）", "", nil)
 		return "", fmt.Errorf("CMGS timeout")
 	}
 	m.rmu.Lock()
 	out := strings.Join(m.lines, "\n")
 	m.rmu.Unlock()
 	if !strings.Contains(out, "OK") {
+		m.recordATSuccess()
+		debugAddThrottled("at-cmgs-error", 10*time.Second, "at", "error",
+			"短信发送被模组拒绝", debugTruncate(out, 2048), nil)
 		return out, fmt.Errorf("send failed: %s", firstLineOf(out))
 	}
+	m.recordATSuccess()
 	return out, nil
 }
 
@@ -604,7 +685,22 @@ func hash(s string) string {
 // encodeSubmit 生成 SMS-SUBMIT PDU（UCS2；超过 67 字自动分片）。
 // ---------- 轮询 ----------
 
-var lastPollErr string
+var (
+	smsPollErrMu sync.Mutex
+	lastPollErr  string
+)
+
+func setLastPollError(errText string) {
+	smsPollErrMu.Lock()
+	lastPollErr = errText
+	smsPollErrMu.Unlock()
+}
+
+func lastPollError() string {
+	smsPollErrMu.Lock()
+	defer smsPollErrMu.Unlock()
+	return lastPollErr
+}
 
 // scanSMSUntil 从 from 扫到 to，入库成功后计数；找到 target 条即提前结束。
 func truncate(s string, n int) string {
@@ -759,7 +855,7 @@ func runAgent(c agentConfig) {
 		writeJSON(w, 200, map[string]any{"ok": ok})
 	})
 	mux.HandleFunc("/api/sms/status", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"count": len(db.list()), "last_poll_error": lastPollErr})
+		writeJSON(w, 200, map[string]any{"count": len(db.list()), "last_poll_error": lastPollError()})
 	})
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "count": len(db.list())})

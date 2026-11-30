@@ -350,6 +350,7 @@ func (b *callBook) update(calls []liveCall) {
 		}
 		present[id] = true
 		if prev, ok := b.seen[id]; ok {
+			previousState, previousNumber := prev.State, prev.Number
 			if prev.State != calls[i].State || prev.Number != calls[i].Number {
 				changed = true
 				prev.UpdatedAt = calls[i].UpdatedAt
@@ -359,6 +360,9 @@ func (b *callBook) update(calls []liveCall) {
 			}
 			prev.State = calls[i].State
 			prev.Number = calls[i].Number
+			if previousState != prev.State || previousNumber != prev.Number {
+				debugCallChanged(prev, previousState, previousNumber)
+			}
 		} else {
 			c := calls[i]
 			if c.State == "active" {
@@ -382,6 +386,7 @@ func (b *callBook) update(calls []liveCall) {
 			// 会把重启后的新通话直接判为结束。
 			c.ID = fmt.Sprintf("mu300-at%d-%d-%d", c.Index, time.Now().UnixMilli(), b.seq)
 			b.seen[id] = &c
+			debugCallStarted(&c)
 			if c.Direction == "outgoing" {
 				b.newOutID = c.ID
 				b.newOutAt = time.Now()
@@ -436,6 +441,7 @@ func (b *callBook) update(calls []liveCall) {
 		if len(b.history) > 30 {
 			b.history = b.history[len(b.history)-30:]
 		}
+		debugCallEnded(prev)
 		delete(b.seen, id)
 		changed = true
 	}
@@ -474,6 +480,7 @@ func (b *callBook) forceEnd() {
 		}
 		// 必须在删除 seen 之前记录，否则 update() 会把 CLCC 残留的呼叫重新加回来。
 		b.forced[id] = time.Now()
+		debugCallEnded(prev)
 		delete(b.seen, id)
 		delete(b.missAt, id)
 	}
@@ -974,6 +981,7 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 		vWriteJSON(w, 200, map[string]any{"error": "请输入有效电话号码"})
 		return
 	}
+	debugAdd("voice", "request", "拨号 "+number, "", traceFields(r))
 	// 同一时刻只允许一个拨号流程：App 重试/云端与 VoWLAN 双通道同时拨号时，
 	// 交错的 handleDial 会互相挂断对方刚建立的呼叫。
 	s.dialMu.Lock()
@@ -984,6 +992,13 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 			log.Printf("dial %s: duplicate operation %s -> %s", number, in.OperationID, id)
 			// 网关的 signedDialReceipt 要求 operation_id + android_id + backend_id
 			// 齐全，缺一个就 502；重试回执必须和首次回执同形。
+			fields := traceFields(r)
+			if fields == nil {
+				fields = map[string]string{}
+			}
+			fields["call_id"] = id
+			fields["idempotent"] = "true"
+			debugAdd("voice", "result", "拨号幂等重试 "+number, "", fields)
 			vWriteJSON(w, 200, map[string]any{"dialing": true, "operation_id": in.OperationID, "call_id": id, "android_id": id, "backend_id": id, "idempotent": true})
 			return
 		}
@@ -993,6 +1008,7 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	// 建在旧通话还没释放的 slot 上（表现为 id 错配、接不通或没声音）。
 	if st := s.callStatusPayload(); st["active"] != nil {
 		if !s.clearCallForDial() {
+			debugAdd("voice", "error", "拨号被拒: 上一通电话还未结束", "", traceFields(r))
 			vWriteJSON(w, 200, map[string]any{"error": "上一通电话还未结束，请稍后再拨"})
 			return
 		}
@@ -1014,6 +1030,7 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	if !dialed {
 		if _, err := s.hc.at("ATD"+number+";", 20000); err != nil {
 			rememberOperation(in.OperationID, "")
+			debugAdd("voice", "error", "拨号失败 "+number, err.Error(), traceFields(r))
 			vWriteJSON(w, 200, map[string]any{"error": "拨号失败: " + err.Error()})
 			return
 		}
@@ -1053,6 +1070,7 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 		}
 		rememberOperation(in.OperationID, "")
 		log.Printf("dial %s failed: no call record (network rejected or no CLCC slot)", number)
+		debugAdd("voice", "error", "拨号未建立通话 "+number, "network rejected or no CLCC slot", traceFields(r))
 		vWriteJSON(w, 200, map[string]any{"error": "拨号未能建立通话（号码无效或网络拒绝）", "operation_id": in.OperationID})
 		return
 	}
@@ -1061,6 +1079,12 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 		noteMediaSource(recordID, "cloud")
 	}
 	log.Printf("dial %s -> %s (source=%s)", number, recordID, strings.TrimSpace(r.Header.Get("X-AirSIM-Command-Source")))
+	fields := traceFields(r)
+	if fields == nil {
+		fields = map[string]string{}
+	}
+	fields["call_id"] = recordID
+	debugAdd("voice", "result", "拨号已发起 "+number, "", fields)
 	vWriteJSON(w, 200, map[string]any{
 		"dialing": true, "operation_id": in.OperationID,
 		"android_id": recordID, "backend_id": recordID, "call_id": recordID,
@@ -1141,11 +1165,13 @@ func (s *server) handleControl(action string) http.HandlerFunc {
 			// 接听失败绝不能兜底挂断：重复的 answer 命令会以 ERROR 失败，
 			// 此时通话其实已经接通，CHUP 会把用户刚接起来的电话挂掉。
 			if action == "answer" {
+				debugAdd("voice", "error", "接听失败 "+in.CallID, err.Error(), debugCallFields(r, in.CallID))
 				vWriteJSON(w, 200, map[string]any{"error": "通话操作失败: " + err.Error()})
 				return
 			}
 			if _, err2 := s.hc.at("AT+CHUP", 8000); err2 != nil {
 				log.Printf("%s %s AT+CHUP failed: %v", action, in.CallID, err2)
+				debugAdd("voice", "error", controlActionLabel(action)+"失败 "+in.CallID, err2.Error(), debugCallFields(r, in.CallID))
 				vWriteJSON(w, 200, map[string]any{"error": "通话操作失败: " + err.Error()})
 				return
 			}
@@ -1159,6 +1185,7 @@ func (s *server) handleControl(action string) http.HandlerFunc {
 			s.book.forceEnd()
 		}
 		log.Printf("%s %s ok (%s)", action, in.CallID, strings.TrimSpace(resp))
+		debugAdd("voice", "result", controlActionLabel(action)+"成功 "+in.CallID, strings.TrimSpace(resp), debugCallFields(r, in.CallID))
 		vWriteJSON(w, 200, map[string]any{field: true, "backend_id": in.CallID, "call_id": in.CallID})
 	}
 }
@@ -1260,6 +1287,7 @@ func (s *server) handleSMSSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.hc.smsSend(phone, in.Message); err != nil {
+		debugAdd("sms", "error", "短信发送失败 "+maskPhone(phone), err.Error(), traceFields(r))
 		vWriteJSON(w, 200, map[string]any{"error": "发送失败: " + err.Error()})
 		return
 	}
@@ -1269,6 +1297,13 @@ func (s *server) handleSMSSend(w http.ResponseWriter, r *http.Request) {
 		segments = 1
 	}
 	log.Printf("sms -> %s (%d 字)", phone, runes)
+	fields := traceFields(r)
+	if fields == nil {
+		fields = map[string]string{}
+	}
+	fields["segments"] = strconv.Itoa(segments)
+	fields["chars"] = strconv.Itoa(runes)
+	debugAdd("sms", "result", "短信发送成功 "+maskPhone(phone), "", fields)
 	vWriteJSON(w, 200, map[string]any{"sent": true, "segments": segments})
 }
 
@@ -1294,6 +1329,9 @@ func runVoiceServer(listen, phone string) {
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		vWriteJSON(w, 200, map[string]any{"ok": true, "version": 1, "transport": "vowlan", "phone_number": hc.number(), "agent_kind": "standalone", "device_name": "DJ-4G", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true})
 	})
+	// App「Verbose 日志调试」的手动读取入口（网关鉴权后转发到本机 8575）。
+	mux.HandleFunc("/api/debug", s.handleDebug)
+	mux.HandleFunc("/api/debug/clear", s.handleDebugClear)
 	mux.HandleFunc("/api/debug/end", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			ID string `json:"id"`

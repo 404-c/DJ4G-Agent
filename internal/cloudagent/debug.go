@@ -35,6 +35,19 @@ type debugLog struct {
 	events      []debugEvent
 }
 
+// debugSink 允许与 cloudagent 同进程的集成层把事件并入统一调试缓冲
+// （cmd/airsim-integrated 的 /api/debug）。为 nil 时行为与原来完全一致。
+var (
+	debugSinkMu sync.RWMutex
+	debugSink   func(category, direction, summary, payload string, fields map[string]string)
+)
+
+func SetDebugSink(sink func(category, direction, summary, payload string, fields map[string]string)) {
+	debugSinkMu.Lock()
+	debugSink = sink
+	debugSinkMu.Unlock()
+}
+
 func (d *debugLog) add(category, direction, summary, payload string, fields map[string]string) {
 	if len(payload) > debugMaxPayload {
 		payload = payload[:debugMaxPayload] + "\n...[truncated]"
@@ -57,6 +70,13 @@ func (d *debugLog) add(category, direction, summary, payload string, fields map[
 		d.events = d.events[1:]
 	}
 	d.mu.Unlock()
+
+	debugSinkMu.RLock()
+	sink := debugSink
+	debugSinkMu.RUnlock()
+	if sink != nil {
+		sink(category, direction, summary, payload, fields)
+	}
 }
 
 func debugEventSize(event debugEvent) int {
