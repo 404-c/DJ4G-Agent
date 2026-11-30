@@ -34,6 +34,10 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// errCloudSession 标记云端媒体会话的终态错误（身份不匹配、来电前已挂断、
+// 凭据过期等）：外层 loop 不应为这类错误重建会话。
+var errCloudSession = errors.New("cloud session terminal")
+
 type creds struct {
 	CallUUID  string `json:"call_uuid"`
 	CallID    string `json:"call_id"`
@@ -79,12 +83,31 @@ func runCloudMedia() {
 		}
 		running = c.CallUUID
 		logger.Printf("session start call=%s uuid=%s", c.CallID, c.CallUUID)
-		if err := runSession(c, *credPath, *base, *pcmAddr, *pcmSign, *keyPath, logger); err != nil {
-			logger.Printf("session end call=%s err=%v", c.CallID, err)
-		} else {
-			logger.Printf("session end call=%s", c.CallID)
+		// 一次 relay 抖动/PCM 繁忙/WS 断开不应让本通永久无声：通话仍在且凭据
+		// 未变时重建会话（最多 3 次，500ms→1s→2s 退避）；终态错误才标记 ended。
+		backoff := 500 * time.Millisecond
+		for attempt := 0; ; attempt++ {
+			serr := runSession(c, *credPath, *base, *pcmAddr, *pcmSign, *keyPath, logger)
+			if serr == nil {
+				logger.Printf("session end call=%s", c.CallID)
+				ended[c.CallUUID] = true
+				break
+			}
+			logger.Printf("session error call=%s (attempt %d): %v", c.CallID, attempt+1, serr)
+			terminal := errors.Is(serr, errCloudSession) || !callStillActive(c.CallID) || attempt >= 3
+			cc, cerr := readCreds(*credPath)
+			credsChanged := cerr != nil || cc.CallUUID != c.CallUUID
+			if terminal || credsChanged {
+				logger.Printf("session end call=%s err=%v", c.CallID, serr)
+				ended[c.CallUUID] = true
+				break
+			}
+			logger.Printf("session transient error, reconnect in %s: %v", backoff, serr)
+			time.Sleep(backoff)
+			if backoff < 2*time.Second {
+				backoff *= 2
+			}
 		}
-		ended[c.CallUUID] = true
 	}
 }
 
@@ -141,6 +164,14 @@ func readCreds(path string) (creds, error) {
 }
 
 func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath string, logger *log.Logger) error {
+	// 每通会话独立的首帧状态：downlinkStarted 是进程级变量，不复位的话第二通
+	// 永远不会再发 pcm_first_frame。
+	downlinkStarted.Store(false)
+	if c.ExpiresAt != "" {
+		if t, err := time.Parse(time.RFC3339Nano, c.ExpiresAt); err == nil && time.Now().After(t.Add(5*time.Second)) {
+			return fmt.Errorf("%w: cloud media credentials expired", errCloudSession)
+		}
+	}
 	u, err := url.Parse(strings.TrimRight(base, "/") + "/v1/calls/" + c.CallUUID + "/connect")
 	if err != nil {
 		return err
@@ -176,18 +207,57 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 			}
 		}
 	}()
-	// relay 的呼出 call_id 是 "outgoing-<uuid>"，本地桥用的是 mu300-at...-N。
-	// 两者不一致时用当前唯一的本地通话作为有效 id，否则 waitAnswered 会
-	// 永远等不到（表现为云端呼出「call ended before answer」、全程无媒体）。
-	if id, dir := localActiveCall(); id != "" && id != c.CallID {
-		// 不能只按"当前唯一 active 通话"猜映射：方向不一致时宁可放弃映射，
-		// 避免把上一通/别的通话的 PCM 桥给新云端会话（串音）。
-		if c.Direction != "" && dir != "" && c.Direction != dir {
-			logger.Printf("map relay call %s -> local %s skipped: direction mismatch (relay %s, local %s)", c.CallID, id, c.Direction, dir)
-		} else {
-			logger.Printf("map relay call %s -> local %s (%s)", c.CallID, id, dir)
-			c.CallID = id
+	// 媒体 WS 一旦连上就开始读：来电接听/拒接/挂断可能发生在 PCM 建立之前，
+	// 旧实现要等到 waitAnswered 之后才开始读，这期间的控制消息和远端挂断事件
+	// 全部丢失。未接通时收到的二进制上行帧直接丢弃。
+	errCh := make(chan error, 2)
+	upCh := make(chan []byte, 4)
+	var mediaLive atomic.Bool
+	go func() {
+		for {
+			mt, data, e := ws.ReadMessage()
+			if e != nil {
+				errCh <- fmt.Errorf("ws read: %w", e)
+				return
+			}
+			_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+			if mt == websocket.TextMessage {
+				// App 的接听/拒接/挂断是 WSS 文本控制消息，必须本地执行并回状态，
+				// 否则 App 会一直停在「等待 Android」并超时。
+				handleMediaControl(ws, data, logger)
+				continue
+			}
+			if mt != websocket.BinaryMessage || len(data) == 0 || !mediaLive.Load() {
+				continue
+			}
+			cp := make([]byte, len(data))
+			copy(cp, data)
+			for {
+				select {
+				case upCh <- cp:
+					cp = nil
+				default:
+				}
+				if cp == nil {
+					break
+				}
+				// 队列满：丢最旧的一帧再塞新帧（实时优先）。
+				select {
+				case <-upCh:
+				default:
+				}
+			}
 		}
+	}()
+
+	// 严格身份绑定：云端会话只能桥接凭据里那条本地通话（凭据由 dial 命令
+	// 的本地 call_id 或来电推送的本地 call_id 写入）。旧实现用"当前唯一 active
+	// 通话"兜底猜映射，连续通话/快速重拨时会桥错 PCM（串音/隐私问题）。
+	if id, dir := localActiveCall(); id != "" && id != c.CallID {
+		if c.Direction != "" && dir != "" && c.Direction != dir {
+			return fmt.Errorf("%w: direction mismatch relay=%s local=%s", errCloudSession, c.Direction, dir)
+		}
+		return fmt.Errorf("%w: relay call %s != local active %s (%s)", errCloudSession, c.CallID, id, dir)
 	}
 
 	// 通话切换后必须放弃旧会话：否则上一通的 uuid 会把桥卡住，新来电没人处理。
@@ -215,10 +285,15 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	} else {
 		// 来电：必须等接听后才送媒体（否则会把主叫声音提前播给对方）。
 		if !waitAnswered(c.CallID, logger) {
+			// 接听前本通已结束（对方挂断/本地拒接）：主动发 remote_ended，
+			// 否则 relay/App 只能等超时才收尾。
+			wsText(ws, "remote_ended")
 			return errors.New("call ended before answer")
 		}
 		logger.Printf("answer detected at %s", time.Now().Format("15:04:05.000"))
-		for _, status := range []string{"answer_ok", "pcm_listening", "active", "pcm_ready"} {
+		// pcm_ready 要等 PCM 握手成功后再发（见下面 PCM 就绪处），否则 App
+		// 会在媒体 peer 尚未建立时错过 milestone。
+		for _, status := range []string{"answer_ok", "pcm_listening", "active"} {
 			wsText(ws, status)
 			logger.Printf("sent %s", status)
 			time.Sleep(5 * time.Millisecond)
@@ -228,6 +303,10 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	// App 可能在这段时间里才完成 host/register，连 PCM 前再确认一次归属。
 	if !bridgeShouldTakePCM(c.CallID, logger) {
 		return nil
+	}
+	// 连 PCM 前再核对本地通话身份，防止等待期间本地切到别通电话后仍桥错音频。
+	if id, _ := localActiveCall(); id != "" && id != c.CallID {
+		return fmt.Errorf("%w: identity changed during setup: %s != %s", errCloudSession, c.CallID, id)
 	}
 
 	var pcm net.Conn
@@ -251,6 +330,10 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	}
 	defer pcm.Close()
 	logger.Printf("pcm ready at %s", time.Now().Format("15:04:05.000"))
+	// PCM 握手成功后才允许上行帧进队列，并补发 pcm_ready（旧代码在 PCM 建立
+	// 之前就发 pcm_ready，App 可能在新 peer 上错过里程碑）。
+	mediaLive.Store(true)
+	wsText(ws, "pcm_ready")
 	// 里程碑帧可能被 relay 丢掉，或 App 的 media peer 在帧发出后才建立
 	// （来电接听时 PEER_CONNECTED/OWNER_CLAIMED 晚于首轮帧）。PCM 就绪后
 	// 连续 3 秒每 250ms 重发整组里程碑（幂等），确保新 peer 一定拿到完整序列。
@@ -270,60 +353,38 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 		}()
 	}
 
+	// 会话结束清掉自己的媒体凭据：否则旧 uuid 的文件可能在下一通电话被重新
+	// 读入，把新通话映射到旧身份（P0 串音风险）。
+	defer func() {
+		cc, err := readCreds(credPath)
+		if err == nil && cc.CallUUID == c.CallUUID {
+			_ = os.Remove(credPath)
+		}
+	}()
 	rec := newCloudRecorder()
 	defer rec.finish(logger)
 
 	go func() {
+		ticks := 0
 		for {
 			time.Sleep(1 * time.Second)
 			if !callStillActive(c.CallID) {
 				logger.Printf("call ended locally, closing media session")
+				// 旧实现直接断 WS，App 只能等超时；先发 remote_ended 让 App 立即收尾。
+				wsText(ws, "remote_ended")
 				ws.Close()
 				pcm.Close()
 				return
 			}
-		}
-	}()
-
-	errCh := make(chan error, 2)
-
-	// 手机上行帧进队列；没帧时由发送节拍补静音。
-	// 上行只保留少量最新帧：网络抖动会让手机帧成串到达，若逐帧排队发送
-	// 会累积成数百毫秒甚至 1 秒的延迟（听感就是“非常卡”）。实时优先。
-	upCh := make(chan []byte, 4)
-	go func() {
-		for {
-			mt, data, e := ws.ReadMessage()
-			if e != nil {
-				errCh <- fmt.Errorf("ws read: %w", e)
+			// 媒体归属只在会话开始判一次会让云端桥一直占着唯一 PCM 端点：
+			// App 切到 VoWLAN/自动模式接管音频后这里必须让出端点。
+			ticks++
+			if ticks%5 == 0 && !bridgeShouldTakePCM(c.CallID, logger) {
+				logger.Printf("media owner changed to app; yielding PCM and closing cloud media session")
+				wsText(ws, "remote_ended")
+				ws.Close()
+				pcm.Close()
 				return
-			}
-			_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
-			if mt == websocket.TextMessage {
-				// App 的接听/拒接/挂断是 WSS 文本控制消息，必须本地执行并回状态，
-				// 否则 App 会一直停在「等待 Android」并超时。
-				handleMediaControl(ws, data, logger)
-				continue
-			}
-			if mt != websocket.BinaryMessage || len(data) == 0 {
-				continue
-			}
-			cp := make([]byte, len(data))
-			copy(cp, data)
-			for {
-				select {
-				case upCh <- cp:
-					cp = nil
-				default:
-				}
-				if cp == nil {
-					break
-				}
-				// 队列满：丢最旧的一帧再塞新帧（实时优先）。
-				select {
-				case <-upCh:
-				default:
-				}
 			}
 		}
 	}()

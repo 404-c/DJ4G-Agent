@@ -422,9 +422,30 @@ func commandSeen(id string) bool {
 	return false
 }
 
+// cloudRelayCommandsEnabled 读取 push.json：只有显式 cloud_enabled=false 才把
+// 云端命令通道视为关闭（用户切到纯本地/VoWLAN）。缺省字段按启用处理，避免旧
+// 配置把云端模式误关。
+func cloudRelayCommandsEnabled() bool {
+	raw, err := os.ReadFile("/opt/airsim/data/push.json")
+	if err != nil {
+		return true
+	}
+	var v struct {
+		CloudEnabled *bool "json:\"cloud_enabled\""
+	}
+	if json.Unmarshal(raw, &v) != nil || v.CloudEnabled == nil {
+		return true
+	}
+	return *v.CloudEnabled
+}
+
 func fastCommandPoller(logger *log.Logger) {
 	client := &http.Client{Timeout: 8 * time.Second}
 	for {
+		if !cloudRelayCommandsEnabled() {
+			time.Sleep(5 * time.Second)
+			continue
+		}
 		// WebSocket 命令通道为主（即时下发）；HTTP 轮询降为 500ms 兜底，
 		// 覆盖 WS 断线重连期间以及 relay 未推送的历史命令。
 		time.Sleep(500 * time.Millisecond)
@@ -692,19 +713,24 @@ func completeCommand(client *http.Client, deviceID, secret, agentID, commandID s
 // 才认为「Agent 已确认通话结束」，否则报「Agent 未确认蜂窝通话已经结束」。
 func endConfirmation(logger *log.Logger) map[string]any {
 	clcc := ""
-	if resp, err := http.Post("http://127.0.0.1:7577/api/devices/DJ4G/actions/at",
-		"application/json", strings.NewReader(`{"cmd":"AT+CLCC"}`)); err == nil {
+	ok := false
+	client := &http.Client{Timeout: 5 * time.Second}
+	if resp, err := client.Post("http://127.0.0.1:7577/api/devices/DJ4G/actions/at",
+		"application/json", strings.NewReader("{\"cmd\":\"AT+CLCC\"}")); err == nil {
 		var out struct {
-			Response string `json:"response"`
+			Response string "json:\"response\""
 		}
 		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out) == nil {
 			clcc = out.Response
+			ok = strings.Contains(clcc, "OK")
 		}
 		resp.Body.Close()
 	} else {
 		logger.Printf("end confirm CLCC failed: %v", err)
 	}
-	modemConfirmed := !strings.Contains(clcc, "+CLCC:")
+	// 查询失败/没有明确 OK 时不能谎报"模块已确认"：否则 App 会以为 Agent 已
+	// 确认结束，而基带其实还在通话。
+	modemConfirmed := ok && !strings.Contains(clcc, "+CLCC:")
 	return map[string]any{
 		"ended":             true,
 		"modem_confirmed":   modemConfirmed,
@@ -980,6 +1006,10 @@ func writeCloudMediaCreds(callID, callUUID, secret, direction string, logger *lo
 func commandSocketLoop(logger *log.Logger) {
 	backoff := 3 * time.Second
 	for {
+		if !cloudRelayCommandsEnabled() {
+			time.Sleep(5 * time.Second)
+			continue
+		}
 		var push struct {
 			DeviceID     string `json:"device_id"`
 			DeviceSecret string `json:"device_secret"`

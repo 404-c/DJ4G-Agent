@@ -107,3 +107,24 @@
 3. 云端媒体一次瞬态错误即 ended、无重连；媒体归属只在会话开始判定。
 4. cloud early media v1（early_media_ready_v1）在集成版未实现/不可达。
 5. relay 命令的 generation/tuple 严格匹配、operation 持久化等。
+
+## 2026-11-30 12:14 云端模式收尾（本轮完成）
+
+- 媒体 WS：连上即开始读（振铃阶段的 answer/reject/end、remote_ended 不再丢）；
+  未接通时二进制上行帧丢弃；PCM 握手后才发 pcm_ready 并开放上行。
+- 严格身份绑定：云端会话只桥接凭据里那条本地通话（方向+本地 id），移除
+  "当前唯一 active 通话"猜测映射；连 PCM 前再核对一次身份。
+- 瞬时错误重连：通话仍在且凭据未变时 500ms/1s/2s 重建会话（最多 3 次），
+  终态错误才结束；通话结束主动发 remote_ended。
+- 媒体归属每 5 秒复查，App 切 VoWLAN 接管时让出唯一 PCM 端点。
+- 会话结束清理自己的 creds 文件；来电推送自己写 media creds（不依赖 relay-shim
+  代理），推送只有 2xx 才记成功。
+- 命令通道：显式 cloud_enabled=false 时停止拉 relay 命令；end 确认 CLCC 加超时，
+  没有明确 OK 不谎报 modem_confirmed。
+- downlinkStarted 每会话复位，pcm_first_frame 每通都会发。
+
+明确不做/不适用：
+- cloud early media v1（early_media_ready_v1）：当前客户端/集成走 legacy_pcm，
+  未实现该协议；如后续 App 启用 v1 再补。
+- relay generation/tuple 严格校验、commandSeen in-flight 顺序优化、
+  watch direct v2 后端：已记录，风险低或不属于云端通话主链路。

@@ -76,15 +76,17 @@ func pushIncomingCall(callID, number string) {
 			return
 		}
 		now := time.Now()
+		callUUID := uuid4()
+		callSecret := uuid4()
 		payload := map[string]any{
 			"agent_id":        reg.AgentID,
 			"event":           "incoming_call",
 			"device_id":       reg.DeviceID,
 			"device_secret":   reg.DeviceSecret,
 			"call_id":         callID,
-			"call_uuid":       uuid4(),
+			"call_uuid":       callUUID,
 			"generation":      1,
-			"call_secret":     uuid4(),
+			"call_secret":     callSecret,
 			"number":          number,
 			"issued_at":       now.UTC().Format(time.RFC3339Nano),
 			"expires_at":      now.Add(45 * time.Second).UTC().Format(time.RFC3339Nano),
@@ -111,7 +113,9 @@ func pushIncomingCall(callID, number string) {
 			callPushMu.Lock()
 			callPushedTo[callID] = time.Now()
 			callPushMu.Unlock()
-			log.Printf("incoming call push -> %d (%s)", code, number)
+			// 自己落一份云端媒体凭据：不依赖 relay-shim 代理 /v2/events/call
+			// 是否经过本机；自建 relay/网络抖动时媒体桥也有 uuid/secret 可用。
+			writeCloudMediaCreds(callID, callUUID, callSecret, "incoming", log.Default())
 			return
 		}
 	}()
