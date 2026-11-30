@@ -133,27 +133,42 @@ LuCI → **服务 → AirSIM**：
 
 配置文件位置：`/etc/config/airsim`（UCI）与 `/etc/airsim/`（PCM 增益等）。
 
-## 3. 配对 iPhone
+## 3. 自动探测（换设备/换网段不用改代码）
+
+启动时自动确定下面这些，日志里能看到结果：
+
+| 项 | 规则 | 日志 |
+| --- | --- | --- |
+| 局域网 IP | `AIRSIM_LAN_IP` → `--interface`（默认 `br-lan`）的 IPv4 → 第一个非回环 IPv4 | `lan-ip: 192.168.x.x (br-lan)` |
+| TLS 证书 | 未设 `AIRSIM_TLS_CERT` 时依次找 `/etc/ssl/acme/*.fullchain.crt`、`*.crt`、`/etc/acme/*/fullchain.cer` 及匹配私钥；找不到且 `AIRSIM_TLS_OPTIONAL=1` 就只跑局域网 | `tls: using certificate ...` 或 `tls: no certificate found` |
+| 云端 Relay | 有证书且存在 `push.json`/`relay-upstream`（或设了 `AIRSIM_RELAY_UPSTREAM`）才启动；`AIRSIM_RELAY_DISABLE=1` 强制关闭 | `relay-shim listening` 或 `relay disabled` |
+
+控制/媒体端口的监听地址、PCM 代理、录音服务、TLS 出站源地址都会跟着这个 LAN IP 走。
+
+仍需手工确认的：**架构**（`ARCH_PKG`/`GOARCH`）、**AT 串口**（`AIRSIM_SERIAL`，如 `/dev/ttyUSB3`）、
+模块驱动/VoLTE、以及音频后端（默认厂商路由）。这些无法可靠自动判断，文档不猜。
+
+## 4. 配对 iPhone
 
 1. AirSIM 里填写路由器地址（局域网 IP 或公网域名）与端口（默认 8581 / 9544）；
 2. LuCI 生成六位配对码，在 App 输入；
 3. 配对成功后，App 状态页应显示设备在线、运营商、信号；
 4. 用另一部手机拨模块号码，验证：来电弹出、接听、双向声音、挂断。
 
-## 4. 网络与安全
+## 5. 网络与安全
 
 - **局域网**：放行 8581/8582（以及配对的 8580），不要把这些端口映射到公网；
 - **公网直连**：只映射 9543/9544/9545，务必配好证书；TLS 前端只做代理，真正鉴权在 8581 的签名校验；
 - **没有公网 IP**：用 Relay 或 Tailscale（Tailscale 只承载配对/管理流量，不替代媒体链路）；
 - 控制 API 的签名窗口 ±30s、nonce 防重放；不要把设备密钥/证书私钥写进日志或工单。
 
-## 5. 升级与回退
+## 6. 升级与回退
 
 - 软件包升级：保留 `/etc/config/airsim` 与 `/opt/airsim/data`，升级后重启服务；
 - 手动二进制：替换 `/root/DJ4G-Agent` 前先备份旧文件，`/etc/init.d/DJ4G-Agent restart`；
 - 回退：换回备份二进制/旧包并重启；配对与历史在 `/opt/airsim/data`，不会被覆盖。
 
-## 6. 卸载
+## 7. 卸载
 
 ```sh
 /etc/init.d/DJ4G-Agent stop
@@ -163,7 +178,7 @@ rm -f /root/DJ4G-Agent /etc/init.d/DJ4G-Agent
 ```
 
 
-## 7. Docker / NAS（可选）
+## 8. Docker / NAS（可选）
 
 控制面（短信、推送、TLS、Relay、控制 API）可以跑在 arm64 Linux 容器里；通话音频仍依赖 QDC507 助手与模组 adb 通道。
 设备端仓库的 `deploy/docker/` 提供镜像、入口脚本与 compose 示例。
@@ -188,7 +203,7 @@ docker run -d --name dj4g-agent --network host --privileged \
 - 容器里没有 LuCI，用 `/status`、`/api/*` 与日志；
 - 通话链路仍要在目标主机上按 [ARCHITECTURE.md](ARCHITECTURE.md) 逐项验收，未在容器内实测。
 
-## 8. 下一步
+## 9. 下一步
 
 - 装好但打不通：看 [TROUBLESHOOTING.md](TROUBLESHOOTING.md)；
 - 想换硬件/换内核：先读上游 `HARDWARE_ADAPTATION.md`；本设备不依赖 U30 Air 的音频扩展，但换内核仍需重新验证 USB 声卡/串口枚举与通话；

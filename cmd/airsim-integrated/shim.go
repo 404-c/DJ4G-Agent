@@ -22,7 +22,7 @@ import (
 func runShimStub() {
 	fs := flag.NewFlagSet("integrated", flag.ContinueOnError)
 	listen := fs.String("listen", "0.0.0.0:8581", "listen address")
-	upstream := fs.String("upstream", "http://192.168.31.1:8681", "airsimd control API")
+	upstream := fs.String("upstream", "http://"+lanIP+":8681", "airsimd control API")
 	recorder := fs.String("recorder", "http://127.0.0.1:8593", "recorder control API")
 	logPath := fs.String("log", "/root/airsim-api-shim.log", "log file")
 	_ = fs.Parse(nil)

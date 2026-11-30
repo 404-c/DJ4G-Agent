@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	recordingsAddr  = "192.168.31.1:8790"
 	recordingsToken = "/opt/airsim/data/recordings.token"
 	recordingsRoot  = "/opt/airsim/recordings"
 )
+
+var recordingsAddr = lanIP + ":8790"
 
 func recordingToken() string {
 	if b, err := os.ReadFile(recordingsToken); err == nil {

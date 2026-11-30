@@ -18,6 +18,18 @@ netstat -tlnp | grep -E "8581|8582|9544|19446|8575"
 
 App 的「Verbose 调试 → 手动读取安卓日志」读的就是 `/api/debug`，能拿到设备侧事件（`agent_events`）。
 
+## 0.5 自动探测失败怎么查
+
+```sh
+logread | grep -E "lan-ip:|tls: using|tls: no certificate|relay disabled|relay-shim listening"
+```
+
+- `lan-ip` 不对：加 `AIRSIM_LAN_IP=<正确IPv4>`，或把 init 里的 `--interface` 改成正确接口；
+- `tls: no certificate`：把证书放到 `/etc/ssl/acme/*.fullchain.crt`（私钥同名 `.key`），
+  或显式设 `AIRSIM_TLS_CERT/AIRSIM_TLS_KEY`；只跑局域网可忽略；
+- `relay disabled`：确认 `/opt/airsim/data/push.json` 存在（或设 `AIRSIM_RELAY_UPSTREAM`）且证书可用；
+  `AIRSIM_RELAY_DISABLE=1` 会强制关闭。
+
 ## 1. 来电不显示 / 推送不到
 
 按顺序查：

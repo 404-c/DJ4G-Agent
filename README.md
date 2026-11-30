@@ -88,7 +88,10 @@ ROUTER=root@192.168.31.1 ROUTER_PASS='<密码>' GEN_CERT_CN=192.168.31.1 \
 > 只做局域网可以先不配对公网；但 TLS 前端仍需要证书才能启动。
 
 也可以直接装 ipk（自行构建）：`packaging/ipk/build-ipk.sh` → `dist/dj4g-agent_*.ipk` → `opkg install`。
-包默认 `AIRSIM_TLS_OPTIONAL=1`，没有证书时只跑局域网，配好证书后重启即可。
+
+**地址、证书、Relay 都是自动探测的**：局域网 IP 取 `--interface`（默认 br-lan）的地址，证书按常见
+acme 路径自动找，Relay 只在有推送配置且证书可用时启动——换设备/换网段不用改代码，日志里能看到
+`lan-ip:` / `tls:` / `relay` 的判定结果。
 
 ## 手动部署（3 步）
 

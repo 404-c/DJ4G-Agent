@@ -51,7 +51,7 @@ func runCloudMedia() {
 	fs := flag.NewFlagSet("integrated", flag.ContinueOnError)
 	credPath := fs.String("creds", "/run/airsim-cloud-media.json", "credentials file written by relay shim")
 	base := fs.String("relay", deviceRelayWSBaseURL(), "relay base")
-	pcmAddr := fs.String("pcm", "192.168.31.1:8582", "local airsimd PCM endpoint")
+	pcmAddr := fs.String("pcm", lanIP+":8582", "local airsimd PCM endpoint")
 	pcmSign := fs.Bool("pcm-sign", true, "use AIRSIMVWL1 signed handshake (gateway 8582")
 	keyPath := fs.String("pcm-keys", "/opt/airsim/data/vowlan-clients.json", "pairing key store")
 	logPath := fs.String("log", "/root/airsim-cloud-media.log", "log file")

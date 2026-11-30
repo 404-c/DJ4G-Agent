@@ -19,12 +19,15 @@ import (
 	"time"
 )
 
+var (
+	pcmListen = lanIP + ":8582"
+	pcmTarget = lanIP + ":8682"
+)
+
 const (
 	// uplinkGain 补偿 App 上行音量偏低（实测约 -29dB），让录音里自己的声音可听。
 	uplinkGain = 6
 
-	pcmListen  = "192.168.31.1:8582"
-	pcmTarget  = "192.168.31.1:8682"
 	ctrlListen = "127.0.0.1:8593"
 	recordDir  = "/opt/airsim/recordings"
 	hello      = "AIRSIMPCM1\n"

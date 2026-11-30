@@ -51,10 +51,10 @@ func main() {
 	go runRecorder()
 	go runShimStub()
 	go runFront()
-	if os.Getenv("AIRSIM_RELAY_DISABLE") == "1" {
-		log.Printf("relay disabled by AIRSIM_RELAY_DISABLE=1 (LAN-only mode)")
-	} else {
+	if relayEnabled() {
 		go runRelay()
+	} else {
+		log.Printf("relay disabled (no push registration/relay config, or no certificate)")
 	}
 	go runCloudMedia()
 	// 来电推送只保留设备端 call_push.go 这一条：云端 agent 从 Android 侧

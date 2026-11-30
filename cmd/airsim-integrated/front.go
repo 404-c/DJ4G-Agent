@@ -23,17 +23,13 @@ import (
 )
 
 var (
-	// 证书路径可配置，便于 Docker/NAS 挂载证书目录。
-	certFile = envOr("AIRSIM_TLS_CERT", "/etc/ssl/acme/airsim.example.com.fullchain.crt")
-	keyFile  = envOr("AIRSIM_TLS_KEY", "/etc/ssl/acme/airsim.example.com.key")
+	// 监听地址跟随自动探测到的局域网 IPv4（见 lan.go）。
+	pairAddr  = lanIP + ":8580"
+	ctrlAddr  = lanIP + ":8581"
+	audioAddr = lanIP + ":8582"
 )
 
 const (
-	lanIP     = "192.168.31.1"
-	pairAddr  = "192.168.31.1:8580"
-	ctrlAddr  = "192.168.31.1:8581"
-	audioAddr = "192.168.31.1:8582"
-
 	// 通话控制 POST 的请求体只有几十字节；先完整读出再转发，才能在 App
 	// 连接断开后仍把命令交给上游（上游 auth 窗口 ±30s，30s 足够）。
 	controlBodyLimit      = 64 << 10
