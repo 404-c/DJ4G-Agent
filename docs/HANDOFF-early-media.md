@@ -5,7 +5,7 @@
 ## 环境与部署
 
 - 仓库：`/Users/xocen/airsim-mu300-fork`（Go，AirSIM/DJ4G 设备端 Agent）
-- 路由器：`192.168.31.1`，`root` / `REDACTED`（SSH 常限速，失败等 5~10 秒重试）
+- 路由器：`192.168.31.1`，SSH 账号与口令不在仓库内记录（SSH 常限速，失败等 5~10 秒重试）
 - 编译：`GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags "-s -w" -o /tmp/agent ./cmd/airsim-integrated`
 - 部署：`scp` 到 `/tmp/agent` → `cp /tmp/agent /root/DJ4G-Agent && chmod 755` → `/etc/init.d/DJ4G-Agent restart`（约 12 秒）
 - 当前运行二进制 md5：`5af74196fafb69f7bd644897a19441fa`（提交 `269286b`）

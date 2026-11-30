@@ -1,6 +1,6 @@
 #!/bin/sh
 TOK=$(curl -s -X POST -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"REDACTED"}' \
+  -d "{\"username\":\"admin\",\"password\":\"${AIRSIM_ADMIN_PASSWORD:?set AIRSIM_ADMIN_PASSWORD}\"}" \
   http://127.0.0.1:7575/api/auth/login | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
 at() {
   printf '== %s\n' "$1"

@@ -45,7 +45,7 @@ func main() {
 		AtBin:       "/root/atcmd",
 		Device:      "DJ4G",
 		VoiceListen: "127.0.0.1:8575",
-		Phone:       "+8613800000000",
+		Phone:       envOr("AIRSIM_PHONE", ""),
 	}
 	go runAgent(c)
 	go runRecorder()

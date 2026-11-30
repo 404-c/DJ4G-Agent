@@ -3,3 +3,7 @@
 /airsimd
 /cmd/airsim-mu300d/airsim-mu300d
 /components/*/*-linux-arm64
+
+# 预编译二进制不入库（由源码构建）
+components/*/*-linux-arm64
+/airsim-integrated
