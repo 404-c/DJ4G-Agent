@@ -1,0 +1,21 @@
+#!/bin/sh
+case "${0##*/}" in
+    arecord) direction=capture ;;
+    aplay) direction=playback ;;
+    *) exit 2 ;;
+esac
+
+program="/usr/bin/${0##*/}"
+device=
+previous=
+for argument in "$@"; do
+    if [ "$previous" = "-D" ]; then
+        device="$argument"
+        break
+    fi
+    previous="$argument"
+done
+if [ "$device" != "sxh-usb" ]; then
+    exec "$program" "$@"
+fi
+exec /root/suixinghao/native/usb-audio/pcm -direction "$direction"

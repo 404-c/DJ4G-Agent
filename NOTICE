@@ -9,3 +9,7 @@ AirSIM names, logos, release signing keys, and official distribution channels ar
 MU300 Linux and MU300 Audio are upstream projects by dikeckaan and contributors.
 Their names and links acknowledge provenance, not endorsement of this package.
 The audio source mirror preserves original authorship and licensing.
+
+个人自用声明：本仓库是作者个人自用的分支自用版，基于 AirSIM 与 AirSIM for MU300
+的公开源码；不是上游官方发布，不提供商业支持或兼容承诺。上游来源与许可见
+FORK-NOTICE.md 与 THIRD_PARTY_NOTICES.md。作者本人仅在自己的设备上非商业使用。

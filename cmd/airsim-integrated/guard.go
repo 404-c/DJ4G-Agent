@@ -19,16 +19,21 @@ import (
 )
 
 const (
-	guardLogPath = "/root/airsim-call-audio.log"
-	guardADBPath = "/root/suixinghao/native/adb-wrapper.sh"
+	guardVoice    = "http://127.0.0.1:8575"
+	guardAdmin    = "http://127.0.0.1:7581"
+	guardPrewarm  = "http://127.0.0.1:8598"
+	guardRecorder = "http://127.0.0.1:8593"
+)
+
+// 可配置路径：Docker/NAS 部署时用环境变量把助手工具与日志挂到别处。
+var (
+	guardLogPath = envOr("AIRSIM_GUARD_LOG", "/root/airsim-call-audio.log")
+	guardADBPath = envOr("AIRSIM_ADB_WRAPPER", "/root/suixinghao/native/adb-wrapper.sh")
 	// 优先 hideck 定制 adb（支持 usb:1-1.2 选择器）；socket 指向 hideck
 	// 的模组 adb 服务——与随行号栈共用同一个 server，避免双 server 抢设备。
-	guardADBSock   = "localfilesystem:/root/hideck/data/modem-voice/adb/adb.sock"
-	guardADBSerial = "usb:1-1.2"
-	guardVoice     = "http://127.0.0.1:8575"
-	guardAdmin     = "http://127.0.0.1:7581"
-	guardPrewarm   = "http://127.0.0.1:8598"
-	guardRecorder  = "http://127.0.0.1:8593"
+	guardADBSock   = envOr("AIRSIM_ADB_SOCKET", "localfilesystem:/root/hideck/data/modem-voice/adb/adb.sock")
+	guardADBSerial = envOr("AIRSIM_ADB_SERIAL", "usb:1-1.2")
+	guardNativeDir = envOr("AIRSIM_NATIVE_DIR", "/root/suixinghao/native")
 )
 
 var guardADBBin = func() string {
@@ -217,13 +222,13 @@ func guardRebuildFull() bool {
 		return true
 	}
 	cmd := exec.Command("/bin/bash", "./scripts/module-route.sh", "start")
-	cmd.Dir = "/root/suixinghao/native"
+	cmd.Dir = guardNativeDir
 	cmd.Env = append(os.Environ(),
 		"VOICE_WEB_ADB="+guardADBBin,
 		"VOICE_WEB_ADB_SERIAL="+guardADBSerial,
-		"VOICE_WEB_MODULE_USB_DEVICE=/sys/bus/usb/devices/1-1.2",
-		"VOICE_WEB_DATA_DIR=/root/suixinghao/data",
-		"VOICE_WEB_MODULE_ASSETS=/root/suixinghao/native/assets",
+		"VOICE_WEB_MODULE_USB_DEVICE="+envOr("AIRSIM_MODULE_USB", "/sys/bus/usb/devices/1-1.2"),
+		"VOICE_WEB_DATA_DIR="+envOr("AIRSIM_NATIVE_DATA", "/root/suixinghao/data"),
+		"VOICE_WEB_MODULE_ASSETS="+envOr("AIRSIM_MODULE_ASSETS", "/root/suixinghao/native/assets"),
 	)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

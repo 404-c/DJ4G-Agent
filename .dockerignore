@@ -1,0 +1,11 @@
+.git
+docs
+internal
+vendor
+third_party/*.tar.gz
+third_party/quectel-qmi-go
+packaging
+patches
+scripts
+*.md
+!deploy/docker/**

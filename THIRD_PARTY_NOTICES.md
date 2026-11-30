@@ -38,3 +38,11 @@ Release distribution must include required licence texts, corresponding GPL
 source/build information, and the upstream AirSIM distribution notices.
 See SOURCES.md for exact snapshots, hashes, rebuild steps and the unavailable
 original audio build-kit limitation. Firmware is never included in the source bundle.
+
+- QDC507 语音路由助手（`third_party/qdc507-tools/`）：脚本与部署方式来自
+  **随行号（Suixinghao）** 项目 `deploy/unraid/`（MIT License, Copyright 2026
+  Suixinghao contributors），原样保留并附哈希；模组侧 `qdc507_aprv3.ko`、
+  `qdc507_voice.ko`、`mavo-pcm-bridge.armv7` 是厂商二进制（模组内核 3.18.44），
+  本仓库不含其源代码，不在本项目授权范围内，详见该目录 README。
+- 个人自用声明：本仓库是作者个人自用的分支自用版，基于 AirSIM 与 AirSIM for MU300
+  的公开源码，不是上游官方发布；来源与许可汇总见 `FORK-NOTICE.md`。

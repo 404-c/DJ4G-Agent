@@ -22,10 +22,14 @@ import (
 	"time"
 )
 
+var (
+	// 证书路径可配置，便于 Docker/NAS 挂载证书目录。
+	certFile = envOr("AIRSIM_TLS_CERT", "/etc/ssl/acme/airsim.example.com.fullchain.crt")
+	keyFile  = envOr("AIRSIM_TLS_KEY", "/etc/ssl/acme/airsim.example.com.key")
+)
+
 const (
 	lanIP     = "192.168.31.1"
-	certFile  = "/etc/ssl/acme/airsim.example.com.fullchain.crt"
-	keyFile   = "/etc/ssl/acme/airsim.example.com.key"
 	pairAddr  = "192.168.31.1:8580"
 	ctrlAddr  = "192.168.31.1:8581"
 	audioAddr = "192.168.31.1:8582"

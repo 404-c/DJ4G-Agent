@@ -1,0 +1,33 @@
+# 示例：arm64 主机（NAS / 软路由）上运行 DJ-4G Agent
+#
+# 需要：
+#   - USB 直通（--devices 或 privileged）与 host 网络（mDNS/配对/端口）
+#   - 宿主机内核已加载 usbserial/option 与 snd-usb-audio
+#   - 串口设备按实际枚举补 devices（/dev/ttyUSB3 等）
+services:
+  dj4g-agent:
+    image: dj4g-agent:local
+    container_name: dj4g-agent
+    network_mode: host
+    privileged: true          # USB/adb 访问需要；也可改 devices + cgroup 规则收紧
+    restart: unless-stopped
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb
+      - /dev/snd:/dev/snd
+      - ./data:/opt/airsim/data
+      - ./recordings:/opt/airsim/recordings
+      - ./certs:/etc/ssl/acme:ro
+    devices:
+      - /dev/ttyUSB3:/dev/ttyUSB3
+    environment:
+      AIRSIM_INTERFACE: eth0
+      AIRSIM_PROFILE: qdc507
+      AIRSIM_QDC507_UAC: "1"
+      AIRSIM_BIND_PORTS: 8580,8681,8682
+      AIRSIM_AGENT_SERIAL: /dev/ttyUSB3
+      AIRSIM_MODULE_USB: /sys/bus/usb/devices/1-1.2
+      AIRSIM_PHONE: ""            # 模块本机号码（可选，用于拒绝拨本机）
+      AIRSIM_DOWNLINK_GAIN_DB: "0"
+      AIRSIM_UPLINK_GAIN_DB: "8"
+      AIRSIM_TLS_CERT: /etc/ssl/acme/airsim.example.com.fullchain.crt
+      AIRSIM_TLS_KEY: /etc/ssl/acme/airsim.example.com.key

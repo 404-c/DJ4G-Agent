@@ -1,3 +1,10 @@
+> **个人自用分支说明**：本仓库是作者个人自用的分支（fork）自用版，基于
+> [AirSIM](https://github.com/kai-wu-cortex/AirSIM) 与
+> [AirSIM for MU300](https://github.com/kai-wu-cortex/airsim-mu300) 的公开源码，
+> **不是上游官方发布**，不承诺通用兼容、不提供商业支持；上游来源、许可证与本分支用途见
+> [FORK-NOTICE.md](FORK-NOTICE.md) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+> 仅用于作者本人的 OpenWrt + 大疆 4G 模块 + AirSIM 自建设备。
+
 > 本项目是 **DJ-4G Agent** 的设备端源码。项目主页（安装、架构、排障、第三方许可）见
 > [404-c/dj4g-agent](https://github.com/404-c/dj4g-agent)。
 

@@ -32,21 +32,34 @@ import (
 	"time"
 )
 
-const (
-	qdc507Duplex   = "/opt/qdc507pcm/bin/qdc507pcm"
-	qdc507PCM      = "/root/suixinghao/native/usb-audio/pcm"
-	qdc507SplitPCM = "/root/suixinghao/native/usb-audio/pcm"
-	qdc507Route    = "/root/suixinghao/native/scripts/module-route.sh"
-	qdc507USB      = "/sys/bus/usb/devices/1-1.2"
+// 路径都可用环境变量覆盖，便于 Docker/NAS 等非 OpenWrt 部署把助手工具挂到其他位置。
+var (
+	qdc507Duplex   = audioEnv("AIRSIM_QDC507_PCM", "/opt/qdc507pcm/bin/qdc507pcm")
+	qdc507PCM      = audioEnv("AIRSIM_USB_PCM", "/root/suixinghao/native/usb-audio/pcm")
+	qdc507SplitPCM = qdc507PCM
+	qdc507Route    = audioEnv("AIRSIM_MODULE_ROUTE", "/root/suixinghao/native/scripts/module-route.sh")
+	qdc507USB      = audioEnv("AIRSIM_MODULE_USB", "/sys/bus/usb/devices/1-1.2")
 	// adb socket 默认指向 hideck 的模组 adb 服务（随行号栈使用同一 socket）。
-	qdc507ADBSocketDefault = "localfilesystem:/root/hideck/data/modem-voice/adb/adb.sock"
+	qdc507ADBSocketDefault = audioEnv("AIRSIM_ADB_SOCKET", "localfilesystem:/root/hideck/data/modem-voice/adb/adb.sock")
 	qdc507StatusURL        = "http://127.0.0.1:8575/api/calls/status"
 )
+
+func audioEnv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
 
 // qdc507ADB 优先用 hideck 定制的 adb：它支持 usb:1-1.2 选择器并与模组侧
 // 的 adb server 配套；系统 adb 在同一个 socket 上会因设备不可见而失败
 // （guard rebuild 报 device not found）。
-var qdc507ADB = firstExisting("/usr/libexec/hideck/adb", "/usr/bin/adb")
+var qdc507ADB = func() string {
+	if v := os.Getenv("AIRSIM_ADB"); v != "" {
+		return v
+	}
+	return firstExisting("/usr/libexec/hideck/adb", "/usr/bin/adb")
+}()
 
 func firstExisting(paths ...string) string {
 	for _, p := range paths {

@@ -42,7 +42,7 @@ func main() {
 	c := agentConfig{
 		Listen:      "127.0.0.1:7577",
 		Serial:      envOr("AIRSIM_AGENT_SERIAL", "/dev/ttyUSB2"),
-		AtBin:       "/root/atcmd",
+		AtBin:       envOr("AIRSIM_AT_BIN", "/root/atcmd"),
 		Device:      "DJ4G",
 		VoiceListen: "127.0.0.1:8575",
 		Phone:       envOr("AIRSIM_PHONE", ""),
