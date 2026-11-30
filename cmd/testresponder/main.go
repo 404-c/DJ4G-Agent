@@ -11,7 +11,8 @@
 // 测试音做 PESQ 对比。
 //
 // 用法（设备上）：
-//   testresponder -wav /tmp/test-8k.wav -out /tmp/downlink.wav
+//
+//	testresponder -wav /tmp/test-8k.wav -out /tmp/downlink.wav
 package main
 
 import (
@@ -53,6 +54,8 @@ func main() {
 	outPath := flag.String("out", "/tmp/testresponder-downlink.wav", "下行录音输出")
 	dial := flag.String("dial", "", "去电号码（不填则等来电，仅测试单机时用）")
 	api := flag.String("api", "http://127.0.0.1:8575", "本地语音 API")
+	agentAPI := flag.String("agent-api", "http://127.0.0.1:8576", "本地 Android 侧 agent API（audio/host/*）")
+	mimicApp := flag.Bool("mimic-app", true, "像 App 一样先注册音频宿主/预热（唤醒模组侧语音路由）")
 	pcmAddr := flag.String("pcm", "192.168.31.1:8582", "PCM 代理地址（8582）")
 	dataDir := flag.String("data", "/opt/airsim/data", "数据目录（读 vowlan-clients.json）")
 	autoAnswer := flag.Bool("answer", true, "自动接听")
@@ -96,6 +99,37 @@ func main() {
 		}
 	}
 	log.Printf("通话已接通：id=%s number=%s state=%s", c.ID, c.Number, c.State)
+	if *mimicApp {
+		// App 接通后会先注册音频宿主并等 Android 侧语音路由就绪，再开 PCM。
+		// 不注册/路由没就绪就注入，模组上行可能是半配置状态（听感是杂音）。
+		_ = postJSON(*api+"/api/calls/audio/host/register", map[string]any{"enabled": true})
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			err := postJSON(*agentAPI+"/api/calls/audio/host/register", map[string]any{"enabled": true})
+			if err == nil {
+				log.Printf("Android 侧语音路由已启用")
+				break
+			}
+			if time.Now().After(deadline) {
+				log.Printf("等 Android 侧 host/register 超时（继续）: %v", err)
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		for {
+			ready, err := waitRouteReady(*agentAPI)
+			if err == nil && ready {
+				log.Printf("语音路由已就绪")
+				break
+			}
+			if time.Now().After(deadline) {
+				log.Printf("等语音路由就绪超时（继续）: %v", err)
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		time.Sleep(800 * time.Millisecond)
+	}
 	time.Sleep(*answerDelay)
 
 	conn, err := dialPCM(*pcmAddr, keys)
@@ -161,6 +195,20 @@ func main() {
 		log.Fatalf("写下行录音失败: %v", err)
 	}
 	log.Printf("下行录音已保存：%s（%d 字节）", *outPath, len(data))
+}
+
+// waitRouteReady 读 agent 的 audio/host/config，看 route_ready 是否就绪。
+func waitRouteReady(agentAPI string) (bool, error) {
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Get(agentAPI + "/api/calls/audio/host/config")
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	var cfg struct {
+		RouteReady bool `json:"route_ready"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&cfg)
+	return cfg.RouteReady, nil
 }
 
 // waitActive 轮询到通话进入 active（对方接听）。

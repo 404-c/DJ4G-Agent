@@ -157,6 +157,15 @@ cp /root/DJ4G-Agent /root/DJ4G-Agent.bak
 
 **处理**：删掉 `AIRSIM_AUDIO_BACKEND`（或设为空）→ `/etc/init.d/DJ4G-Agent restart`，回到默认厂商路由即可恢复。
 
+## 11.6 用 testresponder 注入音频，对方听到杂音
+
+现象：`cmd/testresponder` 注入的 WAV 在设备侧录音完全干净（与原始音频 rms/峰值一致，440Hz 音调过零频率准确），
+但对方听到"吱吱响/像说话但有杂音"。**App 自己的通话是正常的**（对方能听清、10086 能识别）。
+
+原因：真 App 会话会驱动模组侧 Android 语音运行时（`/api/calls/audio/host/register` 到 Android 代理）；
+这台 OpenWrt 部署里该代理不跟踪通话（返回 409），所以"假会话"注入的音频在模组上行被处理坏。
+结论：单机质量测试请用 App 自己打电话 + 网关三段录音，不要依赖假会话注入。
+
 ## 12. 纯 UAC 模式（实验）
 
 **结论**：已接通通话双向有声；但**接通前提示音（空号/忙音/被挂断）听不到**——QDC507 这版固件只把早期媒体放在厂商内部路由里。
