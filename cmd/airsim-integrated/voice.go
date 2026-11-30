@@ -302,9 +302,13 @@ type callBook struct {
 	forced  map[string]time.Time
 	history []callRecord
 	seen    map[string]*liveCall
-	miss    map[string]int
+	missAt  map[string]time.Time
 	rev     uint64
 	seq     uint64
+	// 最近一次新建的呼出记录：handleDial 在 CLCC 号码格式变化时用它认领刚
+	// 拨出的 call id（拨号流程已串行化，拨号开始后新建的呼出记录必属本通）。
+	newOutID string
+	newOutAt time.Time
 }
 
 type callRecord struct {
@@ -378,6 +382,10 @@ func (b *callBook) update(calls []liveCall) {
 			// 会把重启后的新通话直接判为结束。
 			c.ID = fmt.Sprintf("mu300-at%d-%d-%d", c.Index, time.Now().UnixMilli(), b.seq)
 			b.seen[id] = &c
+			if c.Direction == "outgoing" {
+				b.newOutID = c.ID
+				b.newOutAt = time.Now()
+			}
 			changed = true
 			// 新来电：触发云端 VoIP 推送（CallKit 锁屏来电）。
 			if c.Direction == "incoming" && (c.State == "incoming" || c.State == "ringing" || c.State == "waiting") {
@@ -385,21 +393,31 @@ func (b *callBook) update(calls []liveCall) {
 			}
 		}
 	}
-	if b.miss == nil {
-		b.miss = map[string]int{}
+	if b.missAt == nil {
+		b.missAt = map[string]time.Time{}
 	}
 	for id, prev := range b.seen {
 		if present[id] {
-			delete(b.miss, id)
+			delete(b.missAt, id)
 			continue
 		}
-		// AT 轮询偶发漏一行（模组多 slot 交替上报）不应立刻判定通话结束：
-		// 连续两轮都缺失才收尾，避免 App 误拆语音链路。
-		b.miss[id]++
-		if b.miss[id] < 2 {
+		// 通话缺失确认窗口按状态区分：拨号/振铃 10 秒、已接通 4 秒（与上游
+		// MU300_OUTGOING_FOLLOWUP 一致）。仅"连续可靠查询"都看不到该 slot
+		// 超过窗口才收尾；查询失败已在 callStatusPayload 侧被排除。
+		first, missing := b.missAt[id]
+		if !missing {
+			b.missAt[id] = time.Now()
 			continue
 		}
-		delete(b.miss, id)
+		window := 4 * time.Second
+		switch prev.State {
+		case "dialing", "ringing", "incoming", "waiting":
+			window = 10 * time.Second
+		}
+		if time.Since(first) < window {
+			continue
+		}
+		delete(b.missAt, id)
 		ended := ts(time.Now().UTC())
 		// 历史记录的 id 必须与通话进行中上报给 App 的唯一 id 一致，
 		// 否则 iOS 用 callID 匹配“已结束”会失败，界面卡在通话中并继续占用麦克风。
@@ -457,8 +475,20 @@ func (b *callBook) forceEnd() {
 		// 必须在删除 seen 之前记录，否则 update() 会把 CLCC 残留的呼叫重新加回来。
 		b.forced[id] = time.Now()
 		delete(b.seen, id)
+		delete(b.missAt, id)
 	}
 	b.rev++
+}
+
+// newestOutgoingSince 返回 since 之后新建的呼出记录 id（CLCC 号码格式变化、
+// 按号码匹配不到时，handleDial 用它认领本通电话）。
+func (b *callBook) newestOutgoingSince(since time.Time) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.newOutID != "" && b.newOutAt.After(since) {
+		return b.newOutID
+	}
+	return ""
 }
 
 // ack 删除 App 已经本地确认过的历史记录。ID 对不上就原样保留，
@@ -780,11 +810,11 @@ func pokeCallRefresh() {
 	}
 }
 
-func (s *server) refreshCalls() ([]liveCall, string) {
+func (s *server) refreshCalls() ([]liveCall, string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if time.Since(s.cAt) < 500*time.Millisecond {
-		return s.cRes, s.cErr
+		return s.cRes, s.cErr, s.cErr == ""
 	}
 	raw, err := s.hc.at("AT+CLCC", 4000)
 	if err != nil {
@@ -795,10 +825,10 @@ func (s *server) refreshCalls() ([]liveCall, string) {
 	}
 	if err != nil {
 		s.cRes, s.cErr, s.cAt = []liveCall{}, "无法读取通话状态: "+err.Error(), time.Now()
-		return s.cRes, s.cErr
+		return s.cRes, s.cErr, false
 	}
 	s.cRes, s.cErr, s.cAt = parseCLCC(raw), "", time.Now()
-	return s.cRes, s.cErr
+	return s.cRes, s.cErr, true
 }
 
 func queryUint(r *http.Request, name string) uint64 {
@@ -810,8 +840,13 @@ func queryUint(r *http.Request, name string) uint64 {
 }
 
 func (s *server) callStatusPayload() map[string]any {
-	live, errText := s.refreshCalls()
-	s.book.update(live)
+	live, errText, ok := s.refreshCalls()
+	// 查询失败不能当成"通话消失"：AT/URC 瞬时忙时若拿空快照 update，连续两轮
+	// 就会写假 ended、让 App 拆掉语音链路（MU300_OUTGOING_FOLLOWUP 明确要求
+	// AT 超时/无效 CLCC 打断缺失确认计时，不把未知时间算作挂断证据）。
+	if ok {
+		s.book.update(live)
+	}
 	history, _, rev := s.book.snapshot()
 	var active any
 	for i := range history {
@@ -878,6 +913,19 @@ func initSessionBase() {
 
 var dialNumber = regexp.MustCompile(`^[+0-9*#]{3,20}$`)
 
+// sameDialedNumber 比较拨号输入与 CLCC 上报号码：模组可能把 +86 前缀省略、
+// 把 SIP/TEL 地址改回普通号码或补 0，按后 11 位数字兜底比较（短号仍精确比较）。
+func sameDialedNumber(dialed, reported string) bool {
+	if dialed == reported {
+		return true
+	}
+	if reported == "" {
+		return false
+	}
+	a, b := last11Digits(dialed), last11Digits(reported)
+	return a != "" && a == b
+}
+
 // last11Digits 取号码后 11 位（忽略 +86/0 前缀），用于判断本机号码。
 func last11Digits(raw string) string {
 	var b strings.Builder
@@ -934,7 +982,9 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	if in.OperationID != "" {
 		if id, ok := lookupOperation(in.OperationID); ok && id != "" {
 			log.Printf("dial %s: duplicate operation %s -> %s", number, in.OperationID, id)
-			vWriteJSON(w, 200, map[string]any{"dialing": true, "operation_id": in.OperationID, "call_id": id, "idempotent": true})
+			// 网关的 signedDialReceipt 要求 operation_id + android_id + backend_id
+			// 齐全，缺一个就 502；重试回执必须和首次回执同形。
+			vWriteJSON(w, 200, map[string]any{"dialing": true, "operation_id": in.OperationID, "call_id": id, "android_id": id, "backend_id": id, "idempotent": true})
 			return
 		}
 	}
@@ -953,6 +1003,7 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 		guardRebuildFast()
 	}
 	guardPOST(guardPrewarm + "/prewarm")
+	dialStart := time.Now()
 	// 优先 QMI VoLTE 拨号（接通前就有媒体，运营商提示音可听）；失败回退 ATD。
 	dialed := false
 	if _, qerr := qmiDial(number); qerr == nil {
@@ -969,31 +1020,40 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	}
 	// 让通话簿登记这通电话，取回它分配的唯一 id；App 之后在 /api/calls/status
 	// 看到的 id 必须与回执一致，否则会被当作另一通电话而拒绝接管。
-	// 只按完整号码匹配：CLCC 里 number 为空的 slot 可能是幽灵槽位/尚未回填的
-	// 其他通话，拿它当 id 会让 App 收到 mu300-at1 这种不存在的 call id。
+	// 号码按归一化比较（+86/SIP 格式变化）；仍匹配不上时，认领本次拨号开始后
+	// 新建的呼出记录——绝不能拿"号码为空的旧 slot"或假 id 充数。
 	recordID := ""
 	bookDeadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(bookDeadline) {
 		_ = s.callStatusPayload()
 		s.book.mu.Lock()
 		for _, c := range s.book.seen {
-			if c.Direction == "outgoing" && c.Number == number {
+			if c.Direction == "outgoing" && sameDialedNumber(number, c.Number) {
 				recordID = c.ID
 				break
 			}
 		}
 		s.book.mu.Unlock()
+		if recordID == "" {
+			if id := s.book.newestOutgoingSince(dialStart); id != "" {
+				recordID = id
+				log.Printf("dial %s matched new outgoing slot %s (CLCC number unresolved)", number, id)
+			}
+		}
 		if recordID != "" {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	if recordID == "" {
-		// 网络立即拒绝（无效短号/空号被拒）时不会登记通话记录：宁可告诉 App
-		// 拨号失败，也不要回一个不存在的 call id 让它去建早媒体/等终态。
+		// 网络立即拒绝（无效短号/空号被拒）时不会登记通话记录。先确认基带没有
+		// 残留呼出并清掉，再明确回拨号失败；不要回假 call id 让 App 去等终态。
+		if raw, err := s.hc.at("AT+CLCC", 3000); err == nil && len(parseCLCC(raw)) > 0 {
+			_, _ = s.hc.at("AT+CHUP", 3000)
+		}
 		rememberOperation(in.OperationID, "")
 		log.Printf("dial %s failed: no call record (network rejected or no CLCC slot)", number)
-		vWriteJSON(w, 200, map[string]any{"error": "拨号未能建立通话（号码无效或网络拒绝）"})
+		vWriteJSON(w, 200, map[string]any{"error": "拨号未能建立通话（号码无效或网络拒绝）", "operation_id": in.OperationID})
 		return
 	}
 	rememberOperation(in.OperationID, recordID)
@@ -1258,8 +1318,9 @@ func runVoiceServer(listen, phone string) {
 	mux.HandleFunc("/api/calls/status", s.handleCallsStatus)
 	mux.HandleFunc("/api/calls/early-media", func(w http.ResponseWriter, r *http.Request) {
 		callID := r.URL.Query().Get("call_id")
-		live, _ := s.refreshCalls()
-		s.book.update(live)
+		if live, _, ok := s.refreshCalls(); ok {
+			s.book.update(live)
+		}
 		history, _, _ := s.book.snapshot()
 		for _, c := range history {
 			if c.ID != callID {

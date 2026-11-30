@@ -487,6 +487,16 @@ func execDTMF(digit string, logger *log.Logger) (map[string]any, error) {
 func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdentity, agentID string, logger *log.Logger) {
 	typ, _ := cmd["type"].(string)
 	id, _ := cmd["command_id"].(string)
+	// 云端命令带 expires_at：relay 重投递或离线积压的命令可能在下一通电话才到达，
+	// 过期命令绝不能再执行 ATA/ATH（会挂断/接起当前无关通话）。
+	if raw, ok := cmd["expires_at"].(string); ok && raw != "" {
+		if t, err := time.Parse(time.RFC3339Nano, raw); err != nil || time.Now().After(t) {
+			if id != "" {
+				finishCommand(client, push, agentID, id, "failed", nil, "云端命令已过期", logger)
+			}
+			return
+		}
+	}
 	// relay 在没收到 complete 时会重复投递同一条命令；
 	// 同一条只执行一次，否则重复 ATA 会把已接通的通话打断。
 	if id != "" && commandSeen(id) {

@@ -334,6 +334,12 @@ func signedDialReceipt(request, response []byte, nonce string, key []byte) ([]by
 	if err := json.Unmarshal(response, &receipt); err != nil {
 		return nil, err
 	}
+	if msg, _ := receipt["error"].(string); msg != "" {
+		// 拨号被拒绝（无效短号/网络拒绝）：按 App 协议身份字段留空、状态 unknown，
+		// App 会再查 /api/calls/operation 拿 rejected。错误响应不能当"身份不完整"
+		// 返回 502，否则 App 看不到真实错误、还可能重复拨号。
+		return response, nil
+	}
 	op, _ := receipt["operation_id"].(string)
 	canonicalID, _ := receipt["android_id"].(string)
 	backendID, _ := receipt["backend_id"].(string)

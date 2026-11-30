@@ -63,7 +63,9 @@ func runCloudMedia() {
 	ended := map[string]bool{}
 	for {
 		// 100ms 轮询：凭据落盘后桥要尽快连 relay，原来 500ms 会让云端接通
-		// 白等最多半秒。
+		// 白等最多半秒。显式 sleep 不能省：无凭据/同一 uuid 已处理的 continue
+		// 分支都不阻塞，缺了它主循环会 100% 占满一个核（路由器实测负载升高）。
+		time.Sleep(100 * time.Millisecond)
 		c, err := readCreds(*credPath)
 		if err != nil || c.CallUUID == "" || c.Secret == "" {
 			continue
