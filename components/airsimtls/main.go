@@ -6,6 +6,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/tls"
 	"io"
 	"log"
@@ -15,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -22,6 +25,11 @@ import (
 )
 
 const (
+	// 通话控制 POST 的请求体只有几十字节；先完整读出再转发，才能在 App
+	// 连接断开后仍把命令交给上游（上游 auth 窗口 ±30s，30s 足够）。
+	controlBodyLimit      = 64 << 10
+	controlCommandTimeout = 30 * time.Second
+
 	lanIP     = "192.168.31.1"
 	certFile  = "/etc/ssl/acme/airsim.example.com.fullchain.crt"
 	keyFile   = "/etc/ssl/acme/airsim.example.com.key"
@@ -86,11 +94,43 @@ type statusRecorder struct {
 
 func (r *statusRecorder) WriteHeader(c int) { r.code = c; r.ResponseWriter.WriteHeader(c) }
 
+// detachControlCommand 把通话控制 POST 从客户端连接上解绑：App 在 CallKit
+// 拒接/挂断后往往还没收到响应就被 iOS 挂起，沿用客户端 context 会让反向代理
+// 把已经到达设备的命令一起取消，模块继续振铃。
+func detachControlCommand(w http.ResponseWriter, r *http.Request) (*http.Request, context.CancelFunc, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, controlBodyLimit))
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), controlCommandTimeout)
+	detached := r.Clone(ctx)
+	detached.Body = io.NopCloser(bytes.NewReader(body))
+	detached.ContentLength = int64(len(body))
+	detached.TransferEncoding = nil
+	return detached, cancel, nil
+}
+
 func httpServer(addr, target string, tlsCfg *tls.Config) *http.Server {
 	inner := makeProxy(target)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w, code: 200}
+		control := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/calls/")
+		clientCtx := r.Context()
+		if control {
+			log.Printf("%s %s %s start remote=%s", addr, r.Method, r.URL.Path, r.RemoteAddr)
+			detached, cancel, err := detachControlCommand(w, r)
+			if err != nil {
+				log.Printf("%s %s %s -> 400 (read body: %v) remote=%s", addr, r.Method, r.URL.Path, err, r.RemoteAddr)
+				return
+			}
+			defer cancel()
+			r = detached
+		}
 		inner.ServeHTTP(rec, r)
+		if control && clientCtx.Err() != nil {
+			log.Printf("%s %s %s -> %d (client-gone) remote=%s", addr, r.Method, r.URL.Path, rec.code, r.RemoteAddr)
+			return
+		}
 		log.Printf("%s %s %s -> %d", addr, r.Method, r.URL.Path, rec.code)
 	})
 	srv := &http.Server{

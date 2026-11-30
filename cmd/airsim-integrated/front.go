@@ -6,6 +6,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/tls"
 	"io"
 	"log"
@@ -27,6 +29,11 @@ const (
 	pairAddr  = "192.168.31.1:8580"
 	ctrlAddr  = "192.168.31.1:8581"
 	audioAddr = "192.168.31.1:8582"
+
+	// 通话控制 POST 的请求体只有几十字节；先完整读出再转发，才能在 App
+	// 连接断开后仍把命令交给上游（上游 auth 窗口 ±30s，30s 足够）。
+	controlBodyLimit      = 64 << 10
+	controlCommandTimeout = 30 * time.Second
 )
 
 var (
@@ -96,20 +103,62 @@ func (handshakeQuietLog) Write(b []byte) (int, error) {
 	return os.Stderr.Write(b)
 }
 
-func httpServer(addr, target string, tlsCfg *tls.Config) *http.Server {
-	inner := makeProxy(target)
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// detachControlCommand 把通话控制 POST 从客户端连接上解绑。
+//
+// 背景：App 在 CallKit 里拒接/挂断后只有很短的执行时间，蜂窝下请求到达设备
+// 时 App 往往已经被 iOS 挂起、连接在拿到响应前就断了。若沿用客户端请求的
+// context 转发，反向代理会把这条已经到达的命令一起取消（日志表现为
+// "-> 502 (xxxµs) + proxy error: context canceled"），模块继续振铃，用户
+// 看到的就是"挂断没反应"。
+//
+// 请求体很小，先完整读出，再用 WithoutCancel（+30s 上限）转发：只要请求
+// 到了设备，命令就一定执行完，与 App 是否还连着无关。
+func detachControlCommand(w http.ResponseWriter, r *http.Request) (*http.Request, context.CancelFunc, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, controlBodyLimit))
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), controlCommandTimeout)
+	detached := r.Clone(ctx)
+	detached.Body = io.NopCloser(bytes.NewReader(body))
+	detached.ContentLength = int64(len(body))
+	detached.TransferEncoding = nil
+	return detached, cancel, nil
+}
+
+// frontHandler 是公网 TLS 入口的 HTTP 处理器（单独拆出来便于测试）。
+func frontHandler(addr, target string) http.Handler {
+	return frontHandlerWithProxy(addr, makeProxy(target))
+}
+
+// frontHandlerWithProxy 允许测试注入自定义代理（生产用 makeProxy）。
+func frontHandlerWithProxy(addr string, inner http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w, code: 200}
 		start := time.Now()
 		// 通话控制类 POST 记录"到达+完成"两条日志：App 侧偶发"拒绝超时"但
 		// 完全没有入站日志时，用它区分是请求没到设备还是卡在网关/代理里。
 		control := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/calls/")
+		clientCtx := r.Context()
 		if control {
 			log.Printf("%s %s %s start remote=%s", addr, r.Method, r.URL.Path, r.RemoteAddr)
+			detached, cancel, err := detachControlCommand(w, r)
+			if err != nil {
+				log.Printf("%s %s %s -> 400 (read body: %v) remote=%s", addr, r.Method, r.URL.Path, err, r.RemoteAddr)
+				return
+			}
+			defer cancel()
+			r = detached
 		}
 		inner.ServeHTTP(rec, r)
 		if control {
-			log.Printf("%s %s %s -> %d (%s) remote=%s", addr, r.Method, r.URL.Path, rec.code, time.Since(start), r.RemoteAddr)
+			// clientCtx 是原始请求的 context：非空说明 App 已在命令完成前断开
+			// （多半是 iOS 挂起了进程），但命令仍按已到达处理并执行完。
+			note := ""
+			if clientCtx.Err() != nil {
+				note = " client-gone"
+			}
+			log.Printf("%s %s %s -> %d (%s)%s remote=%s", addr, r.Method, r.URL.Path, rec.code, time.Since(start), note, r.RemoteAddr)
 			return
 		}
 		// 只在出错或慢请求时打日志：App 会高频轮询，成功请求全记会刷爆 logread。
@@ -117,6 +166,10 @@ func httpServer(addr, target string, tlsCfg *tls.Config) *http.Server {
 			log.Printf("%s %s %s -> %d (%s)", addr, r.Method, r.URL.Path, rec.code, time.Since(start))
 		}
 	})
+}
+
+func httpServer(addr, target string, tlsCfg *tls.Config) *http.Server {
+	handler := frontHandler(addr, target)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           handler,
@@ -222,10 +275,11 @@ func runFront() {
 	}
 	pairSrv := httpServer(":9543", pairAddr, httpCfg)
 	ctrlSrv := httpServer(":9544", ctrlAddr, httpCfg)
-	// 蜂窝↔Wi-Fi 切换后 App 的连接池里会残留已失效的 TCP 连接：接听/拒接/挂断
-	// 这类控制 POST 若被复用到死连接上，会一直等到 App 超时、设备端连 start 日志
-	// 都没有。控制端口禁用 keep-alive，让每个请求各走新连接，杜绝复用失效连接。
-	ctrlSrv.SetKeepAlivesEnabled(false)
+	// 控制端口保持 keep-alive：App 在 CallKit 拒接/挂断后只有很短的执行时间，
+	// 关闭 keep-alive 会让每条控制请求多一次 TLS 握手（蜂窝下约 200-300ms），
+	// 请求常常在握手完成前就被 iOS 挂起，设备端连 start 日志都没有。
+	// 网络切换后残留的失效连接由 frontHandler 兜底：只要请求到达设备，即使
+	// App 随即断开（client-gone），拒接/挂断也会照常执行完。
 	audioLn := audioServer(":9545", audioCfg)
 
 	// 集成版不在这里阻塞/收信号：主进程负责生命周期，服务随进程退出。
