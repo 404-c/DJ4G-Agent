@@ -54,6 +54,9 @@ var (
 	activeConnMu sync.Mutex
 	activeConn   net.Conn
 	lastUplinkAt atomic.Int64
+	// lastAudioAt 记录最近一次上行或下行音频帧时间，供全局看门狗判断端点
+	// 是否真的卡死。只看上行会把「下行正常但上行暂停」的活通话误判为死会话。
+	lastAudioAt atomic.Int64
 )
 
 func setActiveConn(c net.Conn) {
@@ -128,6 +131,7 @@ func (b *Bridge) Handle(ctx context.Context, c net.Conn) {
 	log.Printf("[pcm] session accepted (busy)")
 	sessionRunning.Store(true)
 	lastUplinkAt.Store(time.Now().UnixNano())
+	lastAudioAt.Store(time.Now().UnixNano())
 	setActiveConn(c)
 	defer func() {
 		clearActiveConn(c)
@@ -245,6 +249,9 @@ func (b *Bridge) serve(parent context.Context, c net.Conn, r io.Reader, selfTest
 				return
 			}
 			b.Received.Add(1)
+			now := time.Now().UnixNano()
+			lastUplinkAt.Store(now)
+			lastAudioAt.Store(now)
 			if frames.push(frame) {
 				b.Dropped.Add(1)
 			}
@@ -273,6 +280,7 @@ func (b *Bridge) serve(parent context.Context, c net.Conn, r io.Reader, selfTest
 				return
 			}
 			b.TX.Add(1)
+			lastAudioAt.Store(time.Now().UnixNano())
 		}
 	}()
 	ticker := time.NewTicker(20 * time.Millisecond)
@@ -412,6 +420,9 @@ func (b *Bridge) serveSilence(parent context.Context, c net.Conn, r io.Reader) e
 				return
 			}
 			b.Received.Add(1)
+			now := time.Now().UnixNano()
+			lastUplinkAt.Store(now)
+			lastAudioAt.Store(now)
 		}
 	}()
 	silent := make([]byte, FrameBytes)
@@ -428,6 +439,7 @@ func (b *Bridge) serveSilence(parent context.Context, c net.Conn, r io.Reader) e
 			}
 			b.Silence.Add(1)
 			b.TX.Add(1)
+			lastAudioAt.Store(time.Now().UnixNano())
 		}
 	}
 }
@@ -436,8 +448,9 @@ func (b *Bridge) serveSilence(parent context.Context, c net.Conn, r io.Reader) e
 // 守护在会话期间不能重建模块语音路由，否则会打断正在进行的音频。
 func SessionActive() bool { return sessionRunning.Load() }
 
-// StartWatchdog 全局音频端点看门狗：会话占用端点但长时间没有任何数据
-// （App 断连、TCP 半开、异常路径未释放）时强制回收，避免「第二通没声音」。
+// StartWatchdog 全局音频端点看门狗：会话占用端点但长时间没有任何上行或下行
+// 音频数据（App 断连、TCP 半开、异常路径未释放）时强制回收，避免「第二通没声音」。
+// 必须用 lastAudioAt 而不是 lastUplinkAt：上行暂停但下行正常的活通话不能被误杀。
 func (b *Bridge) StartWatchdog() {
 	go func() {
 		idle := 0
@@ -449,7 +462,7 @@ func (b *Bridge) StartWatchdog() {
 			}
 			rx := b.Received.Load() + b.TX.Load()
 			if rx != 0 {
-				last := time.Unix(0, lastUplinkAt.Load())
+				last := time.Unix(0, lastAudioAt.Load())
 				if time.Since(last) < 20*time.Second {
 					idle = 0
 					continue

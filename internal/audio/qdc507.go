@@ -272,6 +272,11 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 		}()
 	}
 
+	// 模组 UAC 下行电平偏高（见 downlink.go），双向通话同样要做无延迟衰减，
+	// 否则对方声音又响又劈、听不清。
+	downGain, downGainDB := downlinkAttenuation()
+	log.Printf("[pcm] downlink attenuation %s dB", downGainDB)
+
 	last := atomic.Int64{}
 	last.Store(time.Now().UnixNano())
 	reader := bufio.NewReaderSize(captureOut, 1024)
@@ -301,6 +306,9 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 			}
 			_ = c.SetReadDeadline(time.Time{})
 			b.Received.Add(1)
+			now := time.Now().UnixNano()
+			lastUplinkAt.Store(now)
+			lastAudioAt.Store(now)
 			var peak int64
 			for i := 0; i+1 < len(frame); i += 2 {
 				v := int64(int16(binary.LittleEndian.Uint16(frame[i:])))
@@ -335,6 +343,7 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 				}
 				return
 			}
+			applyDownlinkAttenuation(frame, downGain)
 			b.DownlinkLimited.Add(limitDownlink(frame))
 			c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			if e := writeFull(c, frame); e != nil {
@@ -343,6 +352,7 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 			}
 			last.Store(time.Now().UnixNano())
 			b.TX.Add(1)
+			lastAudioAt.Store(time.Now().UnixNano())
 		}
 	}()
 

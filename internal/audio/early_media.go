@@ -7,7 +7,6 @@ import (
 	"io"
 	"log"
 	"math"
-	"os"
 	"os/exec"
 	"strconv"
 	"sync"
@@ -56,7 +55,7 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 	// QDC507/UAC 路径：拨号前守护已经预热（采集早在振铃前就打开，媒体通路已建立）。
 	// 早媒体直接接管这份预热——重新开采集会拿到未初始化的音源（高频杂音）。
 	if qdc507Profile() {
-		if preOut, preIn, _, _, preCleanup, warm := TakeQDC507Prewarm(); warm && preOut != nil {
+		if preOut, preIn, preCleanup, warm := takeEarlyPrewarm(1500 * time.Millisecond); warm && preOut != nil {
 			stopFeed := make(chan struct{})
 			go func() {
 				ticker := time.NewTicker(20 * time.Millisecond)
@@ -75,7 +74,7 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 					}
 				}
 			}()
-			gain, gainDB := earlyDownlinkGain()
+			gain, gainDB := downlinkAttenuation()
 			log.Printf("[early] reuse prewarmed capture (downlink %s dB)", gainDB)
 			release := func() {
 				b.busy.Store(false)
@@ -226,6 +225,25 @@ func startMU300EarlyCapture(ctx context.Context) (io.ReadCloser, func(), error) 
 	return reader, func() { _ = capture.Wait(); stop() }, nil
 }
 
+// takeEarlyPrewarm 在早媒体打开时等一小段预热再决定是否兜底。
+// App 建立早媒体往往只比守护触发预热早几百毫秒，直接判定「没有预热」会退化成本地
+// 回铃音（用户明确不要本地音）。预热一就绪立即接管，不增加任何缓冲或播放延迟。
+func takeEarlyPrewarm(timeout time.Duration) (io.ReadCloser, io.WriteCloser, func(), bool) {
+	if out, in, _, _, cleanup, ok := TakeQDC507Prewarm(); ok && out != nil {
+		return out, in, cleanup, true
+	}
+	started := time.Now()
+	deadline := started.Add(timeout)
+	for time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		if out, in, _, _, cleanup, ok := TakeQDC507Prewarm(); ok && out != nil {
+			log.Printf("[early] prewarm ready after %s wait", time.Since(started).Round(10*time.Millisecond))
+			return out, in, cleanup, true
+		}
+	}
+	return nil, nil, nil, false
+}
+
 // prewarmEarlyStream 复用拨号前预热的管道：读采集、喂静音保持通路。
 type prewarmEarlyStream struct {
 	io.ReadCloser
@@ -247,34 +265,10 @@ type prewarmEarlyStream struct {
 func (s *prewarmEarlyStream) Read(p []byte) (int, error) {
 	n, err := s.ReadCloser.Read(p)
 	if n > 0 && s.bridge != nil {
-		applyEarlyDownlinkGain(p[:n], s.gain, s.bridge)
+		applyDownlinkAttenuation(p[:n], s.gain)
+		s.bridge.DownlinkLimited.Add(limitDownlink(p[:n]))
 	}
 	return n, err
-}
-
-func applyEarlyDownlinkGain(frame []byte, gain float64, b *Bridge) {
-	for i := 0; i+1 < len(frame); i += 2 {
-		v := math.Round(float64(int16(binary.LittleEndian.Uint16(frame[i:]))) * gain)
-		if v > 32767 {
-			v = 32767
-		} else if v < -32768 {
-			v = -32768
-		}
-		binary.LittleEndian.PutUint16(frame[i:], uint16(int16(v)))
-	}
-	b.DownlinkLimited.Add(limitDownlink(frame))
-}
-
-// earlyDownlinkGain 返回早媒体下行的固定衰减倍数，默认 -12 dB。
-// 可用 AIRSIM_EARLY_GAIN_DB 临时调整（-40..0），方便实机校准音量。
-func earlyDownlinkGain() (float64, string) {
-	db := -12.0
-	if v := os.Getenv("AIRSIM_EARLY_GAIN_DB"); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= -40 && f <= 0 {
-			db = f
-		}
-	}
-	return math.Pow(10, db/20), strconv.FormatFloat(db, 'f', 1, 64)
 }
 
 func (s *prewarmEarlyStream) Close() error {
