@@ -104,6 +104,7 @@ function recordingsCard() {
 				} }, '删除')])
 			]);
 		});
+		body.appendChild(E('p', { 'class': 'as-caption as-scroll-hint' }, '左右滑动表格可查看大小、试听、下载和删除。'));
 		body.appendChild(E('div', { 'class': 'as-table-scroll' }, [E('table', { 'class': 'as-table', style: 'width:100%' }, [
 			E('thead', {}, [E('tr', {}, [E('th', {}, ''), E('th', {}, '时间'), E('th', {}, '方向'), E('th', {}, '号码'), E('th', {}, '大小'), E('th', {}, '试听'), E('th', {}, '下载'), E('th', {}, '删除')])]),
 			E('tbody', {}, rows)

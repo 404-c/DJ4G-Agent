@@ -31,7 +31,7 @@ which atcmd qmicli sms 2>/dev/null
 本仓库在 [Releases](https://github.com/404-c/DJ4G-Agent/releases) 发布 ipk（arm64）：
 
 ```sh
-wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.2-r13_aarch64_cortex-a53.ipk
+wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.2-r14_aarch64_cortex-a53.ipk
 opkg install /tmp/dj4g-agent.ipk
 ```
 
@@ -265,6 +265,8 @@ location ^~ /airsim-recordings/ {
     expires -1;
 }
 ```
+
+参考文件：`packaging/device/nginx/airsim-recordings.locations`。
 
 LuCI 页面会自动选择播放地址：局域网 HTTP 用 `http://192.168.31.1:8790`，
 HTTPS（外网 8443/443）用同源 `/airsim-recordings`，token 仍由 agent 校验。
