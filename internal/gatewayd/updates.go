@@ -533,13 +533,24 @@ func installUpdate(data, tag string) error {
 		for _, f := range []struct {
 			name  string
 			limit int64
-		}{{"SHA256SUMS", 65536}, {name, 64 << 20}} {
+		}{{"SHA256SUMS", 65536}, {"SHA256SUMS.sig", 1024}, {name, 64 << 20}} {
 			if e = downloadUpdate(ctx, base+f.name, filepath.Join(work, f.name), f.limit); e != nil {
 				return e
 			}
 		}
 		manifest, e := os.ReadFile(filepath.Join(work, "SHA256SUMS"))
 		if e != nil {
+			return e
+		}
+		signature, e := os.ReadFile(filepath.Join(work, "SHA256SUMS.sig"))
+		if e != nil {
+			return errors.New("Release 缺少签名文件，拒绝安装")
+		}
+		pub, e := updateVerifyKey()
+		if e != nil {
+			return e
+		}
+		if e = verifyUpdateManifest(pub, manifest, signature); e != nil {
 			return e
 		}
 		want, e := checksumFor(manifest, name)
