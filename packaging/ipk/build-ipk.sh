@@ -4,7 +4,7 @@
 # 用法：
 #   packaging/ipk/build-ipk.sh
 # 可选环境变量：
-#   VERSION=0.1.2-r8            包版本
+#   VERSION=0.1.2-r9            包版本
 #   ARCH_PKG=aarch64_cortex-a53 包的 Architecture 字段
 #   GOARCH=arm64                交叉编译目标
 #   BINARY=/path/to/DJ4G-Agent  用现成二进制，跳过编译
@@ -14,7 +14,7 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-VERSION=${VERSION:-0.1.2-r8}
+VERSION=${VERSION:-0.1.2-r9}
 ARCH_PKG=${ARCH_PKG:-aarch64_cortex-a53}
 GOARCH=${GOARCH:-arm64}
 OUT=${OUT:-$ROOT/dist}
@@ -36,7 +36,7 @@ else
 	mkdir -p "$STAGE/usr/bin"
 	( cd "$ROOT" && GOOS=linux GOARCH="$GOARCH" CGO_ENABLED=0 \
 		go build -mod=vendor -trimpath -buildvcs=false \
-			-ldflags "-s -w -X airsim.local/dj4g/internal/gatewayd.version=$VERSION" \
+			-ldflags "-s -w -X airsim.local/dj4g/internal/gatewayd.version=$VERSION -X airsim.local/dj4g/internal/cloudagent.productVersion=$VERSION" \
 			-o "$STAGE/usr/bin/DJ4G-Agent" ./cmd/airsim-integrated )
 fi
 chmod 755 "$STAGE/usr/bin/DJ4G-Agent"

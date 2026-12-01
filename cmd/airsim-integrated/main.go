@@ -18,6 +18,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"airsim.local/dj4g/internal/cloudagent"
 	"airsim.local/dj4g/internal/gatewayd"
@@ -55,24 +56,36 @@ func main() {
 		VoiceListen: "127.0.0.1:8575",
 		Phone:       envOr("AIRSIM_PHONE", ""),
 	}
-	go runAgent(c)
-	go runRecorder()
-	go runShimStub()
-	go runFront()
+	go supervise("agent", func() { runAgent(c) })
+	go supervise("recorder", runRecorder)
+	go supervise("shim", runShimStub)
+	go supervise("front", runFront)
 	if relayEnabled() {
-		go runRelay()
+		go supervise("relay", runRelay)
 	} else {
 		log.Printf("relay disabled (no push registration/relay config, or no certificate)")
 	}
-	go runCloudMedia()
+	go supervise("cloudmedia", runCloudMedia)
 	// 来电推送只保留设备端 call_push.go 这一条：云端 agent 从 Android 侧
 	// 再推一次会带来第二个 call_uuid，App 的 CallKit 上报随之报 2/4/5。
 	cloudagent.DisableCallPush()
-	go cloudagent.Run()
-	go runGuard()
-	go runRecordingRetention()
-	go runRecordingsServer()
+	go supervise("cloudagent", cloudagent.Run)
+	go supervise("guard", runGuard)
+	go supervise("retention", runRecordingRetention)
+	go supervise("recordings", runRecordingsServer)
 	gatewayd.Run(os.Args[1:])
+}
+
+// supervise 给长驻 goroutine 加 panic 隔离：单个子系统 panic 不再带走整通
+// 电话/短信服务，记录后 2 秒重启该子系统。
+func supervise(name string, fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("supervisor: %s panic: %v；2s 后重启", name, r)
+			time.AfterFunc(2*time.Second, func() { go supervise(name, fn) })
+		}
+	}()
+	fn()
 }
 
 // envOr 返回环境变量值，未设置时用默认值（模组重启后 ttyUSB 编号可能变化）。

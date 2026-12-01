@@ -202,7 +202,7 @@ func (a *agent) debugStatus(response http.ResponseWriter, request *http.Request)
 			"max_stored_bytes": debugMaxStoredBytes,
 		},
 		"agent": map[string]any{
-			"version": agentVersion, "uptime_seconds": int(time.Since(a.started).Seconds()),
+			"version": agentVersion, "product_version": productVersion, "uptime_seconds": int(time.Since(a.started).Seconds()),
 			"goroutines": runtime.NumGoroutine(), "heap_bytes": memory.HeapAlloc,
 			"memory_limit_bytes": agentMemoryLimitBytes, "gc_percent": agentGCPercent,
 		},

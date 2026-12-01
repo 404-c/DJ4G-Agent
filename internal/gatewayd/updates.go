@@ -23,7 +23,7 @@ import (
 const updateInterval = 6 * time.Hour
 
 // 本机管理接口：服务停止时不可达，正是允许安装的状态。
-const serviceStatusURL = "http://127.0.0.1:7581/status"
+var serviceStatusURL = "http://127.0.0.1:7581/status"
 
 type updatePolicy struct {
 	Automatic bool `json:"automatic"`
@@ -579,7 +579,11 @@ func installUpdate(data, tag string) error {
 		pkg := filepath.Join(work, name)
 		// 集成版服务与更新接口同进程：先停服务释放运行期共享锁，再拿独占锁安装。
 		// 工作进程已 Setsid，停服务不会终止它。
-		set("verifying", "正在停止电话服务，准备安装新版本")
+		set("verifying", "正在备份当前版本并停止电话服务")
+		prev, be := backupCurrentBinary(data)
+		if be != nil {
+			return errors.New("无法备份当前版本，更新已取消：" + be.Error())
+		}
 		stopServiceForUpdate(ctx)
 		guard, e := acquireManagementLockWait(ctx, data)
 		if e != nil {
@@ -587,10 +591,22 @@ func installUpdate(data, tag string) error {
 		}
 		applyErr := applyUpdatePackage(ctx, runUpdateCommand, func() error { return updatePreflight(ctx) }, set, pkg, tag)
 		guard.Close()
-		// 安装失败也必须把电话服务拉回来：worker 在安装前已主动停服，若这里直接
-		// 返回错误，设备会停在“无电话服务”的状态直到人工处理。
+		// 安装失败也必须把电话服务拉回来；若新版本装完起不来，则回滚到升级前的
+		// 二进制（备份在 <data>/DJ4G-Agent.prev）。
 		startServiceAfterUpdate(ctx)
-		return applyErr
+		if applyErr != nil {
+			if rb := restorePreviousBinary(data, prev, ctx); rb != nil {
+				return fmt.Errorf("%v；自动回滚失败：%v", applyErr, rb)
+			}
+			return fmt.Errorf("%v（已回滚到上一版）", applyErr)
+		}
+		if e := waitServiceVersion(ctx, strings.TrimPrefix(tag, "v"), 25*time.Second); e != nil {
+			if rb := restorePreviousBinary(data, prev, ctx); rb != nil {
+				return fmt.Errorf("%v；自动回滚失败：%v", e, rb)
+			}
+			return fmt.Errorf("%v（已回滚到上一版）", e)
+		}
+		return nil
 	}()
 	if e != nil {
 		set("failed", e.Error())
@@ -634,4 +650,113 @@ func updateManagement(action, data string) any {
 		return map[string]any{"error": fmt.Sprint(err)}
 	}
 	return result
+}
+
+const integratedBinaryPath = "/usr/bin/DJ4G-Agent"
+
+// backupCurrentBinary 在停服务前把当前二进制复制到 <data>/DJ4G-Agent.prev，
+// 供安装/启动失败时回滚。
+func backupCurrentBinary(data string) (string, error) {
+	src, e := os.Open(integratedBinaryPath)
+	if e != nil {
+		return "", e
+	}
+	defer src.Close()
+	dst := filepath.Join(data, "DJ4G-Agent.prev")
+	tmp := dst + ".tmp"
+	out, e := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0700)
+	if e != nil {
+		return "", e
+	}
+	if _, e = io.Copy(out, src); e != nil {
+		out.Close()
+		os.Remove(tmp)
+		return "", e
+	}
+	if e = out.Sync(); e != nil {
+		out.Close()
+		os.Remove(tmp)
+		return "", e
+	}
+	if e = out.Close(); e != nil {
+		os.Remove(tmp)
+		return "", e
+	}
+	if e = os.Rename(tmp, dst); e != nil {
+		return "", e
+	}
+	return dst, nil
+}
+
+// restorePreviousBinary 用备份覆盖 /usr/bin 并重启服务；写临时文件再 rename，
+// 避免覆盖正在执行的二进制出现 ETXTBSY。
+func restorePreviousBinary(data, prev string, ctx context.Context) error {
+	src, e := os.Open(prev)
+	if e != nil {
+		return e
+	}
+	defer src.Close()
+	tmp := integratedBinaryPath + ".restore"
+	out, e := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0755)
+	if e != nil {
+		return e
+	}
+	if _, e = io.Copy(out, src); e != nil {
+		out.Close()
+		os.Remove(tmp)
+		return e
+	}
+	if e = out.Sync(); e != nil {
+		out.Close()
+		os.Remove(tmp)
+		return e
+	}
+	if e = out.Close(); e != nil {
+		os.Remove(tmp)
+		return e
+	}
+	if e = os.Chmod(tmp, 0755); e != nil {
+		os.Remove(tmp)
+		return e
+	}
+	if e = os.Rename(tmp, integratedBinaryPath); e != nil {
+		os.Remove(tmp)
+		return e
+	}
+	_, _ = runUpdateCommand(ctx, "/etc/init.d/DJ4G-Agent", "restart")
+	return nil
+}
+
+// waitServiceVersion 等待管理接口报告目标版本，用于安装后的健康检查。
+func waitServiceVersion(ctx context.Context, want string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	var last string
+	for time.Now().Before(deadline) {
+		req, e := http.NewRequestWithContext(ctx, "GET", serviceStatusURL, nil)
+		if e == nil {
+			client := &http.Client{Timeout: 3 * time.Second}
+			if resp, e := client.Do(req); e == nil {
+				var s struct {
+					Version string `json:"version"`
+				}
+				b, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
+				resp.Body.Close()
+				if json.Unmarshal(b, &s) == nil && s.Version != "" {
+					last = s.Version
+					if s.Version == want {
+						return nil
+					}
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	if last == "" {
+		return errors.New("新版本启动后管理接口不可达")
+	}
+	return fmt.Errorf("新版本启动后版本为 %s，期望 %s", last, want)
 }
