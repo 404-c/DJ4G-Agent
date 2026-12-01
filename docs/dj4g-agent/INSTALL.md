@@ -31,7 +31,7 @@ which atcmd qmicli sms 2>/dev/null
 本仓库在 [Releases](https://github.com/404-c/DJ4G-Agent/releases) 发布 ipk（arm64）：
 
 ```sh
-wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.2-r11_aarch64_cortex-a53.ipk
+wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.2-r12_aarch64_cortex-a53.ipk
 opkg install /tmp/dj4g-agent.ipk
 ```
 
@@ -237,7 +237,11 @@ LuCI「维护与更新」页也提供「运行模式」卡片（切换前会确�
 
 - 暂停/恢复两边的路由看门狗 cron（`airsim-ensure-voice-route.sh` ↔
   `suixinghao/ensure-voice-route.sh`），避免互相重建路由；
-- 调整 init 的 enable/disable，使重启后保持当前模式；
+- **切换 USB 音频驱动归属**：随行号原生音频助手直接 claim USB 音频接口，AirSIM 用
+  内核 `snd-usb-audio` + ALSA；切随行号时 unbind 接口 `1-1.2:1.6/1.7/1.8`，切回
+  AirSIM 时 bind 回来并等 ALSA 声卡出现；
+- 调整 init 的 enable/disable，使重启后保持当前模式；开机由 `/etc/init.d/airsim-mode-boot`
+  按上次模式恢复 USB 音频归属；
 - 目标模式起不来时自动回滚到切换前的模式。
 
 随行号模式需要设备上已有原厂组件（`/etc/init.d/hideck-native`、

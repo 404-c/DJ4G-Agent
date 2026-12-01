@@ -1,0 +1,23 @@
+#!/bin/sh /etc/rc.common
+# 开机按上次运行模式恢复 USB 音频归属：
+#   airsim      → snd-usb-audio 绑定接口（ALSA 声卡）
+#   suixinghao  → 解绑，交给随行号原生音频助手直连
+START=05
+STOP=99
+
+boot() {
+	mode=$(cat /opt/airsim/data/run-mode 2>/dev/null)
+	drv=/sys/bus/usb/drivers/snd-usb-audio
+	[ -d "$drv" ] || return 0
+	ifaces="1-1.2:1.6 1-1.2:1.7 1-1.2:1.8"
+	case "$mode" in
+	suixinghao)
+		for i in $ifaces; do echo "$i" > "$drv/unbind" 2>/dev/null; done
+		;;
+	airsim|"")
+		pkill -f "suixinghao/native/usb-audio/pcm" 2>/dev/null
+		sleep 1
+		for i in $ifaces; do echo "$i" > "$drv/bind" 2>/dev/null; done
+		;;
+	esac
+}

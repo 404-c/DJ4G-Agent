@@ -27,6 +27,8 @@ VENDOR_ROUTE=/root/suixinghao/native/scripts/module-route.sh
 VENDOR_ASSETS=/root/suixinghao/native/assets
 VENDOR_DATA=/root/suixinghao/data
 VENDOR_PORTS="7575 7581"
+USB_AUDIO_DRV=/sys/bus/usb/drivers/snd-usb-audio
+USB_AUDIO_IFACES="1-1.2:1.6 1-1.2:1.7 1-1.2:1.8"
 
 log() {
 	logger -t airsim-mode "$*" 2>/dev/null
@@ -131,6 +133,46 @@ resume_airsim_jobs() {
 	/etc/init.d/cron restart >/dev/null 2>&1 || true
 }
 
+# 随行号原生音频助手直接 claim USB 音频接口，AirSIM 则用内核 snd-usb-audio +
+# ALSA，两者互斥：切随行号要 unbind 内核驱动，切回 AirSIM 要 rebind。
+usb_audio_unbind() {
+	[ -d "$USB_AUDIO_DRV" ] || return 0
+	for i in $USB_AUDIO_IFACES; do
+		echo "$i" > "$USB_AUDIO_DRV/unbind" 2>/dev/null
+	done
+	sleep 1
+	log "USB 音频已 unbind（交给随行号直连）"
+}
+
+usb_audio_bind() {
+	[ -d "$USB_AUDIO_DRV" ] || return 0
+	pkill -f "suixinghao/native/usb-audio/pcm" 2>/dev/null
+	sleep 1
+	n=0
+	while [ "$n" -lt 10 ]; do
+		missing=0
+		for i in $USB_AUDIO_IFACES; do
+			[ -e "$USB_AUDIO_DRV/$i" ] || missing=1
+			echo "$i" > "$USB_AUDIO_DRV/bind" 2>/dev/null
+			[ -e "$USB_AUDIO_DRV/$i" ] || missing=1
+		done
+		[ "$missing" = 0 ] && break
+		sleep 1
+		n=$((n + 1))
+	done
+	n=0
+	while [ "$n" -lt 10 ]; do
+		if aplay -l 2>/dev/null | grep -q "Baiwang"; then
+			log "USB 音频已 bind 回内核（ALSA 声卡就绪）"
+			return 0
+		fi
+		sleep 1
+		n=$((n + 1))
+	done
+	log "ALSA 声卡未在预期内恢复"
+	return 1
+}
+
 switch_to_airsim() {
 	[ -x "$AGENT_INIT" ] || { log "缺少 $AGENT_INIT，无法切到 AirSIM"; return 1; }
 	log "切换: 停止随行号后端"
@@ -138,6 +180,7 @@ switch_to_airsim() {
 	[ -x "$HIDECK_INIT" ] && "$HIDECK_INIT" stop >/dev/null 2>&1
 	kill_stale_voiceweb
 	vendor_route stop
+	usb_audio_bind || return 1
 	[ -x "$VOICEWEB_INIT" ] && "$VOICEWEB_INIT" disable >/dev/null 2>&1
 	[ -x "$HIDECK_INIT" ] && "$HIDECK_INIT" disable >/dev/null 2>&1
 	resume_airsim_jobs
@@ -163,6 +206,7 @@ switch_to_suixinghao() {
 	log "切换: 停止 AirSIM 后端"
 	"$AGENT_INIT" stop >/dev/null 2>&1
 	airsim_route stop
+	usb_audio_unbind
 	pause_airsim_jobs
 	"$AGENT_INIT" disable >/dev/null 2>&1
 	"$HIDECK_INIT" enable >/dev/null 2>&1
