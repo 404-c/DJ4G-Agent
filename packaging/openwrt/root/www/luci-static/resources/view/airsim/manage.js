@@ -215,9 +215,15 @@ return baseclass.extend({
    ui.card('运行状态与保存',[relay,runtime,E('hr',{}),E('p',{'class':'as-caption'},'先在概览关闭服务，保存后再手动启动。'),buttons.save,feedback])
   ],E('span',{'class':'as-version'},'v'+config.version));
   if(section==='maintenance')return {
-   update:ui.card('版本',[E('p',{},'当前安装：'+config.version),E('p',{'class':'as-caption'},'本部署不支持在线检查或安装更新；升级请走刷机或手工替换流程。')]),
+   update:ui.card('插件更新',[
+    E('p',{},'当前安装：'+config.version),
+    appearance.switchField('自动检查更新（每 6 小时）',automatic),
+    appearance.switchField('包含开发预览版',previews),
+    E('p',{'class':'as-caption'},'检查 404-c/DJ4G-Agent 的 Release；安装会先停止电话服务，确认无通话/音频后进行，校验 SHA-256、版本与架构后自动拉起服务。'),
+    buttons.updates,updateResult,buttons.install,confirmation,jobResult,updateLink
+   ]),
    diagnostics:ui.card('诊断导出',[E('p',{'class':'as-caption'},'仅导出脱敏状态，不含号码、短信、密钥或音频。'),buttons.diagnostics,feedback]),
-   version:ui.card('版本说明',[E('p',{},'当前安装：'+config.version),E('p',{'class':'as-caption'},'R25 开发预览。新增音量、设备管理与内核选择；新硬件和内核支持以实际验收记录为准。')])
+   version:ui.card('版本说明',[E('p',{},'当前安装：'+config.version),E('p',{'class':'as-caption'},'更新通道：404-c/DJ4G-Agent（ipk + SHA256SUMS）。升级不会清除配对、短信、录音或 /etc/airsim 配置。')])
   };
   return root;
  },

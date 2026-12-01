@@ -50,7 +50,7 @@ test('shared controllers cannot auto-mount as competing LuCI views',()=>{
 test('menu pages expose matching views and stay on read-only RPCs',async()=>{
  const menu=JSON.parse(readFileSync(new URL('../packaging/openwrt/root/usr/share/luci/menu.d/luci-app-airsim.json',import.meta.url),'utf8'));
  const views=Object.entries(menu).filter(([,v])=>v.action&&v.action.type==='view').map(([k,v])=>[k.split('/').at(-1),v.action.path.replace(/^airsim\//,'')]);
- assert.deepEqual(views.map(v=>v[0]),['overview','messages','connect','clients']);
+ assert.deepEqual(views.map(v=>v[0]),['overview','messages','connect','clients','maintenance']);
  for(const [route,view] of views){
   const h=harness(),page=h.load('view.airsim.'+view);
   const root=page.render(page.load?await page.load():undefined);await tick();

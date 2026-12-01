@@ -15,7 +15,7 @@ return view.extend({
 			E('div', { 'class': 'as-row' }, [E('dt', {}, '模式'), E('dd', {}, String(s.mode || '未知'))]),
 			E('div', { 'class': 'as-row' }, [E('dt', {}, '端口'), E('dd', {}, '配对 ' + (s.pairing_port || '-') + ' / 控制 ' + (s.control_port || '-') + ' / PCM ' + (s.pcm_port || '-'))]),
 			E('div', { 'class': 'as-row' }, [E('dt', {}, '局域网地址'), E('dd', {}, String(s.lan_ip || '-'))]),
-			E('p', { 'class': 'as-caption' }, '升级与内核切换请走刷机或手工替换流程；本页只读展示与导出。')
+			E('p', { 'class': 'as-caption' }, '在线更新会短暂停止电话服务；本页其余信息只读展示与导出。')
 		]);
 		return ui.page('maintenance', '诊断与版本。', '导出脱敏诊断、查看当前版本与运行信息。', [
 			m.diagnostics, m.update, info
