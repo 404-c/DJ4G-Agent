@@ -1,6 +1,7 @@
 package main
 
 import (
+	"airsim.local/dj4g/internal/cloudagent"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -439,9 +440,25 @@ func cloudRelayCommandsEnabled() bool {
 	return *v.CloudEnabled
 }
 
+func relayLocalModeBlocked() bool {
+	return cloudagent.LocalModeBlocked(envOr("AIRSIM_DATA_DIR", "/opt/airsim/data"))
+}
+
 func fastCommandPoller(logger *log.Logger) {
 	client := &http.Client{Timeout: 8 * time.Second}
+	localModeLogged := false
 	for {
+		// 本地模式配对后云端命令通道应完全静默：不拉命令、不把旧云端注册
+		// 继续当成用户意图。状态变化只在切换时打印一次，避免刷日志。
+		if relayLocalModeBlocked() {
+			if !localModeLogged {
+				logger.Printf("fast poll: local mode blocked, cloud polling disabled")
+				localModeLogged = true
+			}
+			time.Sleep(5 * time.Second)
+			continue
+		}
+		localModeLogged = false
 		if !cloudRelayCommandsEnabled() {
 			time.Sleep(5 * time.Second)
 			continue
@@ -462,7 +479,7 @@ func fastCommandPoller(logger *log.Logger) {
 		}
 		agentID := push.AgentID
 		if agentID == "" {
-			agentID = "mu300-kHoOhtmKQ3kifVRLt_WC3A"
+			agentID = localAgentID
 		}
 		body, _ := json.Marshal(map[string]string{
 			"device_id": push.DeviceID, "device_secret": push.DeviceSecret, "agent_id": agentID,
@@ -1005,7 +1022,19 @@ func writeCloudMediaCreds(callID, callUUID, secret, direction string, logger *lo
 // 连接参数与 cloud-agent 相同：Authorization: Bearer <device_secret>，路径带 agent_id。
 func commandSocketLoop(logger *log.Logger) {
 	backoff := 3 * time.Second
+	localModeLogged := false
 	for {
+		// 本地模式配对后不再向云端拨 WebSocket；解除本地模式的配对准许
+		// 在下一个循环周期恢复连接。
+		if relayLocalModeBlocked() {
+			if !localModeLogged {
+				logger.Printf("command ws: local mode blocked, cloud connect disabled")
+				localModeLogged = true
+			}
+			time.Sleep(5 * time.Second)
+			continue
+		}
+		localModeLogged = false
 		if !cloudRelayCommandsEnabled() {
 			time.Sleep(5 * time.Second)
 			continue
@@ -1022,14 +1051,21 @@ func commandSocketLoop(logger *log.Logger) {
 		}
 		agentID := push.AgentID
 		if agentID == "" {
-			agentID = "mu300-kHoOhtmKQ3kifVRLt_WC3A"
+			agentID = localAgentID
 		}
-		url := deviceRelayWSBaseURL() + "/v2/devices/" + url.PathEscape(push.DeviceID) +
+		target := deviceRelayWSBaseURL() + "/v2/devices/" + url.PathEscape(push.DeviceID) +
 			"/commands/connect?agent_id=" + url.QueryEscape(agentID)
 		h := http.Header{}
 		h.Set("Authorization", "Bearer "+push.DeviceSecret)
 		dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
-		conn, _, err := dialer.Dial(url, h)
+		// 双 WAN/Tailscale 场景下把命令 WS 的 TCP 出口固定到默认路由的 WAN
+		// 接口，避免出口漂移；目标本身在私网/Tailscale/CGNAT 时不绑定。
+		if relayBindAllowed(target) {
+			netDialer := &net.Dialer{Timeout: 10 * time.Second}
+			configureRelayDialer(netDialer)
+			dialer.NetDialContext = netDialer.DialContext
+		}
+		conn, _, err := dialer.Dial(target, h)
 		if err != nil {
 			logger.Printf("command ws: dial failed: %v (retry %s)", err, backoff)
 			time.Sleep(backoff)

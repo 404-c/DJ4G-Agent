@@ -96,9 +96,9 @@ func TestDiagnosticAllowlistNeverExportsPrivateFields(t *testing.T) {
 func TestUpdateSelection(t *testing.T) {
 	var releases []githubRelease
 	if e := json.Unmarshal([]byte(`[
-	 {"tag_name":"v0.1.0-r9","assets":[{"name":"luci-app-airsim-0.1.0-r9.apk"}]},
-	 {"tag_name":"v0.1.0-r13","prerelease":true,"assets":[{"name":"luci-app-airsim-0.1.0-r13.apk"}]},
-	 {"tag_name":"v0.1.0-r20","draft":true,"assets":[{"name":"luci-app-airsim-0.1.0-r20.apk"}]},
+	 {"tag_name":"v0.1.0-r9","assets":[{"name":"dj4g-agent_0.1.0-r9_aarch64_cortex-a53.ipk"}]},
+	 {"tag_name":"v0.1.0-r13","prerelease":true,"assets":[{"name":"dj4g-agent_0.1.0-r13_aarch64_cortex-a53.ipk"}]},
+	 {"tag_name":"v0.1.0-r20","draft":true,"assets":[{"name":"dj4g-agent_0.1.0-r20_aarch64_cortex-a53.ipk"}]},
 	 {"tag_name":"v9.0.0-r1","assets":[]},
 	 {"tag_name":"<script>alert(1)</script>","assets":[]}
 	]`), &releases); e != nil {

@@ -8,7 +8,7 @@ import (
 // App 对“本机呈现”的来电会发 local:<base64(agent)>:<gen>:<uuid>，
 // 设备端 resolve 必须能认出来（否则 409 → App 再上报 CallKit → error 2）。
 func TestParseLocalPresentationCallID(t *testing.T) {
-	agent := "mu300-kHoOhtmKQ3kifVRLt_WC3A"
+	agent := "mu300-fixture-agent"
 	presentation := "local:" + base64.StdEncoding.EncodeToString([]byte(agent)) +
 		":11:5B698EC1-0759-475C-B492-DBD39D56D333"
 	got, ok := parseLocalPresentationCallID(presentation)

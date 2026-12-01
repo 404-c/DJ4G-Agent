@@ -4,20 +4,43 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"os"
 	"runtime"
 	runtimedebug "runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	agentMemoryLimitBytes  = 20 << 20
-	agentGCPercent         = 50
-	defaultNormalRequests  = 4
-	defaultControlRequests = 4
-	defaultLongPolls       = 2
+	// 集成版单进程同时跑电话/音频/录音/Relay/云端 agent，实测 heap 4.4MB /
+	// RSS 21.7MB。20MB 上限会把正常波动误判成内存压力并触发频繁 GC，
+	// 默认放宽到 64MB，仍由 AIRSIM_MEMORY_LIMIT_MB 按设备内存覆盖。
+	defaultAgentMemoryLimitBytes = 64 << 20
+	agentGCPercent               = 50
+	defaultNormalRequests        = 4
+	defaultControlRequests       = 4
+	defaultLongPolls             = 2
 )
+
+// agentMemoryLimitBytes 在包初始化时读取一次环境变量覆盖，启动后保持稳定，
+// 便于 configureRuntimeStability、监控日志和调试接口使用同一个值。
+var agentMemoryLimitBytes = agentMemoryLimitFromEnvironment(os.Getenv)
+
+// agentMemoryLimitFromEnvironment 解析 AIRSIM_MEMORY_LIMIT_MB；缺省、非法或
+// 超出 8..4096MB 的值回退默认上限，避免错误配置把 Runtime 逼进 GC 抖动。
+func agentMemoryLimitFromEnvironment(getenv func(string) string) int64 {
+	raw := strings.TrimSpace(getenv("AIRSIM_MEMORY_LIMIT_MB"))
+	if raw == "" {
+		return defaultAgentMemoryLimitBytes
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value < 8 || value > 4096 {
+		return defaultAgentMemoryLimitBytes
+	}
+	return value << 20
+}
 
 type requestClass uint8
 
@@ -132,8 +155,12 @@ func startRuntimeMonitor(logger *log.Logger) {
 		var memory runtime.MemStats
 		runtime.ReadMemStats(&memory)
 		goroutines := runtime.NumGoroutine()
-		if memory.HeapAlloc >= 16<<20 || goroutines >= 256 {
-			logger.Printf("运行压力告警 goroutines=%d heap=%d limit=%d，主动回收", goroutines, memory.HeapAlloc, agentMemoryLimitBytes)
+		// 告警阈值跟随内存上限（默认 64MB → 32MB），不再写死 16MB：
+		// 上限调高后 16MB 会在正常负载下误报并触发多余 GC。
+		pressureThreshold := agentMemoryLimitBytes / 2
+		if memory.HeapAlloc >= uint64(pressureThreshold) || goroutines >= 256 {
+			logger.Printf("运行压力告警 goroutines=%d heap=%d threshold=%d limit=%d，主动回收",
+				goroutines, memory.HeapAlloc, pressureThreshold, agentMemoryLimitBytes)
 			runtime.GC()
 		}
 	}
