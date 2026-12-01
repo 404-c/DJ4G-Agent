@@ -68,6 +68,8 @@ ssh root@192.168.31.1 'curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1
 cd /Users/xocen/DJ4G-Agent
 make push ROUTER=root@192.168.31.1 ROUTER_PASS='***'   # 改代码后：构建→更新设备→重启→查 status（复用单连接）
 ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/push-binary.sh   # 同上，不经 make
+scripts/install-ssh-config.sh                # 手敲 ssh 也复用连接（之后 `ssh dj4g`）
+ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/ssh-shell.sh   # 交互 shell（复用连接）
 make deploy ROUTER=... GEN_CERT_CN=...                 # 空设备完整部署（二进制+助手+init）
 make ipk VERSION=0.1.2-r8                              # 打 ipk
 make release VERSION=0.1.2-r8                          # 打 tag，CI 自动发 Release

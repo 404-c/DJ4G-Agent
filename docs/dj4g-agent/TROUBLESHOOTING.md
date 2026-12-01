@@ -59,7 +59,9 @@ sed -i 's#https://airsim.example.com:19446#https://<你的域名>:19446#g' /opt/
 
 - 用仓库脚本（`make push` / `scripts/deploy-dj4g.sh` / `scripts/audio-quality.sh` / `scripts/push-binary.sh`）：
   它们通过 `scripts/ssh-lib.sh` 复用**一条** SSH 连接（ControlMaster + ControlPersist=180），不会触发；
-- 手敲 ssh：加 `-o ControlMaster=auto -o ControlPath=/tmp/.dj4g-ssh.$(id -u).sock -o ControlPersist=180` 复用连接；
+- **手敲 ssh 一键复用**：`scripts/install-ssh-config.sh`（写入 `~/.ssh/config` 的 `Host dj4g/192.168.31.1` 块），
+  之后直接 `ssh dj4g`；第一次输密码，180 秒内再次连接复用同一条 TCP，**和仓库脚本共用同一个 master**。
+  交互登录也可用 `ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/ssh-shell.sh`；
 - 已经被限速：等 30~60 秒再试，脚本内部也会指数退避重试（`DJ4G_SSH_TRIES`/`DJ4G_SSH_DELAY` 可调）；
 - 不要并行跑多个各自建连的 ssh/scp 脚本。
 
