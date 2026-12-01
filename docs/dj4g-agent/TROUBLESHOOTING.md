@@ -181,8 +181,8 @@ cp /root/DJ4G-Agent /root/DJ4G-Agent.bak
 
 ## 12. 纯 UAC 模式（实验）
 
-**结论**：已接通通话双向有声；但**接通前提示音（空号/忙音/被挂断）听不到**——QDC507 这版固件只把早期媒体放在厂商内部路由里。
-日常使用请保持默认厂商路由；纯 UAC 只适合“能接通、不需要提示音”的场景（例如没有 adb 的主机）。
+**结论（2026-12-01 复测修正）**：纯 UAC 只有在厂商语音路由（`mavo-pcm-bridge` + `f_audio=1`）已经驻留时才有通话音频；如果按“释放厂商路由”的流程先停掉路由，再以 UAC 启动，App 端会全程听不到对端（`downlink_peak=0`，上行正常），录音只剩噪声底。原因不是早期媒体，也不是主机 ALSA：模组侧 VoLTE PCM 需要 mavo-pcm-bridge 打开 `hw:0,4` 并写入 USB UAC，主机 `hw:CARD=Baiwang` 才有声音（CellBridge 架构文档同结论）。
+日常使用请保持默认厂商路由；**不要把纯 UAC 当作独立后端切换使用**。
 
 `AIRSIM_AUDIO_BACKEND=uac` 的行为：
 
