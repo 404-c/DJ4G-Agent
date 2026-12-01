@@ -25,17 +25,15 @@ say() { printf '\n== %s\n' "$*"; }
 
 fetch() {
     [ -n "${ROUTER:-}" ] || return 1
-    command -v sshpass >/dev/null 2>&1 || { echo "需要 sshpass（或改用密钥）" >&2; exit 1; }
-    export SSHPASS=${ROUTER_PASS:-}
-    SSH="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15"
-    SCP="scp -O -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
-    if [ -n "$SSHPASS" ]; then SSH="sshpass -e $SSH"; SCP="sshpass -e $SCP"; fi
-    base=$($SSH "$ROUTER" 'ls -t /opt/airsim/recordings/*/call-*.wav 2>/dev/null | grep -vE -- "-local\.wav|-remote\.wav" | head -1') || true
+    # 复用单条 SSH 连接，避免高频连接触发设备 dropbear 限速。
+    ROUTER_PASS=${ROUTER_PASS:-} . "$ROOT/scripts/ssh-lib.sh"
+        dj4g_ssh_setup
+    base=$(dj4g_ssh 'ls -t /opt/airsim/recordings/*/call-*.wav 2>/dev/null | grep -vE -- "-local\.wav|-remote\.wav" | head -1') || true
     [ -n "$base" ] || { echo "设备上没有找到通话录音" >&2; exit 1; }
     say "从设备拉取：$base"
-    $SCP "$ROUTER:$base" "$TMP/" 2>/dev/null || true
-    $SCP "$ROUTER:${base%.wav}-local.wav" "$TMP/" 2>/dev/null || true
-    $SCP "$ROUTER:${base%.wav}-remote.wav" "$TMP/" 2>/dev/null || true
+    dj4g_scp "$ROUTER:$base" "$TMP/" 2>/dev/null || true
+    dj4g_scp "$ROUTER:${base%.wav}-local.wav" "$TMP/" 2>/dev/null || true
+    dj4g_scp "$ROUTER:${base%.wav}-remote.wav" "$TMP/" 2>/dev/null || true
     DIR=$TMP
 }
 

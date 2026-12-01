@@ -24,7 +24,10 @@
 
 - 路由器：Xiaomi BE10000（Wi-Fi 7，ipq95xx，iStoreOS/QWRT 25.12.2，内核 5.4.213，aarch64），LAN `192.168.31.1`；
 - 模块：大疆 4G 模块（DJI Cellular，USB product `Baiwang`），模块号码 `+8615568058017`；
-- SSH：`root@192.168.31.1`，**密码不入库**，由项目所有者私下提供；SSH 常限速，失败等 5~20 秒重试；
+- SSH：`root@192.168.31.1`，**密码不入库**，由项目所有者私下提供。
+  设备 dropbear 对**短时间大量新建连接**会短暂限速（表现为 `Connection reset` / `Permission denied`，约 1 分钟后恢复）；
+  仓库脚本已通过 `scripts/ssh-lib.sh` **复用单条 SSH 连接**（ControlMaster/ControlPersist）规避；手敲 ssh 时也建议加
+  `-o ControlMaster=auto -o ControlPath=/tmp/.dj4g-ssh.$(id -u).sock -o ControlPersist=180`；
 - 证书：`/etc/ssl/acme/<域名>.fullchain.crt|.key`、Relay 证书在 `/etc/acme/<域名>_ecc/`；
 - 配对/推送/Relay 凭据：`/opt/airsim/data/`（`vowlan-clients.json`、`push.json` 等，**不要外传**）。
 
@@ -63,7 +66,8 @@ ssh root@192.168.31.1 'curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1
 
 ```sh
 cd /Users/xocen/DJ4G-Agent
-make push ROUTER=root@192.168.31.1 ROUTER_PASS='***'   # 改代码后：构建→更新设备→重启→查 status
+make push ROUTER=root@192.168.31.1 ROUTER_PASS='***'   # 改代码后：构建→更新设备→重启→查 status（复用单连接）
+ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/push-binary.sh   # 同上，不经 make
 make deploy ROUTER=... GEN_CERT_CN=...                 # 空设备完整部署（二进制+助手+init）
 make ipk VERSION=0.1.2-r8                              # 打 ipk
 make release VERSION=0.1.2-r8                          # 打 tag，CI 自动发 Release
