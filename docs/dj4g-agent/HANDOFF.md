@@ -32,7 +32,7 @@
 
 - 设备上通过 opkg 安装了 `dj4g-agent 0.1.0-r1`，服务 `DJ4G-Agent`（procd）运行中，`/usr/bin/DJ4G-Agent`；
 - 之后又用 `make push` 推送过更新构建（当前 md5 `107c8079...`），以设备实际为准；
-- 音频后端：**默认厂商路由**（`AIRSIM_AUDIO_BACKEND` 为空），`/etc/airsim/pcm-gain.conf`：下行 0 dB / **上行 4 dB**；
+- 音频后端：**默认厂商路由**（`AIRSIM_AUDIO_BACKEND` 为空），`/etc/airsim/pcm-gain.conf`：下行 0 dB / **上行 0 dB**（2026-12-01 起；此前 +4 dB 时约 24% 上行样本触发限幅）；
 - TLS：`AIRSIM_TLS_CERT/KEY`、Relay 参数在 `/etc/airsim/agent.env`（conffile，升级保留）；
 - 已验证：来电/去电、早期媒体、双向通话、短信收发与推送（push 202）、录音；
 - 交接前状态检查命令：
