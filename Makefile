@@ -10,11 +10,11 @@
 #   make clean      清理 dist/
 #
 # 设备参数：ROUTER=root@192.168.31.1 [ROUTER_PASS=密码]
-# 包版本：默认 0.1.2-r1（当前已发布）；发新版用 make VERSION=0.1.3-r1 ipk/release
+# 包版本：默认 0.1.2-r2（当前已发布）；发新版用 make VERSION=0.1.3-r1 ipk/release
 
 SHELL := /bin/sh
 
-VERSION ?= 0.1.2-r1
+VERSION ?= 0.1.2-r2
 ARCH ?= arm64
 BIN := dist/DJ4G-Agent
 ROUTER ?=

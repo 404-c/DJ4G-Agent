@@ -294,20 +294,20 @@ call)
 	updates)
 		IFS= read -r request
 		[ -n "$request" ] || request='{"previews":true}'
-		postjson 15 "$ADMIN/updates/check" "$request" || printf '%s\n' '{"ok":false,"error":"检查更新失败"}'
+		postjson 15 "$request" "$ADMIN/updates/check" || printf '%s\n' '{"ok":false,"error":"检查更新失败"}'
 		;;
 	updates_policy)
 		IFS= read -r request
 		conf=$(printf '%s' "$request" | $JQ -r '.config // ""' 2>/dev/null)
 		[ -n "$conf" ] || { printf '%s\n' '{"error":"更新偏好格式无效"}'; exit 0; }
-		postjson 5 "$ADMIN/updates/policy" "$conf" || printf '%s\n' '{"error":"保存更新偏好失败"}'
+		postjson 5 "$conf" "$ADMIN/updates/policy" || printf '%s\n' '{"error":"保存更新偏好失败"}'
 		;;
 	update_install)
 		IFS= read -r request
 		tag=$(printf '%s' "$request" | $JQ -r '.tag // ""' 2>/dev/null)
 		[ -n "$tag" ] || { printf '%s\n' '{"error":"缺少目标版本"}'; exit 0; }
 		payload=$($JQ -n -c --arg tag "$tag" '{tag:$tag}')
-		postjson 30 "$ADMIN/updates/install" "$payload" || printf '%s\n' '{"error":"升级请求失败"}'
+		postjson 30 "$payload" "$ADMIN/updates/install" || printf '%s\n' '{"error":"升级请求失败"}'
 		;;
 	*) printf '%s\n' '{"error":"unknown_method"}' ;;
 	esac
