@@ -1,15 +1,31 @@
 'use strict';
 'require view';
+'require rpc';
 'require view.airsim.ui as ui';
 'require view.airsim.manage as manage';
 
-// 维护页在集成版里只保留真实可用的部分：脱敏诊断导出 + 版本信息 + 系统信息。
-// 备份/恢复/流卸载/内核升级都依赖已退役的旧 daemon，不在本页暴露。
+// 维护页：脱敏诊断 + 版本信息 + 系统信息 + 运行模式（AirSIM / 随行号）切换。
+// 两个后端互斥：同一时间只能有一个占用模组语音路由，切换会断开当前通话。
+var callRunMode = rpc.declare({ object: 'airsim', method: 'run_mode', expect: '' });
+var setRunMode = rpc.declare({ object: 'airsim', method: 'run_mode_set', params: ['mode'], expect: '' });
+
 return view.extend({
-	load: function() { return manage.load(); },
+	load: function() {
+		// 随行号模式下 DJ4G-Agent 不在，settings/status 会失败；这里兜底保证
+		// 维护页仍能渲染，用户可以在浏览器里切回 AirSIM。
+		return manage.load().catch(function() { return [null, {}]; }).then(function(d) {
+			return callRunMode().then(function(m) {
+				return { manageData: d, mode: m };
+			}, function() {
+				return { manageData: d, mode: null };
+			});
+		});
+	},
 	render: function(data) {
-		var m = manage.render(data, 'maintenance');
-		var s = (data && data[1]) || {};
+		var d = (data && data.manageData) || null;
+		var mode = (data && data.mode) || null;
+		var m = manage.render(d, 'maintenance');
+		var s = (d && d[1]) || {};
 		var info = ui.card('系统信息', [
 			E('div', { 'class': 'as-row' }, [E('dt', {}, '产品'), E('dd', {}, String(s.product || 'AirSIM for DJ4G'))]),
 			E('div', { 'class': 'as-row' }, [E('dt', {}, '模式'), E('dd', {}, String(s.mode || '未知'))]),
@@ -17,8 +33,43 @@ return view.extend({
 			E('div', { 'class': 'as-row' }, [E('dt', {}, '局域网地址'), E('dd', {}, String(s.lan_ip || '-'))]),
 			E('p', { 'class': 'as-caption' }, '在线更新会短暂停止电话服务；本页其余信息只读展示与导出。')
 		]);
-		return ui.page('maintenance', '诊断与版本。', '导出脱敏诊断、查看当前版本与运行信息。', [
-			m.diagnostics, m.update, info
+
+		var cur = (mode && mode.mode) || 'unknown';
+		var vendor = !!(mode && mode.vendor_available);
+		var curLabel = cur === 'suixinghao' ? '随行号原厂后端' : (cur === 'airsim' ? 'AirSIM（DJ4G-Agent）' : '未知');
+		var feedback = E('p', { 'class': 'as-caption' }, '');
+		function switchTo(target, text) {
+			if (!window.confirm(text)) return;
+			feedback.textContent = '正在切换（停止旧后端、启动新后端），约需 5–20 秒…';
+			setRunMode(target).then(function(res) {
+				if (!res || !res.ok) throw new Error((res && res.error) || '切换失败');
+				feedback.textContent = '已切换到 ' + (target === 'airsim' ? 'AirSIM' : '随行号') + '，3 秒后刷新页面…';
+				setTimeout(function() { window.location.reload(); }, 3000);
+			}).catch(function(e) {
+				feedback.textContent = (e && e.message) || '切换失败';
+			});
+		}
+		var modeCard = ui.card('运行模式', [
+			E('p', {}, '当前模式：' + curLabel),
+			E('p', { 'class': 'as-caption' }, '同一时间只能运行一个后端；切换会断开当前通话，AirSIM App 与随行号 App 不能同时使用。'),
+			E('div', { 'class': 'as-buttons' }, [
+				E('button', {
+					type: 'button', 'class': 'as-button as-primary',
+					disabled: cur === 'airsim',
+					click: function() { switchTo('airsim', '切到 AirSIM 模式会停止随行号后端，确定继续？'); }
+				}, '切到 AirSIM'),
+				E('button', {
+					type: 'button', 'class': 'as-button as-secondary',
+					disabled: cur === 'suixinghao' || !vendor,
+					click: function() { switchTo('suixinghao', '切到随行号模式会停止 AirSIM 电话服务，确定继续？'); }
+				}, '切到随行号')
+			]),
+			!vendor ? E('p', { 'class': 'as-caption' }, '本设备未安装随行号原厂组件（hideck-native / suixinghao-native），无法切换到随行号。') : '',
+			feedback
+		]);
+
+		return ui.page('maintenance', '诊断与版本。', '导出脱敏诊断、查看当前版本与运行信息，或切换运行模式。', [
+			modeCard, m.update, m.diagnostics, info
 		]);
 	},
 	handleSaveApply: null, handleSave: null, handleReset: null

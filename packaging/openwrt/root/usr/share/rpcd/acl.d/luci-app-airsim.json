@@ -13,7 +13,8 @@
           "device_read",
           "sms_list",
           "sms_status",
-          "recordings_list"
+          "recordings_list",
+          "run_mode"
         ],
         "mu300dash": [
           "sms_show",
@@ -40,7 +41,8 @@
           "sms_delete_all",
           "recordings_delete",
           "recordings_delete_all",
-          "sms_send"
+          "sms_send",
+          "run_mode_set"
         ]
       }
     }
