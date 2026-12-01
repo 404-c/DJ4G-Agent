@@ -44,21 +44,7 @@ ipk:
 
 push: agent
 	@test -n "$(ROUTER)" || { echo "用法: make push ROUTER=root@192.168.31.1 [ROUTER_PASS=...]"; exit 1; }
-	@set -e; \
-	SSH="$(SSH)"; SCP="$(SCP)"; \
-	if [ -n "$(ROUTER_PASS)" ]; then \
-		export SSHPASS='$(ROUTER_PASS)'; \
-		SSH="sshpass -e $$SSH"; \
-		SCP="sshpass -e $$SCP"; \
-	fi; \
-	$$SCP $(BIN) $(ROUTER):/tmp/DJ4G-Agent.new; \
-	$$SSH $(ROUTER) '\
-		if [ -x /usr/bin/DJ4G-Agent ]; then D=/usr/bin/DJ4G-Agent; else D=/root/DJ4G-Agent; fi; \
-		cp -f $$D $$D.bak 2>/dev/null || true; \
-		cp -f /tmp/DJ4G-Agent.new $$D; chmod 755 $$D; \
-		/etc/init.d/DJ4G-Agent restart; sleep 10; \
-		echo "installed: $$D"; \
-		curl -s -m 3 -o /dev/null -w "status=%{http_code}\n" http://127.0.0.1:7581/status'
+	ROUTER="$(ROUTER)" ROUTER_PASS="$(ROUTER_PASS)" BINARY="$(BIN)" scripts/push-binary.sh
 
 deploy:
 	@test -n "$(ROUTER)" || { echo "用法: make deploy ROUTER=root@192.168.31.1 ROUTER_PASS=... GEN_CERT_CN=<域名/IP>"; exit 1; }

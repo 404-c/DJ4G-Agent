@@ -33,18 +33,10 @@ DATA_DIR=${DATA_DIR:-/opt/airsim/data}
 SSH_PORT=${SSH_PORT:-22}
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-SSH_OPTS="-p $SSH_PORT -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15"
-SSH="ssh $SSH_OPTS"
-SCP="scp -O -P $SSH_PORT -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
-if [ -n "${ROUTER_PASS:-}" ]; then
-	command -v sshpass >/dev/null 2>&1 || { echo "需要 sshpass（或改用 SSH 密钥）" >&2; exit 1; }
-	export SSHPASS="$ROUTER_PASS"
-	SSH="sshpass -e ssh $SSH_OPTS"
-	SCP="sshpass -e scp -O -P $SSH_PORT -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
-fi
+# 复用一条 SSH 连接（ControlMaster），避免高频连接触发设备 dropbear 限速。
+. "$ROOT/scripts/ssh-lib.sh"
 
 say() { printf '\n== %s\n' "$*"; }
-run() { "$@"; }
 
 if [ -z "${TLS_CERT:-}" ] && [ -z "${GEN_CERT_CN:-}" ]; then
 	echo "必须提供证书：TLS_CERT/TLS_KEY（设备上已有），或 GEN_CERT_CN=<域名/IP> 生成自签证书。" >&2
@@ -53,7 +45,7 @@ if [ -z "${TLS_CERT:-}" ] && [ -z "${GEN_CERT_CN:-}" ]; then
 fi
 
 say "检查 SSH：$ROUTER"
-$SSH "$ROUTER" true
+dj4g_ssh_setup && dj4g_ssh true
 
 say "构建（linux/$ARCH）"
 BIN=${BINARY:-$ROOT/deploy/openwrt/DJ4G-Agent.build}
@@ -76,8 +68,8 @@ if [ -n "${GEN_CERT_CN:-}" ] && [ -z "${TLS_CERT:-}" ]; then
 	tmp=$(mktemp -d)
 	openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj "/CN=$GEN_CERT_CN" \
 		-keyout "$tmp/key.pem" -out "$tmp/cert.pem" >/dev/null 2>&1
-	$SCP "$tmp/cert.pem" "$ROUTER:/etc/ssl/acme/dj4g.crt"
-	$SCP "$tmp/key.pem" "$ROUTER:/etc/ssl/acme/dj4g.key"
+	dj4g_scp "$tmp/cert.pem" "$ROUTER:/etc/ssl/acme/dj4g.crt"
+	dj4g_scp "$tmp/key.pem" "$ROUTER:/etc/ssl/acme/dj4g.key"
 	rm -rf "$tmp"
 	EXTRA_ENV="$EXTRA_ENV AIRSIM_TLS_CERT=/etc/ssl/acme/dj4g.crt AIRSIM_TLS_KEY=/etc/ssl/acme/dj4g.key"
 fi
@@ -89,13 +81,13 @@ fi
 [ -n "${AUDIO_BACKEND:-}" ] && EXTRA_ENV="$EXTRA_ENV AIRSIM_AUDIO_BACKEND=$AUDIO_BACKEND"
 
 say "部署 QDC507 助手到 /opt/qdc507-tools"
-$SSH "$ROUTER" "mkdir -p /opt/qdc507-tools /opt/qdc507pcm /root/suixinghao"
-$SCP -r "$ROOT/third_party/qdc507-tools/." "$ROUTER:/opt/qdc507-tools/"
-$SSH "$ROUTER" "ln -sfn /opt/qdc507-tools/bin /opt/qdc507pcm/bin; ln -sfn /opt/qdc507-tools /root/suixinghao/native"
+dj4g_ssh "mkdir -p /opt/qdc507-tools /opt/qdc507pcm /root/suixinghao"
+dj4g_scp -r "$ROOT/third_party/qdc507-tools/." "$ROUTER:/opt/qdc507-tools/"
+dj4g_ssh "ln -sfn /opt/qdc507-tools/bin /opt/qdc507pcm/bin; ln -sfn /opt/qdc507-tools /root/suixinghao/native"
 
 say "部署二进制（旧版本备份为 /root/DJ4G-Agent.bak）"
-$SCP "$BIN" "$ROUTER:/tmp/DJ4G-Agent.new"
-$SSH "$ROUTER" "test -f /root/DJ4G-Agent && cp -f /root/DJ4G-Agent /root/DJ4G-Agent.bak || true; cp -f /tmp/DJ4G-Agent.new /root/DJ4G-Agent; chmod 755 /root/DJ4G-Agent"
+dj4g_scp "$BIN" "$ROUTER:/tmp/DJ4G-Agent.new"
+dj4g_ssh "test -f /root/DJ4G-Agent && cp -f /root/DJ4G-Agent /root/DJ4G-Agent.bak || true; cp -f /tmp/DJ4G-Agent.new /root/DJ4G-Agent; chmod 755 /root/DJ4G-Agent"
 
 say "写入 init 脚本"
 tmpl=$(mktemp)
@@ -104,13 +96,13 @@ sed -e "s#@INTERFACE@#$INTERFACE#g" \
     -e "s#@SERIAL@#$SERIAL#g" \
     -e "s#@EXTRA_ENV@#$EXTRA_ENV#g" \
     "$ROOT/deploy/openwrt/DJ4G-Agent.init" > "$tmpl"
-$SCP "$tmpl" "$ROUTER:/etc/init.d/DJ4G-Agent"
-$SSH "$ROUTER" 'test -f /etc/init.d/DJ4G-Agent && cp -f /etc/init.d/DJ4G-Agent /etc/init.d/DJ4G-Agent.bak || true; chmod 755 /etc/init.d/DJ4G-Agent; /etc/init.d/DJ4G-Agent enable; /etc/init.d/DJ4G-Agent restart'
+dj4g_scp "$tmpl" "$ROUTER:/etc/init.d/DJ4G-Agent"
+dj4g_ssh 'test -f /etc/init.d/DJ4G-Agent && cp -f /etc/init.d/DJ4G-Agent /etc/init.d/DJ4G-Agent.bak || true; chmod 755 /etc/init.d/DJ4G-Agent; /etc/init.d/DJ4G-Agent enable; /etc/init.d/DJ4G-Agent restart'
 rm -f "$tmpl"
 
 say "等待服务启动并检查"
 sleep 12
-$SSH "$ROUTER" 'curl -s -m 3 -o /dev/null -w "status=%{http_code}\n" http://127.0.0.1:7581/status; logread | grep -E "voice server listening|airsim-tls: HTTPS :9544|guard started" | tail -3' 
+dj4g_ssh 'curl -s -m 3 -o /dev/null -w "status=%{http_code}\n" http://127.0.0.1:7581/status; logread | grep -E "voice server listening|airsim-tls: HTTPS :9544|guard started" | tail -3' 
 
 cat <<'TIP'
 

@@ -28,7 +28,7 @@ jobs:
 
       - name: 脚本语法检查
         run: |
-          for f in scripts/deploy-dj4g.sh scripts/audio-quality.sh packaging/ipk/build-ipk.sh \
+          for f in scripts/deploy-dj4g.sh scripts/push-binary.sh scripts/ssh-lib.sh scripts/audio-quality.sh packaging/ipk/build-ipk.sh \
                    packaging/ipk/files/etc/init.d/DJ4G-Agent deploy/device/*.sh; do
             sh -n "$f"
           done

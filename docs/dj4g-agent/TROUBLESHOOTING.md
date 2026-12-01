@@ -52,6 +52,17 @@ sed -i 's#https://airsim.example.com:19446#https://<你的域名>:19446#g' /opt/
 
 并确认 init/agent.env 里有 `AIRSIM_RELAY_PUBLIC_URL=https://<你的域名>:19446`、`AIRSIM_RELAY_OUR_HOSTS=<你的域名>`。
 
+## 0.7 SSH 报 `Connection reset` / `Permission denied`（高频连接限速）
+
+设备 dropbear 对短时间大量新建 SSH 连接会短暂拒绝（约 1 分钟后恢复），表现为
+`Connection reset by ... port 22` 或 `Permission denied`。
+
+- 用仓库脚本（`make push` / `scripts/deploy-dj4g.sh` / `scripts/audio-quality.sh` / `scripts/push-binary.sh`）：
+  它们通过 `scripts/ssh-lib.sh` 复用**一条** SSH 连接（ControlMaster + ControlPersist=180），不会触发；
+- 手敲 ssh：加 `-o ControlMaster=auto -o ControlPath=/tmp/.dj4g-ssh.$(id -u).sock -o ControlPersist=180` 复用连接；
+- 已经被限速：等 30~60 秒再试，脚本内部也会指数退避重试（`DJ4G_SSH_TRIES`/`DJ4G_SSH_DELAY` 可调）；
+- 不要并行跑多个各自建连的 ssh/scp 脚本。
+
 ## 1. 来电不显示 / 推送不到
 
 按顺序查：
