@@ -373,7 +373,7 @@ func fastCommandPoller(logger *log.Logger) {
 		}
 		agentID := push.AgentID
 		if agentID == "" {
-			agentID = "mu300-kHoOhtmKQ3kifVRLt_WC3A"
+			agentID = componentAgentID()
 		}
 		body, _ := json.Marshal(map[string]string{
 			"device_id": push.DeviceID, "device_secret": push.DeviceSecret, "agent_id": agentID,

@@ -1020,6 +1020,9 @@ func writeCloudMediaCreds(callID, callUUID, secret, direction string, logger *lo
 
 // commandSocketLoop 通过 relay 的 WebSocket 命令通道接收命令（即时下发）。
 // 连接参数与 cloud-agent 相同：Authorization: Bearer <device_secret>，路径带 agent_id。
+// relayBindLogOnce 只在首次建立命令通道时说明出口绑定，避免重连刷日志。
+var relayBindLogOnce sync.Once
+
 func commandSocketLoop(logger *log.Logger) {
 	backoff := 3 * time.Second
 	localModeLogged := false
@@ -1064,6 +1067,13 @@ func commandSocketLoop(logger *log.Logger) {
 			netDialer := &net.Dialer{Timeout: 10 * time.Second}
 			configureRelayDialer(netDialer)
 			dialer.NetDialContext = netDialer.DialContext
+			relayBindLogOnce.Do(func() {
+				if iface := relayWANInterface(); iface != "" {
+					logger.Printf("command ws: egress bound to %s", iface)
+				} else {
+					logger.Printf("command ws: bind skipped (no default WAN interface)")
+				}
+			})
 		}
 		conn, _, err := dialer.Dial(target, h)
 		if err != nil {

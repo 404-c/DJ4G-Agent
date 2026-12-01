@@ -71,7 +71,8 @@
 - 接通前（早期媒体）只下行转发运营商提示音；未接通不发计时、不上行；
 - 预热（prewarm）在拨号/来电时启动，接管时排空旧帧，避免“提示音变杂音/满幅噪声”；
 - 下行 -12 dB 衰减用于通话音量平衡（可通过 LuCI 的 0～12 dB 增益覆盖）；
-- 录音分三段：`*-out-*.wav`（混音）、`-remote`（对方）、`-local`（自己），按天归档到 `/opt/airsim/recordings/`。
+- 录音分三段：`*-out-*.wav`（混音）、`-remote`（对方）、`-local`（自己），按天归档到 `/opt/airsim/recordings/`；
+- 云端媒体传输协商：Agent 只宣告 `legacy_pcm`（`internal/cloudagent/push.go`），App 请求 `webrtc` 时会按能力列表回退到 `legacy_pcm`（`media_health.go`），不会假装支持未实现协议；要新增 WebRTC 属于独立功能。
 
 ## 6. 推送与 CallKit
 
