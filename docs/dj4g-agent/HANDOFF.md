@@ -65,8 +65,8 @@ ssh root@192.168.31.1 'curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1
 cd /Users/xocen/DJ4G-Agent
 make push ROUTER=root@192.168.31.1 ROUTER_PASS='***'   # 改代码后：构建→更新设备→重启→查 status
 make deploy ROUTER=... GEN_CERT_CN=...                 # 空设备完整部署（二进制+助手+init）
-make ipk VERSION=0.1.2-r2                              # 打 ipk
-make release VERSION=0.1.2-r2                          # 打 tag，CI 自动发 Release
+make ipk VERSION=0.1.2-r3                              # 打 ipk
+make release VERSION=0.1.2-r3                          # 打 tag，CI 自动发 Release
 make test / make doctor / make clean
 ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/audio-quality.sh   # 分析最近一通录音
 ```
