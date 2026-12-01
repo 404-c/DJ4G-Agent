@@ -28,3 +28,8 @@ func configureRelayDialer(dialer *net.Dialer) {
 		return socketError
 	}
 }
+
+// relayWANInterface 返回当前默认路由的 WAN 接口（空表示未找到，调用方应不绑定）。
+func relayWANInterface() string {
+	return detectWANInterface()
+}

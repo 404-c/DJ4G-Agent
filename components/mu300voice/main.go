@@ -726,7 +726,7 @@ const baseStatePath = "/var/lib/mu300voice.revbase"
 
 // localAgentID 必须与网关/云端心跳的 agent_id 一致：App 按来源归属短信和通话，
 // 用自造的 "mu300-at" 会让消息在 App 侧找不到归属而不显示。
-const localAgentID = "mu300-kHoOhtmKQ3kifVRLt_WC3A"
+var localAgentID = componentAgentID()
 
 // persistRevision 把“已经发给客户端的最大 revision”落盘。
 // 重启时基准取 max(现在, 落盘值)，保证 revision 单调、客户端游标不会领先。
