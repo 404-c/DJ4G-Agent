@@ -1,0 +1,14 @@
+# AirSIM 通话录音回放（外网经 8443 域名访问；token 由 agent 校验，仅 GET/HEAD）
+# 安装：把本文件放到 /etc/nginx/conf.d/airsim-recordings.locations，
+# 并在 /etc/nginx/conf.d/xocen-direct-admin.conf 的 server 块内加一行
+#   include /etc/nginx/conf.d/airsim-recordings.locations;
+# 然后 nginx -t -c /etc/nginx/uci.conf && nginx -s reload -c /etc/nginx/uci.conf
+location ^~ /airsim-recordings/ {
+    limit_except GET HEAD { deny all; }
+    proxy_pass http://192.168.31.1:8790/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_buffering off;
+    expires -1;
+}

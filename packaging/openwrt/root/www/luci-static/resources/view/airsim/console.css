@@ -264,13 +264,16 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 
 
 /* ---- 手机窄屏适配：单列卡片、可滚动表格、可点按控件 ---- */
+.as-root .as-scroll-hint{display:none}
 @media(max-width:820px){
  .as-root.as-console{max-width:100%;overflow-x:clip}
  .as-root .as-layout[style]{flex-direction:column!important;gap:14px!important}
  .as-root .as-layout>.as-col{flex:1 1 100%!important;width:100%!important;max-width:100%!important;min-width:0!important}
  .as-root .as-layout .as-card{width:100%!important;box-sizing:border-box}
  .as-root .as-table-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
- .as-root .as-table-scroll table.as-table{min-width:700px}
+ .as-root[data-page="messages"] .as-table-scroll table.as-table{width:820px!important;min-width:820px!important;max-width:none!important;table-layout:auto!important}
+ .as-root[data-page="messages"] .as-buttons .as-button{white-space:nowrap;font-size:13px;padding-left:10px;padding-right:10px}
+ .as-root[data-page="messages"] .as-scroll-hint{display:block}
 }
 @media(max-width:520px){
  .as-root.as-console{padding:14px}
