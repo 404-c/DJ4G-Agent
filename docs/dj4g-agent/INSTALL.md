@@ -31,7 +31,7 @@ which atcmd qmicli sms 2>/dev/null
 本仓库在 [Releases](https://github.com/404-c/DJ4G-Agent/releases) 发布 ipk（arm64）：
 
 ```sh
-wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.2-r9_aarch64_cortex-a53.ipk
+wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.2-r10_aarch64_cortex-a53.ipk
 opkg install /tmp/dj4g-agent.ipk
 ```
 
@@ -219,3 +219,26 @@ docker run -d --name dj4g-agent --network host --privileged \
 - 装好但打不通：看 [TROUBLESHOOTING.md](TROUBLESHOOTING.md)；
 - 想换硬件/换内核：先读上游 `HARDWARE_ADAPTATION.md`；本设备不依赖 U30 Air 的音频扩展，但换内核仍需重新验证 USB 声卡/串口枚举与通话；
 - 想改协议/加能力：看 [ARCHITECTURE.md](ARCHITECTURE.md) 与 [BUILD.md](BUILD.md)。
+
+
+## 双模式（AirSIM / 随行号）
+
+本机会安装 `airsim-mode`，用于在 **AirSIM（DJ4G-Agent）** 与 **随行号原厂后端
+（hideck-native + voice-web）** 之间切换。两个后端互斥：都占用 `127.0.0.1:7581`
+和模组语音路由，同一时间只能运行一个，切换会断开当前通话。
+
+```sh
+/usr/libexec/airsim-mode status           # airsim | suixinghao | unknown
+/usr/libexec/airsim-mode set suixinghao   # 停 AirSIM，起 hideck-native + voice-web
+/usr/libexec/airsim-mode set airsim       # 停随行号后端，起 DJ4G-Agent
+```
+
+LuCI「维护与更新」页也提供「运行模式」卡片（切换前会确认）。切换脚本会：
+
+- 暂停/恢复两边的路由看门狗 cron（`airsim-ensure-voice-route.sh` ↔
+  `suixinghao/ensure-voice-route.sh`），避免互相重建路由；
+- 调整 init 的 enable/disable，使重启后保持当前模式；
+- 目标模式起不来时自动回滚到切换前的模式。
+
+随行号模式需要设备上已有原厂组件（`/etc/init.d/hideck-native`、
+`/etc/init.d/suixinghao-native`）；没有时界面会禁用「切到随行号」并说明原因。

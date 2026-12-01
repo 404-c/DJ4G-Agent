@@ -4,7 +4,7 @@
 # 用法：
 #   packaging/ipk/build-ipk.sh
 # 可选环境变量：
-#   VERSION=0.1.2-r9            包版本
+#   VERSION=0.1.2-r10            包版本
 #   ARCH_PKG=aarch64_cortex-a53 包的 Architecture 字段
 #   GOARCH=arm64                交叉编译目标
 #   BINARY=/path/to/DJ4G-Agent  用现成二进制，跳过编译
@@ -14,7 +14,7 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-VERSION=${VERSION:-0.1.2-r9}
+VERSION=${VERSION:-0.1.2-r10}
 ARCH_PKG=${ARCH_PKG:-aarch64_cortex-a53}
 GOARCH=${GOARCH:-arm64}
 OUT=${OUT:-$ROOT/dist}
@@ -62,6 +62,9 @@ cp "$ROOT/packaging/openwrt/root/usr/share/rpcd/acl.d/luci-app-airsim.json" \
 cp "$ROOT/packaging/openwrt/root/usr/libexec/rpcd/airsim" \
 	"$STAGE/usr/libexec/rpcd/airsim"
 chmod 755 "$STAGE/usr/libexec/rpcd/airsim"
+cp "$ROOT/packaging/openwrt/root/usr/libexec/airsim-mode" \
+	"$STAGE/usr/libexec/airsim-mode"
+chmod 755 "$STAGE/usr/libexec/airsim-mode"
 find "$STAGE/www" -type f -name '*.js' -exec chmod 644 {} +
 find "$STAGE/www" -type f -name '*.css' -exec chmod 644 {} +
 
