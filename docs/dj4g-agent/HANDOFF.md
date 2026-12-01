@@ -30,8 +30,8 @@
 
 ## 3. 当前状态（2026-12-01 20:20）
 
-- 设备上通过 opkg 安装了 `dj4g-agent 0.1.2-r6`（二进制 md5 `9f6c156c...`），服务 `DJ4G-Agent`（procd）运行中，`/usr/bin/DJ4G-Agent`；
-- 在线更新通道已改为本仓库 404-c/DJ4G-Agent 的 ipk（rpcd `updates`/`update_install` → 本机 7581 管理接口 → detached worker：停服务 → `opkg install --force-reinstall` → 核对版本 → 拉起服务），已在设备上实测 0.1.2-r1→r3、r3→r4 两次在线升级成功（含维护页/更新入口）；不再使用上游 airsim-mu300 的 APK/pem 通道；
+- 设备上通过 opkg 安装了 `dj4g-agent 0.1.2-r6`（二进制 md5 `ea8da2a5...`），服务 `DJ4G-Agent`（procd）运行中，`/usr/bin/DJ4G-Agent`；
+- 在线更新通道已改为本仓库 404-c/DJ4G-Agent 的 ipk（rpcd `updates`/`update_install` → 本机 7581 管理接口 → detached worker：停服务 → `opkg install --force-reinstall` → 核对版本 → 拉起服务），已在设备上实测 0.1.2-r1→r3→r4→r5（首次签名校验）→r6 在线升级成功；发布签名（Ed25519）与维护页/更新入口均已启用；不再使用上游 airsim-mu300 的 APK/pem 通道；
 - 音频后端：**默认厂商路由**（`AIRSIM_AUDIO_BACKEND` 为空），`/etc/airsim/pcm-gain.conf`：下行 0 dB / **上行 0 dB**（2026-12-01 起；此前 +4 dB 时约 24% 上行样本触发限幅）；
 - TLS：`AIRSIM_TLS_CERT/KEY`、Relay 参数在 `/etc/airsim/agent.env`（conffile，升级保留）；
 - 已验证：来电/去电、早期媒体、双向通话、短信收发与推送（push 202）、录音；
