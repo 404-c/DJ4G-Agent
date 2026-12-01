@@ -200,7 +200,7 @@ return baseclass.extend({
     E('div',{'class':'as-management-stack'},[
      E('section',{'class':'as-card'},[E('h3',{},'Relay 与运行状态'),relay,runtime,E('p',{'class':'as-caption'},'“已配置”不等于公网可达；命令通道连接也不代表双向语音已验收。')]),
      E('section',{'class':'as-card'},[E('h3',{},'维护工具'),E('p',{'class':'as-copy'},'导出可分享的状态报告。'),E('p',{'class':'as-caption'},'不读取短信正文，不导出号码、IP、Relay 地址、标识、配对码、密钥、原始日志或音频；不会自动上传。'),buttons.diagnostics,
-      E('hr',{}),E('h3',{},'插件更新'),appearance.switchField('自动检查更新（每 6 小时）',automatic),appearance.switchField('包含开发预览版',previews),E('p',{'class':'as-caption'},'自动检查只获取公开版本信息，不自动安装。先在概览关闭电话服务，再更新；安装前验证签名、设备与通话/短信空闲状态。'),buttons.updates,updateResult,buttons.install,confirmation,jobResult,updateLink]),
+      E('hr',{}),E('h3',{},'插件更新'),appearance.switchField('自动检查更新（每 6 小时）',automatic),appearance.switchField('包含开发预览版',previews),E('p',{'class':'as-caption'},'自动检查只获取公开版本信息，不自动安装。更新会先停止电话服务，确认无通话/音频后进行；安装前校验安装包 SHA-256、版本与设备架构。'),buttons.updates,updateResult,buttons.install,confirmation,jobResult,updateLink]),
      E('section',{'class':'as-card'},[E('h3',{},'版本说明'),E('p',{'class':'as-copy'},'当前安装：'+config.version),E('ul',{'class':'as-instructions'},[
       E('li',{},'r16：修复麦克风突发帧丢弃与上行卡顿。'),E('li',{},'r15 已撤回；保留插件兼容性、依赖和签名校验改进。'),E('li',{},'r14：自动检查更新、签名校验升级、任务进度与失败提示。'),E('li',{},'保留 r13 的连接模式、Relay、端口、脱敏诊断和版本说明。'),E('li',{},'包含振铃提示音解析修复；通话与短信功能保留。'),])])
     ])

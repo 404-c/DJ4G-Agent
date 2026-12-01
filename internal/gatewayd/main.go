@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"airsim.local/dj4g/internal/audio"
+	"airsim.local/dj4g/internal/cloudagent"
 	"airsim.local/dj4g/internal/gateway"
 	"airsim.local/dj4g/internal/pairing"
 	"github.com/grandcat/zeroconf"
@@ -45,6 +46,9 @@ type daemon struct {
 	settings      managementSettings
 	directHosts   map[string]bool
 	tunnel        string
+	// dataDir 是 --data 指定的设备私有目录，与云端 agent 的 AIRSIM_DATA_DIR
+	// 指向同一处；配对时把本地模式状态写入其中的 push.json.local-mode。
+	dataDir string
 }
 
 // Run 是网关的入口（原 main），供独立 cmd/airsim-mu300d 与集成版复用。
@@ -178,7 +182,7 @@ func Run(args []string) {
 	if e != nil {
 		log.Fatal(e)
 	}
-	d := &daemon{lan: lan, ifname: settings.Interface, settings: settings, deviceID: id, client: &http.Client{Timeout: 10 * time.Second}}
+	d := &daemon{lan: lan, ifname: settings.Interface, settings: settings, deviceID: id, dataDir: *data, client: &http.Client{Timeout: 10 * time.Second}}
 	if err := d.bridge.ConfigureGain(*downlinkGain, *uplinkGain); err != nil {
 		log.Fatal(err)
 	}
@@ -266,6 +270,7 @@ func Run(args []string) {
 	admin.HandleFunc("/pair/cancel", d.cancelPair)
 	admin.HandleFunc("/number/refresh", d.refreshNumber)
 	admin.HandleFunc("/call/action", d.callAction)
+	d.registerUpdateRoutes(admin)
 	public := http.NewServeMux()
 	public.HandleFunc("/pair/v1/info", d.pairInfo)
 	public.HandleFunc("/pair/v1/claim", d.claim)
@@ -611,6 +616,14 @@ func (d *daemon) claim(w http.ResponseWriter, r *http.Request) {
 	if d.gateway.Add(localSecret) != nil {
 		pairStorageFailure(w)
 		return
+	}
+	// 把本次配对选择的本地模式同步到云端 agent 的 local mode store：relay 拨号
+	// 和下一次 cloudagent 启动都据此决定是否允许云端出口。写失败只记日志，
+	// 不能把已经持久化的配对回滚成失败。
+	if d.dataDir != "" {
+		if err := cloudagent.SetLocalModeBlocked(d.dataDir, localMode); err != nil {
+			log.Printf("本地模式状态写入失败: %v", err)
+		}
 	}
 	// Agent HTTP 200 acknowledges validation and persistence. Its configured
 	// field describes cloud push readiness, which can be false for a valid

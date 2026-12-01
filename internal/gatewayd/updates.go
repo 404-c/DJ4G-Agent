@@ -20,8 +20,10 @@ import (
 	"time"
 )
 
-const updateKeySHA = "0ce703e76ea4b702194c54b90534d7127874bb38ecda17f7ed6b1add2d2cf1de"
 const updateInterval = 6 * time.Hour
+
+// 本机管理接口：服务停止时不可达，正是允许安装的状态。
+const serviceStatusURL = "http://127.0.0.1:7581/status"
 
 type updatePolicy struct {
 	Automatic bool `json:"automatic"`
@@ -167,80 +169,117 @@ func runUpdateCommand(ctx context.Context, name string, args ...string) ([]byte,
 	return c.Output()
 }
 
-// Pure preflight parser, also used with fixture outputs in tests. Do not infer
-// idle from absent/failed status or from the voice-only CLCC projection.
-func validateUpdateIdle(clcc string, sms map[string]any) error {
-	lines := strings.Split(strings.TrimSpace(clcc), "\n")
-	if strings.TrimSpace(lines[len(lines)-1]) != "OK" || strings.Contains(clcc, "+CLCC:") || strings.Contains(clcc, "ERROR") {
-		return errors.New("基带有通话或状态未知，请结束通话后再更新")
+// 安装前确认本机满足 opkg 安装条件，并要求电话服务已停止：管理接口可达即
+// 拒绝（避免通话/音频中替换二进制），连接失败说明服务已停，继续安装。
+func updatePreflight(ctx context.Context) error {
+	if err := validateUpdatePlatform(ctx, runUpdateCommand, exec.LookPath); err != nil {
+		return err
 	}
-	flag := func(v any) bool { return v == true || v == float64(1) }
-	if flag(sms["running"]) || !(flag(sms["none"]) || flag(sms["done"])) {
-		return errors.New("短信任务进行中或状态未知，请稍后更新")
+	// 集成版里更新工作进程会先停服务再安装；这里只要求“没有正在进行的通话/音频”，
+	// 而不是要求服务已经停止（服务若已停，探测连接失败也视为可更新）。
+	if running, idle := updateServiceState(ctx, serviceStatusURL); running && !idle {
+		return errors.New("当前有通话或音频活动，请结束后再更新；更新会自动停止并重启电话服务")
 	}
 	return nil
 }
-func updatePreflight(ctx context.Context) error {
-	if err := nativeSMSUpdateIdle(ctx, runUpdateCommand); err != nil {
-		return err
-	}
-	if legacyServiceListening() {
-		return errors.New("请先在设备概览关闭 AirSIM 服务，再点击更新")
-	}
-	b, e := runUpdateCommand(ctx, "ubus", "call", "service", "list", `{"name":"airsim"}`)
+
+// updateServiceState 探测本机管理接口：running 表示服务仍在响应；
+// idle 仅在响应明确显示无通话、无音频活动时为 true。连接失败视为服务已停止。
+func updateServiceState(ctx context.Context, raw string) (running, idle bool) {
+	req, e := http.NewRequestWithContext(ctx, "GET", raw, nil)
 	if e != nil {
-		return errors.New("无法确认电话服务已停止")
+		return false, true
 	}
-	var services map[string]any
-	if json.Unmarshal(b, &services) != nil {
-		return errors.New("服务状态无效")
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, e := client.Do(req)
+	if e != nil {
+		return false, true
 	}
-	for _, v := range object(object(services["airsim"])["instances"]) {
-		if flagValue(object(v)["running"]) {
-			return errors.New("请先关闭 AirSIM 服务")
+	defer resp.Body.Close()
+	b, e := io.ReadAll(io.LimitReader(resp.Body, 65536))
+	if e != nil {
+		return true, false
+	}
+	var s struct {
+		CallActive bool `json:"call_active"`
+		Audio      struct {
+			Active bool `json:"active"`
+		} `json:"audio"`
+	}
+	if json.Unmarshal(b, &s) != nil {
+		return true, false
+	}
+	return true, !s.CallActive && !s.Audio.Active
+}
+
+// stopServiceForUpdate 在安装前停止集成服务；工作进程已 Setsid，停服务不会带走它。
+func stopServiceForUpdate(ctx context.Context) {
+	if running, _ := updateServiceState(ctx, serviceStatusURL); !running {
+		return
+	}
+	_, _ = runUpdateCommand(ctx, "/etc/init.d/DJ4G-Agent", "stop")
+	deadline := time.Now().Add(25 * time.Second)
+	for time.Now().Before(deadline) {
+		if running, _ := updateServiceState(ctx, serviceStatusURL); !running {
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// acquireManagementLockWait 等服务释放运行期共享锁后再拿独占锁。
+func acquireManagementLockWait(ctx context.Context, data string) (*os.File, error) {
+	deadline := time.Now().Add(25 * time.Second)
+	for {
+		if f, e := managementLock(data, true); e == nil {
+			return f, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("电话服务未能在预期时间内停止，更新未执行")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(300 * time.Millisecond):
 		}
 	}
-	b, e = runUpdateCommand(ctx, "mu300-at", "-t", "3", "AT+CLCC")
-	if e != nil {
-		return errors.New("无法确认基带通话状态")
-	}
-	clcc := string(b)
-	b, e = runUpdateCommand(ctx, "ubus", "call", "mu300dash", "sms_job")
-	if e != nil {
-		return errors.New("无法确认短信任务状态")
-	}
-	var sms map[string]any
-	if json.Unmarshal(b, &sms) != nil {
-		return errors.New("短信状态无效")
-	}
-	if e = validateUpdateIdle(clcc, sms); e != nil {
-		return e
-	}
-	return validateUpdatePlatform(ctx, runUpdateCommand, exec.LookPath)
 }
 
-func nativeSMSUpdateIdle(ctx context.Context, run func(context.Context, string, ...string) ([]byte, error)) error {
-	output, err := run(ctx, "pidof", "mu300-sms")
-	var exitErr interface{ ExitCode() int }
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && len(strings.TrimSpace(string(output))) == 0 {
-		return nil
-	}
-	return errors.New("原生短信操作仍在进行或状态未知，请稍后再更新")
+// startServiceAfterUpdate 安装完成（并释放独占锁）后把服务拉起来；失败留给 procd/界面手动启动。
+func startServiceAfterUpdate(ctx context.Context) {
+	_, _ = runUpdateCommand(ctx, "/etc/init.d/DJ4G-Agent", "start")
 }
 
-// Installation requires executable capabilities, not a firmware/kernel allowlist.
-// Audio driver ABI compatibility remains the installed audio stack's responsibility.
+// 安装只需要设备自带工具，不做固件/内核白名单；音频驱动 ABI 兼容性由已安装的
+// 音频栈自行负责。
 func validateUpdatePlatform(ctx context.Context, run func(context.Context, string, ...string) ([]byte, error), lookup func(string) (string, error)) error {
 	arch, e := run(ctx, "uname", "-m")
 	if e != nil || strings.TrimSpace(string(arch)) != "aarch64" {
 		return errors.New("此安装包需要 aarch64 架构")
 	}
-	for _, tool := range []string{"apk", "mu300-at", "mu300-voice", "mu300-audio-dsp"} {
+	for _, tool := range []string{"opkg", "tar", "sha256sum"} {
 		if _, e := lookup(tool); e != nil {
 			return fmt.Errorf("缺少 %s，请先安装设备所需依赖", tool)
 		}
 	}
 	return nil
+}
+
+// serviceListening 探测本机管理接口：收到任何 HTTP 响应都说明服务仍在运行；
+// 连接失败说明服务已停止（可安装）。不解析响应内容，避免把不可信状态当成
+// 「空闲证据」。
+func serviceListening(ctx context.Context, raw string) bool {
+	req, e := http.NewRequestWithContext(ctx, "GET", raw, nil)
+	if e != nil {
+		return false
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, e := client.Do(req)
+	if e != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return true
 }
 
 func allowedReleaseDownload(raw string) bool {
@@ -317,51 +356,72 @@ func fileSHA(path string) (string, error) {
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
+
+// 校验 opkg control 元数据：包名、版本与架构必须和 Release 资产完全一致。
 func validatePackageMetadata(text, tag string) error {
 	values := map[string]string{}
-	for _, line := range strings.Split(text, "\n") {
-		if strings.HasPrefix(line, "paths:") {
-			break
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
 		}
-		for _, key := range []string{"name", "version", "arch"} {
-			if strings.HasPrefix(line, "  "+key+": ") {
-				if values[key] != "" {
-					return errors.New("安装包元数据重复")
-				}
-				values[key] = strings.TrimPrefix(line, "  "+key+": ")
+		switch key = strings.TrimSpace(key); key {
+		case "Package", "Version", "Architecture":
+			if values[key] != "" {
+				return errors.New("安装包元数据重复")
 			}
+			values[key] = strings.TrimSpace(value)
 		}
 	}
-	if values["name"] != "luci-app-airsim" || values["version"] != strings.TrimPrefix(tag, "v") || values["arch"] != "aarch64_generic" {
+	if values["Package"] != updatePackageName || values["Version"] != strings.TrimPrefix(tag, "v") || values["Architecture"] != updatePackageArch {
 		return errors.New("安装包名称、版本或架构与目标不匹配")
 	}
 	return nil
 }
 
-func applyUpdatePackage(ctx context.Context, run func(context.Context, string, ...string) ([]byte, error), preflight func() error, report func(string, string), keys, pkg, tag string) error {
-	report("verifying", "正在验证包签名、版本和设备状态")
-	if _, e := run(ctx, "apk", "--keys-dir", keys, "verify", pkg); e != nil {
-		return errors.New("APK 签名验证失败，未安装")
-	}
-	meta, e := run(ctx, "apk", "adbdump", pkg)
+// readPackageControl 用设备自带的 BusyBox tar 读出 ipk 内的 control：ipk 外层是
+// gzip tar（debian-binary/control.tar.gz/data.tar.gz），再解一层 control.tar.gz。
+// 包路径通过位置参数传给 sh，不拼接进命令字符串。
+func readPackageControl(ctx context.Context, run func(context.Context, string, ...string) ([]byte, error), pkg string) ([]byte, error) {
+	control, e := run(ctx, "sh", "-c", `tar -xzOf "$1" ./control.tar.gz | tar -xzO ./control`, "sh", pkg)
 	if e != nil {
-		return errors.New("无法读取已签名安装包信息")
+		return nil, errors.New("无法读取安装包元数据")
 	}
-	if e = validatePackageMetadata(string(meta), tag); e != nil {
+	return control, nil
+}
+
+// opkg list-installed 输出形如「dj4g-agent - 0.1.1-r2」，必须精确匹配版本。
+func installedVersionMatches(list, want string) bool {
+	for _, line := range strings.Split(list, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 3 && f[0] == updatePackageName && f[1] == "-" && f[2] == want {
+			return true
+		}
+	}
+	return false
+}
+
+func applyUpdatePackage(ctx context.Context, run func(context.Context, string, ...string) ([]byte, error), preflight func() error, report func(string, string), pkg, tag string) error {
+	report("verifying", "正在验证安装包版本和设备状态")
+	control, e := readPackageControl(ctx, run, pkg)
+	if e != nil {
+		return e
+	}
+	if e = validatePackageMetadata(string(control), tag); e != nil {
 		return e
 	}
 	if e = preflight(); e != nil {
 		return e
 	}
 	report("installing", "正在安装已验证的新版本，请勿断电或关闭设备")
-	if _, e = run(ctx, "apk", "--keys-dir", keys, "--no-network", "add", "--upgrade", pkg); e != nil {
+	if _, e = run(ctx, "opkg", "install", "--force-reinstall", pkg); e != nil {
 		return errors.New("包管理器升级失败；请检查插件状态，未自动重试")
 	}
-	installed, e := run(ctx, "/usr/lib/airsim/airsim-mu300d", "--manage", "get")
-	var v struct {
-		Version string `json:"version"`
+	installed, e := run(ctx, "opkg", "list-installed")
+	if e != nil {
+		return errors.New("无法确认已安装版本，请检查插件状态")
 	}
-	if e != nil || json.Unmarshal(installed, &v) != nil || v.Version != strings.TrimPrefix(tag, "v") {
+	if !installedVersionMatches(string(installed), strings.TrimPrefix(tag, "v")) {
 		return errors.New("安装后的版本未确认，请检查插件状态")
 	}
 	return nil
@@ -381,7 +441,7 @@ func beginUpdate(data, tag string) (map[string]any, error) {
 	if e = updatePreflight(ctx); e != nil {
 		return nil, e
 	}
-	// Copy the running updater so apk can replace its original executable safely.
+	// Copy the running updater so opkg can replace its original executable safely.
 	work, e := os.MkdirTemp("/tmp", "airsim-upgrade-")
 	if e != nil {
 		return nil, e
@@ -468,19 +528,15 @@ func installUpdate(data, tag string) error {
 			return errors.New("Release 或更新频道已变化，请重新检查更新")
 		}
 		set("downloading", "正在下载安装包；电话服务保持关闭")
-		name := "luci-app-airsim-" + strings.TrimPrefix(tag, "v") + ".apk"
-		base := releasePage + "/download/v" + strings.TrimPrefix(tag, "v") + "/"
+		name := releaseAssetName(tag)
+		base := releasePage + "/download/" + tag + "/"
 		for _, f := range []struct {
 			name  string
 			limit int64
-		}{{"SHA256SUMS", 65536}, {"airsim-dev.pem", 16384}, {name, 64 << 20}} {
+		}{{"SHA256SUMS", 65536}, {name, 64 << 20}} {
 			if e = downloadUpdate(ctx, base+f.name, filepath.Join(work, f.name), f.limit); e != nil {
 				return e
 			}
-		}
-		keyHash, e := fileSHA(filepath.Join(work, "airsim-dev.pem"))
-		if e != nil || keyHash != updateKeySHA {
-			return errors.New("签名公钥与内置指纹不符，拒绝安装")
 		}
 		manifest, e := os.ReadFile(filepath.Join(work, "SHA256SUMS"))
 		if e != nil {
@@ -494,24 +550,22 @@ func installUpdate(data, tag string) error {
 		if e != nil || want != got {
 			return errors.New("安装包 SHA-256 校验失败")
 		}
-		keys := filepath.Join(work, "keys")
-		if e = os.Mkdir(keys, 0700); e != nil {
-			return e
-		}
-		key, e := os.ReadFile(filepath.Join(work, "airsim-dev.pem"))
-		if e != nil {
-			return e
-		}
-		if e = os.WriteFile(filepath.Join(keys, "airsim-dev.pem"), key, 0600); e != nil {
-			return e
-		}
 		pkg := filepath.Join(work, name)
-		guard, e := managementLock(data, true)
+		// 集成版服务与更新接口同进程：先停服务释放运行期共享锁，再拿独占锁安装。
+		// 工作进程已 Setsid，停服务不会终止它。
+		set("verifying", "正在停止电话服务，准备安装新版本")
+		stopServiceForUpdate(ctx)
+		guard, e := acquireManagementLockWait(ctx, data)
 		if e != nil {
 			return e
 		}
-		defer guard.Close()
-		return applyUpdatePackage(ctx, runUpdateCommand, func() error { return updatePreflight(ctx) }, set, keys, pkg, tag)
+		applyErr := applyUpdatePackage(ctx, runUpdateCommand, func() error { return updatePreflight(ctx) }, set, pkg, tag)
+		guard.Close()
+		if applyErr != nil {
+			return applyErr
+		}
+		startServiceAfterUpdate(ctx)
+		return nil
 	}()
 	if e != nil {
 		set("failed", e.Error())

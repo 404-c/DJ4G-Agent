@@ -2,7 +2,10 @@ package gatewayd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,117 +13,97 @@ import (
 	"time"
 )
 
-type smsProcessExit int
-
-func (e smsProcessExit) Error() string { return "fixture process status" }
-func (e smsProcessExit) ExitCode() int { return int(e) }
-
-func TestUpdateBlocksNativeSMSAndUnknownProcessState(t *testing.T) {
-	for _, tc := range []struct {
-		output string
-		err    error
-		idle   bool
-	}{
-		{"", smsProcessExit(1), true},
-		{"123", nil, false},
-		{"", nil, false},
-		{"", smsProcessExit(127), false},
-		{"", context.DeadlineExceeded, false},
-		{"123", smsProcessExit(1), false},
-	} {
-		err := nativeSMSUpdateIdle(context.Background(), func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name != "pidof" || len(args) != 1 || args[0] != "mu300-sms" {
-				t.Fatal("wrong native SMS check")
-			}
-			return []byte(tc.output), tc.err
-		})
-		if (err == nil) != tc.idle {
-			t.Fatal("native SMS idle incorrectly inferred")
-		}
-	}
-}
+// 与 404-c/DJ4G-Agent 真实 ipk（build-ipk.sh 生成）的 control 一致，只省略动态字段。
+const testUpdateControl = "Package: dj4g-agent\nVersion: 0.1.1-r2\nDepends: libc, luci-base, rpcd, ca-bundle\nSection: utils\nPriority: optional\nArchitecture: aarch64_cortex-a53\nInstalled-Size: 16844\nMaintainer: DJ4G-Agent contributors\nDescription: DJ4G-Agent - AirSIM telephony gateway for OpenWrt + DJI 4G module\n"
+const testUpdateIPKAsset = "dj4g-agent_0.1.1-r2_aarch64_cortex-a53.ipk"
+const testUpdateIPKPath = "/tmp/" + testUpdateIPKAsset
 
 func TestUpdateInstallTransactionFailsClosed(t *testing.T) {
-	for _, mode := range []string{"success", "bad-signature", "wrong-version", "busy", "apk-failure", "installed-version-mismatch"} {
+	for _, mode := range []string{"success", "control-failure", "wrong-package", "wrong-version", "wrong-arch", "busy", "opkg-failure", "installed-version-mismatch", "list-installed-failure"} {
 		t.Run(mode, func(t *testing.T) {
-			applied, verified, preflight := 0, false, false
-			run := func(ctx context.Context, name string, args ...string) ([]byte, error) {
-				a := strings.Join(args, " ")
-				switch {
-				case strings.Contains(a, " verify "):
-					if mode == "bad-signature" {
-						return nil, errors.New("bad signature")
+			var phases []string
+			applied, preflightCalled := 0, false
+			run := func(_ context.Context, name string, args ...string) ([]byte, error) {
+				switch name {
+				case "sh":
+					script := `tar -xzOf "$1" ./control.tar.gz | tar -xzO ./control`
+					if len(args) != 4 || args[0] != "-c" || args[1] != script || args[2] != "sh" || args[3] != testUpdateIPKPath {
+						t.Fatalf("unexpected control read: %s %v", name, args)
 					}
-					verified = true
-					return nil, nil
-				case strings.HasPrefix(a, "adbdump "):
-					if !verified {
-						t.Fatal("read unverified metadata")
+					if preflightCalled || applied != 0 || len(phases) != 1 || phases[0] != "verifying" {
+						t.Fatal("read package metadata out of order")
 					}
-					v := "0.1.0-r15"
-					if mode == "wrong-version" {
-						v = "0.1.0-r12"
+					if mode == "control-failure" {
+						return nil, errors.New("tar failed")
 					}
-					return []byte("info:\n  name: luci-app-airsim\n  version: " + v + "\n  arch: aarch64_generic\npaths:"), nil
-				case strings.Contains(a, " add "):
-					if !verified || !preflight || !strings.Contains(a, "--no-network") || strings.Contains(a, "allow-untrusted") {
-						t.Fatal("unsafe install sequence")
+					control := testUpdateControl
+					switch mode {
+					case "wrong-package":
+						control = strings.Replace(control, "Package: dj4g-agent", "Package: luci-app-airsim", 1)
+					case "wrong-version":
+						control = strings.Replace(control, "Version: 0.1.1-r2", "Version: 0.1.0-r1", 1)
+					case "wrong-arch":
+						control = strings.Replace(control, "aarch64_cortex-a53", "aarch64_generic", 1)
 					}
-					applied++
-					if mode == "apk-failure" {
-						return nil, errors.New("apk failed")
+					return []byte(control), nil
+				case "opkg":
+					if len(args) == 0 {
+						t.Fatal("empty opkg call")
 					}
-					return nil, nil
-				default:
-					if applied != 1 {
-						t.Fatal("queried installed version before apply")
+					switch args[0] {
+					case "install":
+						if !preflightCalled || applied != 0 || len(phases) != 2 || phases[1] != "installing" {
+							t.Fatal("installed before verification/preflight")
+						}
+						if len(args) != 3 || args[1] != "--force-reinstall" || args[2] != testUpdateIPKPath {
+							t.Fatalf("unsafe install arguments: %v", args)
+						}
+						applied++
+						if mode == "opkg-failure" {
+							return nil, errors.New("opkg failed")
+						}
+						return nil, nil
+					case "list-installed":
+						if applied != 1 {
+							t.Fatal("queried installed version before apply")
+						}
+						if mode == "list-installed-failure" {
+							return nil, errors.New("opkg failed")
+						}
+						if mode == "installed-version-mismatch" {
+							return []byte("dj4g-agent - 0.1.0-r1\n"), nil
+						}
+						return []byte("base-files - 1.0\n" + updatePackageName + " - 0.1.1-r2\n"), nil
 					}
-					if mode == "installed-version-mismatch" {
-						return []byte(`{"version":"0.1.0-r12"}`), nil
-					}
-					return []byte(`{"version":"0.1.0-r15"}`), nil
 				}
+				t.Fatalf("unexpected command: %s %v", name, args)
+				return nil, nil
 			}
 			e := applyUpdatePackage(context.Background(), run, func() error {
-				preflight = true
+				if len(phases) != 1 || phases[0] != "verifying" {
+					t.Fatal("preflight before package metadata verification")
+				}
+				preflightCalled = true
 				if mode == "busy" {
 					return errors.New("busy")
 				}
 				return nil
-			}, func(string, string) {}, "/keys", "/pkg.apk", "v0.1.0-r15")
+			}, func(phase, _ string) { phases = append(phases, phase) }, testUpdateIPKPath, "v0.1.1-r2")
 			if (e == nil) != (mode == "success") {
 				t.Fatal(mode, e)
 			}
-			if (mode == "bad-signature" || mode == "wrong-version" || mode == "busy") && applied != 0 {
-				t.Fatal("unsafe package installed")
-			}
 			if applied > 1 {
 				t.Fatal("install retried")
+			}
+			if mode == "control-failure" || strings.HasPrefix(mode, "wrong-") {
+				if preflightCalled || applied != 0 {
+					t.Fatal("invalid package reached preflight/install")
+				}
 			}
 		})
 	}
 }
 
-func TestUpdateIdleRequiresPositiveEvidence(t *testing.T) {
-	for _, tc := range []struct {
-		clcc string
-		sms  map[string]any
-		ok   bool
-	}{
-		{"\r\nOK\r\n", map[string]any{"none": float64(1)}, true},
-		{"OK", map[string]any{"done": float64(1), "running": float64(0)}, true},
-		{"NOTOK", map[string]any{"none": float64(1)}, false},
-		{"ERROR\nOK", map[string]any{"none": float64(1)}, false},
-		{"", map[string]any{"none": float64(1)}, false},
-		{"+CLCC: 1,0,3,3,0\nOK", map[string]any{"none": float64(1)}, false},
-		{"OK", nil, false},
-		{"OK", map[string]any{"done": true, "running": true}, false},
-	} {
-		if e := validateUpdateIdle(tc.clcc, tc.sms); (e == nil) != tc.ok {
-			t.Fatalf("idle decision incorrect: %q %v %v", tc.clcc, tc.sms, e)
-		}
-	}
-}
 func TestUpdateDownloadBoundaries(t *testing.T) {
 	for _, s := range []string{"https://github.com/owner/repo/file", "https://release-assets.githubusercontent.com/file?signature=x", "https://objects.githubusercontent.com/a"} {
 		if !allowedReleaseDownload(s) {
@@ -140,66 +123,51 @@ func TestUpdateDownloadBoundaries(t *testing.T) {
 		t.Fatal("bad URL wrote a file")
 	}
 }
-func TestUpdateChecksumAndSignedIdentity(t *testing.T) {
+
+func TestUpdateChecksumAndPackageMetadata(t *testing.T) {
 	h := strings.Repeat("a", 64)
-	name := "luci-app-airsim-0.1.0-r15.apk"
-	if got, e := checksumFor([]byte(h+"  "+name+"\n"), name); e != nil || got != h {
+	if got, e := checksumFor([]byte(h+"  "+testUpdateIPKAsset+"\n"), testUpdateIPKAsset); e != nil || got != h {
 		t.Fatal(got, e)
 	}
-	for _, s := range []string{h + "  other.apk", "bad  " + name, h + "  " + name + "\n" + h + "  " + name} {
-		if _, e := checksumFor([]byte(s), name); e == nil {
+	for _, s := range []string{h + "  other.ipk", "bad  " + testUpdateIPKAsset, h + "  " + testUpdateIPKAsset + "\n" + h + "  " + testUpdateIPKAsset} {
+		if _, e := checksumFor([]byte(s), testUpdateIPKAsset); e == nil {
 			t.Fatal("invalid manifest accepted")
 		}
 	}
-	meta := "info:\n  name: luci-app-airsim\n  version: 0.1.0-r15\n  arch: aarch64_generic\npaths:\n  name: ignored"
-	if e := validatePackageMetadata(meta, "v0.1.0-r15"); e != nil {
+	if e := validatePackageMetadata(testUpdateControl, "v0.1.1-r2"); e != nil {
 		t.Fatal(e)
 	}
-	for _, s := range []string{strings.Replace(meta, "0.1.0-r15", "0.1.0-r12", 1), strings.Replace(meta, "aarch64_generic", "x86_64", 1), strings.Replace(meta, "luci-app-airsim", "unrelated", 1), "  name: luci-app-airsim\n" + meta} {
-		if validatePackageMetadata(s, "v0.1.0-r15") == nil {
-			t.Fatal("wrong signed identity accepted")
+	if e := validatePackageMetadata(strings.ReplaceAll(testUpdateControl, "\n", "\r\n"), "v0.1.1-r2"); e != nil {
+		t.Fatal("CRLF control rejected", e)
+	}
+	for _, s := range []string{
+		strings.Replace(testUpdateControl, "Version: 0.1.1-r2", "Version: 0.1.0-r1", 1),
+		strings.Replace(testUpdateControl, "aarch64_cortex-a53", "aarch64_generic", 1),
+		strings.Replace(testUpdateControl, "Package: dj4g-agent", "Package: unrelated", 1),
+		"Package: dj4g-agent\n" + testUpdateControl,
+		"",
+	} {
+		if validatePackageMetadata(s, "v0.1.1-r2") == nil {
+			t.Fatal("wrong package metadata accepted")
 		}
 	}
 }
-func TestUpdatePersistenceInterruptedJobAndCache(t *testing.T) {
-	dir := t.TempDir()
-	p, e := updatePolicyRead(dir)
-	if e != nil || !p.Automatic || !p.Previews {
-		t.Fatal("default check policy", e)
+
+func TestUpdateInstalledVersionMatch(t *testing.T) {
+	list := "base-files - 1.0\n" + updatePackageName + " - 0.1.1-r2\n"
+	if !installedVersionMatches(list, "0.1.1-r2") {
+		t.Fatal("exact installed version not matched")
 	}
-	if e = updateWrite(dir, "update-policy.json", updatePolicy{}); e != nil {
-		t.Fatal(e)
-	}
-	p, e = updatePolicyRead(dir)
-	if e != nil || p.Automatic || p.Previews {
-		t.Fatal("disable not persisted")
-	}
-	info, _ := os.Stat(filepath.Join(dir, "update-policy.json"))
-	if info.Mode().Perm() != 0600 {
-		t.Fatal("unsafe mode")
-	}
-	_ = updateWrite(dir, "update-job.json", updateJob{Phase: "installing", Target: "v0.1.0-r15"})
-	lock, e := updateFileLock(dir, "update-install.lock")
-	if e != nil {
-		t.Fatal(e)
-	}
-	if !updateStatus(dir)["busy"].(bool) {
-		t.Fatal("lost running job")
-	}
-	lock.Close()
-	if updateStatus(dir)["job"].(updateJob).Phase != "interrupted" {
-		t.Fatal("stale job shown as still installing")
-	}
-	_ = updateWrite(dir, "update-cache.json", updateCache{CheckedAt: time.Now(), Previews: true, Result: map[string]any{"status": "current", "latest": "v0.1.0-r15"}})
-	r, e := checkUpdatesCached(context.Background(), dir, true, false)
-	if e != nil || r["latest"] != "v0.1.0-r15" {
-		t.Fatal("fresh cache not used", e)
-	}
-}
-func TestUpdateRejectsUnsafeTagWithoutSpawning(t *testing.T) {
-	for _, tag := range []string{"../../tmp/bad", "v0.0.0-r0", "v1.0.0-r1;reboot", "latest", ""} {
-		if _, e := beginUpdate(t.TempDir(), tag); e == nil {
-			t.Fatal("unsafe tag accepted", tag)
+	for _, tc := range []struct {
+		list, want string
+	}{
+		{"", "0.1.1-r2"},
+		{"dj4g-agent - 0.1.1-r2-extra\n", "0.1.1-r2"},
+		{"dj4g-agent_0.1.1-r2 - 0.1.1-r2\n", "0.1.1-r2"},
+		{"dj4g-agent - 0.1.0-r1\n", "0.1.1-r2"},
+	} {
+		if installedVersionMatches(tc.list, tc.want) {
+			t.Fatalf("false version match: %q", tc.list)
 		}
 	}
 }
@@ -210,12 +178,12 @@ func TestUpdatePlatformRequiresCapabilitiesNotReleaseNumbers(t *testing.T) {
 		queryError          bool
 		ok                  bool
 	}{
-		{name: "aarch64-without-version-files", arch: "aarch64\n", ok: true},
+		{name: "aarch64-with-required-tools", arch: "aarch64\n", ok: true},
 		{name: "wrong-architecture", arch: "x86_64"},
 		{name: "unknown-architecture", queryError: true},
-		{name: "missing-audio", arch: "aarch64", missing: "mu300-voice"},
-		{name: "missing-dsp", arch: "aarch64", missing: "mu300-audio-dsp"},
-		{name: "missing-apk", arch: "aarch64", missing: "apk"},
+		{name: "missing-opkg", arch: "aarch64", missing: "opkg"},
+		{name: "missing-tar", arch: "aarch64", missing: "tar"},
+		{name: "missing-sha256sum", arch: "aarch64", missing: "sha256sum"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := func(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -237,5 +205,93 @@ func TestUpdatePlatformRequiresCapabilitiesNotReleaseNumbers(t *testing.T) {
 				t.Fatalf("platform result = %v, want allowed=%v", e, tc.ok)
 			}
 		})
+	}
+}
+
+func TestUpdateServiceListening(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	url := srv.URL
+	if !serviceListening(context.Background(), url) {
+		t.Fatal("HTTP response not treated as running service")
+	}
+	srv.Close()
+	if serviceListening(context.Background(), url) {
+		t.Fatal("stopped service treated as running")
+	}
+}
+
+func TestUpdateSelectionRequiresIPKAsset(t *testing.T) {
+	var releases []githubRelease
+	if e := json.Unmarshal([]byte(`[
+	 {"tag_name":"v0.1.1-r2","assets":[{"name":"SHA256SUMS"},{"name":"dj4g-agent_0.1.1-r2_aarch64_cortex-a53.ipk"}]},
+	 {"tag_name":"v0.1.1-r3","assets":[{"name":"dj4g-agent-0.1.1-r3_aarch64_cortex-a53.ipk"}]},
+	 {"tag_name":"v0.1.1-r4","assets":[{"name":"dj4g-agent_0.1.1-r4_arm_cortex-a7_neon-vfpv4.ipk"}]},
+	 {"tag_name":"v0.1.1-r5","assets":[{"name":"luci-app-airsim-0.1.1-r5.apk"}]},
+	 {"tag_name":"v0.1.1-r6","prerelease":true,"assets":[{"name":"dj4g-agent_0.1.1-r6_aarch64_cortex-a53.ipk"}]}
+	]`), &releases); e != nil {
+		t.Fatal(e)
+	}
+	if r := selectRelease(releases, "0.1.1-r1", false); r["status"] != "available" || r["latest"] != "v0.1.1-r2" {
+		t.Fatal("installable ipk asset not selected", r)
+	}
+	if r := selectRelease(releases, "0.1.1-r2", false); r["status"] != "current" {
+		t.Fatal(r)
+	}
+	if r := selectRelease(releases, "0.1.1-r1", true); r["latest"] != "v0.1.1-r6" {
+		t.Fatal("prerelease ipk asset not selected when previews enabled", r)
+	}
+}
+
+func TestUpdateReleaseAssetName(t *testing.T) {
+	for _, tag := range []string{"v0.1.1-r2", "0.1.1-r2"} {
+		if got := releaseAssetName(tag); got != testUpdateIPKAsset {
+			t.Fatalf("asset name for %q = %q", tag, got)
+		}
+	}
+}
+
+func TestUpdatePersistenceInterruptedJobAndCache(t *testing.T) {
+	dir := t.TempDir()
+	p, e := updatePolicyRead(dir)
+	if e != nil || !p.Automatic || !p.Previews {
+		t.Fatal("default check policy", e)
+	}
+	if e = updateWrite(dir, "update-policy.json", updatePolicy{}); e != nil {
+		t.Fatal(e)
+	}
+	p, e = updatePolicyRead(dir)
+	if e != nil || p.Automatic || p.Previews {
+		t.Fatal("disable not persisted")
+	}
+	info, _ := os.Stat(filepath.Join(dir, "update-policy.json"))
+	if info.Mode().Perm() != 0600 {
+		t.Fatal("unsafe mode")
+	}
+	_ = updateWrite(dir, "update-job.json", updateJob{Phase: "installing", Target: "v0.1.1-r2"})
+	lock, e := updateFileLock(dir, "update-install.lock")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !updateStatus(dir)["busy"].(bool) {
+		t.Fatal("lost running job")
+	}
+	lock.Close()
+	if updateStatus(dir)["job"].(updateJob).Phase != "interrupted" {
+		t.Fatal("stale job shown as still installing")
+	}
+	_ = updateWrite(dir, "update-cache.json", updateCache{CheckedAt: time.Now(), Previews: true, Result: map[string]any{"status": "current", "latest": "v0.1.1-r2"}})
+	r, e := checkUpdatesCached(context.Background(), dir, true, false)
+	if e != nil || r["latest"] != "v0.1.1-r2" {
+		t.Fatal("fresh cache not used", e)
+	}
+}
+
+func TestUpdateRejectsUnsafeTagWithoutSpawning(t *testing.T) {
+	for _, tag := range []string{"../../tmp/bad", "v0.0.0-r0", "v1.0.0-r1;reboot", "latest", ""} {
+		if _, e := beginUpdate(t.TempDir(), tag); e == nil {
+			t.Fatal("unsafe tag accepted", tag)
+		}
 	}
 }

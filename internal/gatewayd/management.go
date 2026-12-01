@@ -242,8 +242,17 @@ func diagnosticReport(s map[string]any, settings managementSettings) map[string]
 	}
 }
 
-const releasePage = "https://github.com/kai-wu-cortex/airsim-mu300/releases"
-const releasesAPI = "https://api.github.com/repos/kai-wu-cortex/airsim-mu300/releases?per_page=30"
+const releasePage = "https://github.com/404-c/DJ4G-Agent/releases"
+const releasesAPI = "https://api.github.com/repos/404-c/DJ4G-Agent/releases?per_page=30"
+
+// 本仓 Release 只发布固定架构的 ipk；资产名精确匹配，避免把校验和或其他
+// Release 的文件当成安装包。
+const updatePackageName = "dj4g-agent"
+const updatePackageArch = "aarch64_cortex-a53"
+
+func releaseAssetName(tag string) string {
+	return updatePackageName + "_" + strings.TrimPrefix(tag, "v") + "_" + updatePackageArch + ".ipk"
+}
 
 var releasePattern = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)-r(\d+)$`)
 
@@ -298,8 +307,9 @@ func selectRelease(releases []githubRelease, current string, previews bool) map[
 		}
 		installable := false
 		for _, a := range r.Assets {
-			if a.Name == "luci-app-airsim-"+strings.TrimPrefix(r.Tag, "v")+".apk" {
+			if a.Name == releaseAssetName(r.Tag) {
 				installable = true
+				break
 			}
 		}
 		if installable && (selected == nil || newer(r.Tag, selected.Tag)) {
