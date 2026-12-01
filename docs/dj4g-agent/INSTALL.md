@@ -31,7 +31,7 @@ which atcmd qmicli sms 2>/dev/null
 本仓库在 [Releases](https://github.com/404-c/DJ4G-Agent/releases) 发布 ipk（arm64）：
 
 ```sh
-wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.2-r12_aarch64_cortex-a53.ipk
+wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.2-r13_aarch64_cortex-a53.ipk
 opkg install /tmp/dj4g-agent.ipk
 ```
 
@@ -246,3 +246,25 @@ LuCI「维护与更新」页也提供「运行模式」卡片（切换前会确�
 
 随行号模式需要设备上已有原厂组件（`/etc/init.d/hideck-native`、
 `/etc/init.d/suixinghao-native`）；没有时界面会禁用「切到随行号」并说明原因。
+
+
+## 外网播放通话录音
+
+录音由 agent 在 `192.168.31.1:8790` 提供（token 保护）。外网通过路由器域名
+（nginx `8443`，LuCI 同一入口）播放时，需要在 nginx 的 `xocen.cc.cd` server 块里
+加一条反代（设备上已加）：
+
+```nginx
+location ^~ /airsim-recordings/ {
+    limit_except GET HEAD { deny all; }
+    proxy_pass http://192.168.31.1:8790/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_buffering off;
+    expires -1;
+}
+```
+
+LuCI 页面会自动选择播放地址：局域网 HTTP 用 `http://192.168.31.1:8790`，
+HTTPS（外网 8443/443）用同源 `/airsim-recordings`，token 仍由 agent 校验。

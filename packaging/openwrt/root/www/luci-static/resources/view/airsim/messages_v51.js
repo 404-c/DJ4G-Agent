@@ -33,8 +33,9 @@ var TABLE_CSS = '.as-root[data-page="messages"] table.as-table th{text-align:cen
 
 function recordingsCard() {
 	var files = [], calls = [], selected = {}, body = E('div'), hint = E('p', { 'class': 'as-caption' }, ''), filter = '';
-	var base = '', token = '', page = 1, PER = 20;
-	function urlFor(n) { return base + '/' + n.split('/').map(encodeURIComponent).join('/') + '?t=' + encodeURIComponent(token); }
+	var base = '', webBase = '', token = '', page = 1, PER = 20;
+	function recBase() { return (window.location.protocol === 'https:' && (webBase || '/airsim-recordings')) || base; }
+	function urlFor(n) { return recBase() + '/' + n.split('/').map(encodeURIComponent).join('/') + '?t=' + encodeURIComponent(token); }
 	function dirTag(stem) { if (/-in-/.test(stem)) return '呼入'; if (/-out-/.test(stem)) return '呼出'; return '通话'; }
 	function numberTag(stem) { var m = /-(?:in|out)-(\d+)/.exec(stem); return m ? m[1] : '—'; }
 	function selKeys() { return calls.filter(function (c) { return selected[c.key]; }).map(function (c) { return c.merged || (c.dir + '/' + c.stem + '.wav'); }); }
@@ -103,10 +104,10 @@ function recordingsCard() {
 				} }, '删除')])
 			]);
 		});
-		body.appendChild(E('table', { 'class': 'as-table', style: 'width:100%' }, [
+		body.appendChild(E('div', { 'class': 'as-table-scroll' }, [E('table', { 'class': 'as-table', style: 'width:100%' }, [
 			E('thead', {}, [E('tr', {}, [E('th', {}, ''), E('th', {}, '时间'), E('th', {}, '方向'), E('th', {}, '号码'), E('th', {}, '大小'), E('th', {}, '试听'), E('th', {}, '下载'), E('th', {}, '删除')])]),
 			E('tbody', {}, rows)
-		]));
+		])]));
 		var tb = body.querySelector('table.as-table');
 		if (tb) {
 			tb.style.setProperty('table-layout', 'fixed', 'important');
@@ -136,7 +137,7 @@ function recordingsCard() {
 		]));
 	}
 	async function load() {
-		try { var r = await listRec(); files = (r && r.files) || []; base = (r && r.base) || ''; token = (r && r.token) || ''; calls = groupCalls(files); selected = {}; paint(); }
+		try { var r = await listRec(); files = (r && r.files) || []; base = (r && r.base) || ''; webBase = (r && (r.base_web || r.web_base)) || '/airsim-recordings'; token = (r && r.token) || ''; calls = groupCalls(files); selected = {}; paint(); }
 		catch (e) { hint.textContent = '录音读取失败：' + (e.message || '未知'); }
 	}
 	load();
