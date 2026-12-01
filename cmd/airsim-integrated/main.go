@@ -17,12 +17,20 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 
 	"airsim.local/dj4g/internal/cloudagent"
 	"airsim.local/dj4g/internal/gatewayd"
 )
 
 func main() {
+	// 网关的一次性/子命令模式（升级 worker、维护 worker、prepare-service 等）
+	// 不能再启动集成版的电话/音频/Relay 服务，否则会与正在运行的服务抢端口，
+	// 子命令还没执行就被 log.Fatal 打断——升级 worker 曾因此在停服务前退出。
+	if gatewayOnlyMode(os.Args[1:]) {
+		gatewayd.Run(os.Args[1:])
+		return
+	}
 	log.SetFlags(log.LstdFlags)
 	debugAdd("system", "", "agent initialized", "", map[string]string{
 		"version": debugAgentVersion, "runtime": "airsim-integrated",
@@ -73,4 +81,22 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// gatewayOnlyMode 判断参数是否属于 gatewayd 独占的一次性子命令。
+func gatewayOnlyMode(args []string) bool {
+	for _, raw := range args {
+		name := raw
+		if i := strings.IndexByte(raw, '='); i >= 0 {
+			name = raw[:i]
+		}
+		switch name {
+		case "--update-worker", "--update-monitor", "--prepare-service",
+			"--device-worker", "--device-boot", "--manage", "--run-agent",
+			"--audio-self-test", "--kernel-7-3",
+			"--early-media-trial-arm", "--early-media-trial-revoke":
+			return true
+		}
+	}
+	return false
 }
