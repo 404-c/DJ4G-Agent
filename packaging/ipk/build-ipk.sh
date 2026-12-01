@@ -4,7 +4,7 @@
 # 用法：
 #   packaging/ipk/build-ipk.sh
 # 可选环境变量：
-#   VERSION=0.1.2-r12            包版本
+#   VERSION=0.1.2-r13            包版本
 #   ARCH_PKG=aarch64_cortex-a53 包的 Architecture 字段
 #   GOARCH=arm64                交叉编译目标
 #   BINARY=/path/to/DJ4G-Agent  用现成二进制，跳过编译
@@ -14,7 +14,7 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-VERSION=${VERSION:-0.1.2-r12}
+VERSION=${VERSION:-0.1.2-r13}
 ARCH_PKG=${ARCH_PKG:-aarch64_cortex-a53}
 GOARCH=${GOARCH:-arm64}
 OUT=${OUT:-$ROOT/dist}

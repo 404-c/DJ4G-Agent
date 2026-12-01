@@ -107,13 +107,13 @@ call)
 	recordings_list)
 		dir=/opt/airsim/recordings
 		token=$(cat /opt/airsim/data/recordings.token 2>/dev/null)
-		if [ ! -d "$dir" ]; then printf '{"ok":true,"files":[],"total":0,"base":"http://192.168.31.1:8790","token":"%s"}\n' "$token"; exit 0; fi
+		if [ ! -d "$dir" ]; then printf '{"ok":true,"files":[],"total":0,"base":"http://192.168.31.1:8790","base_web":"/airsim-recordings","token":"%s"}\n' "$token"; exit 0; fi
 		find "$dir" -maxdepth 2 -name '*.wav' 2>/dev/null | while IFS= read -r f; do
 			rel=${f#$dir/}
 			size=$(stat -c %s "$f" 2>/dev/null || echo 0)
 			mt=$(stat -c %Y "$f" 2>/dev/null || echo 0)
 			printf '%s\t%s\t%s\n' "$rel" "$size" "$mt"
-		done | $JQ -R -s --arg base "http://192.168.31.1:8790" --arg token "$token" 'split("\n") | map(select(length>0) | split("\t") | {name:.[0], size:(.[1]|tonumber), mtime:(.[2]|tonumber), duration_s:((.[1]|tonumber)/32000|floor)}) | sort_by(-.mtime) | {ok:true, files:., total:(map(.size)|add // 0), base:$base, token:$token}' 2>/dev/null \
+		done | $JQ -R -s --arg base "http://192.168.31.1:8790" --arg base_web "/airsim-recordings" --arg token "$token" 'split("\n") | map(select(length>0) | split("\t") | {name:.[0], size:(.[1]|tonumber), mtime:(.[2]|tonumber), duration_s:((.[1]|tonumber)/32000|floor)}) | sort_by(-.mtime) | {ok:true, files:., total:(map(.size)|add // 0), base:$base, base_web:$base_web, token:$token}' 2>/dev/null \
 			|| printf '%s\n' '{"ok":true,"files":[],"total":0}'
 		;;
 	recordings_delete)
