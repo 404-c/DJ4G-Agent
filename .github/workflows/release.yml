@@ -43,6 +43,17 @@ jobs:
           sha256sum *.ipk > SHA256SUMS
           cat SHA256SUMS
 
+      - name: 签名校验清单
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          test -n "$RELEASE_SIGNING_KEY" || { echo 'missing RELEASE_SIGNING_KEY secret' >&2; exit 1; }
+          umask 077
+          printf '%s' "$RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/release.pem"
+          openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/release.pem" -in dist/SHA256SUMS -out dist/SHA256SUMS.sig
+          rm -f "$RUNNER_TEMP/release.pem"
+          test "$(stat -c%s dist/SHA256SUMS.sig)" = 64
+
       - name: 上传构建产物（手动触发时）
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
@@ -58,7 +69,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
-            dist/*.ipk dist/SHA256SUMS \
+            dist/*.ipk dist/SHA256SUMS dist/SHA256SUMS.sig \
             --verify-tag \
             --generate-notes \
             --title "DJ4G-Agent ${GITHUB_REF_NAME}"
