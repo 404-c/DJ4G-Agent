@@ -21,6 +21,10 @@ import (
 
 var agentVersion = "0.4.7"
 
+// productVersion 由构建注入（-X），与网关 /status 的产品版本保持一致；
+// agentVersion 保留上游协议编号以兼容旧客户端。
+var productVersion = "dev"
+
 const (
 	// 监听所有本机接口以容忍 ECM 地址晚于 init 服务出现；请求层仍只放行 USB 私网与环回。
 	listenAddress = "127.0.0.1:8576"
@@ -105,7 +109,7 @@ func newAgent(atPath string) *agent {
 	service.at.setDebugHandler(func(direction, summary, payload string) {
 		service.debug.add("at", direction, summary, payload, nil)
 	})
-	service.debug.add("system", "", "agent initialized", "", map[string]string{"version": agentVersion})
+	service.debug.add("system", "", "agent initialized", "", map[string]string{"version": agentVersion, "product_version": productVersion})
 	if voiceBackendErr != nil {
 		service.debug.add("voice-backend", "error", "语音后端配置无效", voiceBackendErr.Error(), nil)
 	} else {
@@ -210,7 +214,7 @@ func Run() {
 		_ = server.Shutdown(ctx)
 	}()
 
-	logger.Printf("监听 %s，版本 %s", listenAddress, agentVersion)
+	logger.Printf("监听 %s，版本 %s（产品 %s）", listenAddress, agentVersion, productVersion)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Fatalf("HTTP 服务退出: %v", err)
 	}

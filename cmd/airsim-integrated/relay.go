@@ -33,6 +33,9 @@ func runRelay() {
 	slot := fs.String("slot", "SIM 1", "sim_slot value to inject when missing")
 	_ = fs.Parse(nil)
 
+	if fi, e := os.Stat(*logPath); e == nil && fi.Size() > 1<<20 {
+		_ = os.Rename(*logPath, *logPath+".1")
+	}
 	lf, err := os.OpenFile(*logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		log.Fatalf("open log: %v", err)

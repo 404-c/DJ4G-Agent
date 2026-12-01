@@ -776,6 +776,12 @@ func runAgent(c agentConfig) {
 	db.load()
 	log.Printf("dj4g-agent starting: serial=%s at=%s listen=%s device=%s", *serial, *atBin, *listen, *device)
 
+	resolved := resolveATSerial(*serial)
+	if resolved != *serial {
+		log.Printf("at serial: %s 不存在，自动探测到 %s", *serial, resolved)
+		*serial = resolved
+		_ = os.Setenv("AIRSIM_AGENT_SERIAL", resolved)
+	}
 	if err := openModem(*serial); err != nil {
 		log.Fatalf("open modem %s: %v", *serial, err)
 	}
