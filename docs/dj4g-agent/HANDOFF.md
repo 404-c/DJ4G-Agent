@@ -33,7 +33,7 @@
 
 ## 3. 当前状态（2026-12-01 20:20）
 
-- 设备上通过 opkg 安装了 `dj4g-agent 0.1.2-r14`（二进制 md5 `a8d53242...`），服务 `DJ4G-Agent`（procd）运行中，`/usr/bin/DJ4G-Agent`；
+- 设备上通过 opkg 安装了 `dj4g-agent 0.1.2-r14`（二进制 md5 `39e77187...`），服务 `DJ4G-Agent`（procd）运行中，`/usr/bin/DJ4G-Agent`；
 - 在线更新通道已改为本仓库 404-c/DJ4G-Agent 的 ipk（rpcd `updates`/`update_install` → 本机 7581 管理接口 → detached worker：停服务 → `opkg install --force-reinstall` → 核对版本 → 拉起服务），已在设备上实测 0.1.2-r1→r3→r4→r5（首次签名校验）→r6 在线升级成功；发布签名（Ed25519）与维护页/更新入口均已启用；不再使用上游 airsim-mu300 的 APK/pem 通道；
 - 外网录音：nginx `xocen-direct-admin.conf` 已加 `/airsim-recordings/` → `192.168.31.1:8790` 反代，LuCI 在 HTTPS 下自动用同源地址播放；
 - 双模式：`/usr/libexec/airsim-mode set airsim|suixinghao`（或 LuCI 维护页）在 AirSIM 与随行号原厂后端之间二选一，切换会断开当前通话；详见 INSTALL.md「双模式」。
