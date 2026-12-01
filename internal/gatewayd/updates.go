@@ -491,6 +491,20 @@ func beginUpdate(data, tag string) (map[string]any, error) {
 	return map[string]any{"ok": true, "job": j}, nil
 }
 
+func cleanupStaleUpgradeDirs(current string) {
+	dirs, _ := filepath.Glob("/tmp/airsim-upgrade-*")
+	for _, dir := range dirs {
+		if dir == current {
+			continue
+		}
+		info, err := os.Stat(dir)
+		if err != nil || time.Since(info.ModTime()) < time.Hour {
+			continue
+		}
+		_ = os.RemoveAll(dir)
+	}
+}
+
 func installUpdate(data, tag string) error {
 	// FD 3 is the parent's exclusive install lock, retained until process exit.
 	lock := os.NewFile(3, "update-install.lock")
@@ -507,6 +521,7 @@ func installUpdate(data, tag string) error {
 		return errors.New("更新工作目录无效")
 	}
 	defer os.RemoveAll(work)
+	cleanupStaleUpgradeDirs(work)
 	set := func(phase, message string) {
 		_ = updateWrite(data, "update-job.json", updateJob{Phase: phase, Target: tag, Message: message, UpdatedAt: time.Now().UTC()})
 	}
@@ -572,11 +587,10 @@ func installUpdate(data, tag string) error {
 		}
 		applyErr := applyUpdatePackage(ctx, runUpdateCommand, func() error { return updatePreflight(ctx) }, set, pkg, tag)
 		guard.Close()
-		if applyErr != nil {
-			return applyErr
-		}
+		// 安装失败也必须把电话服务拉回来：worker 在安装前已主动停服，若这里直接
+		// 返回错误，设备会停在“无电话服务”的状态直到人工处理。
 		startServiceAfterUpdate(ctx)
-		return nil
+		return applyErr
 	}()
 	if e != nil {
 		set("failed", e.Error())

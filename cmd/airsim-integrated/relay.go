@@ -17,6 +17,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -463,9 +464,13 @@ func fastCommandPoller(logger *log.Logger) {
 			time.Sleep(5 * time.Second)
 			continue
 		}
-		// WebSocket 命令通道为主（即时下发）；HTTP 轮询降为 500ms 兜底，
-		// 覆盖 WS 断线重连期间以及 relay 未推送的历史命令。
-		time.Sleep(500 * time.Millisecond)
+		// WebSocket 命令通道为主（即时下发）；WS 连接期间 HTTP 轮询降到 5 秒
+		// 兜底（覆盖断线重连期与历史命令），未连接时保持 500ms。
+		pollDelay := 500 * time.Millisecond
+		if relayWSConnected.Load() {
+			pollDelay = 5 * time.Second
+		}
+		time.Sleep(pollDelay)
 
 		// 始终轮询：呼出（dial）发生在通话建立之前，没有 creds 文件也得能拉到命令。
 		var push struct {
@@ -1023,6 +1028,10 @@ func writeCloudMediaCreds(callID, callUUID, secret, direction string, logger *lo
 // relayBindLogOnce 只在首次建立命令通道时说明出口绑定，避免重连刷日志。
 var relayBindLogOnce sync.Once
 
+// relayWSConnected 表示命令 WebSocket 当前已连接；连接期间 HTTP 兜底轮询
+// 降到 5 秒一次（WS 即时下发，500ms 轮询是纯冗余）。
+var relayWSConnected atomic.Bool
+
 func commandSocketLoop(logger *log.Logger) {
 	backoff := 3 * time.Second
 	localModeLogged := false
@@ -1085,6 +1094,7 @@ func commandSocketLoop(logger *log.Logger) {
 			continue
 		}
 		backoff = 3 * time.Second
+		relayWSConnected.Store(true)
 		logger.Printf("command ws: connected")
 		client := &http.Client{Timeout: 20 * time.Second}
 		stop := make(chan struct{})
@@ -1122,6 +1132,7 @@ func commandSocketLoop(logger *log.Logger) {
 		}
 		close(stop)
 		_ = conn.Close()
+		relayWSConnected.Store(false)
 		logger.Printf("command ws: disconnected, reconnect in %s", backoff)
 		time.Sleep(backoff)
 		if backoff < 60*time.Second {
