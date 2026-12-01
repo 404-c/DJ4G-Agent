@@ -31,7 +31,7 @@ which atcmd qmicli sms 2>/dev/null
 本仓库在 [Releases](https://github.com/404-c/DJ4G-Agent/releases) 发布 ipk（arm64）：
 
 ```sh
-wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.2-r10_aarch64_cortex-a53.ipk
+wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.2-r11_aarch64_cortex-a53.ipk
 opkg install /tmp/dj4g-agent.ipk
 ```
 

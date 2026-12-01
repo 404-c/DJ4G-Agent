@@ -1,14 +1,13 @@
 #!/bin/sh
 # AirSIM / 随行号 双模式切换（同一时间只允许一个后端占用模组语音路由）。
 #
-#   airsim-mode status        输出 airsim|suixinghao|unknown
-#   airsim-mode set airsim    切到 AirSIM（DJ4G-Agent）
+#   airsim-mode status         输出 airsim|suixinghao|unknown
+#   airsim-mode set airsim     切到 AirSIM（DJ4G-Agent）
 #   airsim-mode set suixinghao 切到随行号原厂后端（hideck-native + voice-web）
 #
-# 设计约束：
-#   - 两个后端都用 127.0.0.1:7581，必须互斥；
-#   - 两边的路由看门狗 cron 会互相打断，切换时必须一起暂停/恢复；
-#   - 切换失败自动回滚到切换前的模式，避免设备停在无电话服务状态。
+# 顺序很关键：原厂 voice-web 的音频助手（arecord/aplay）必须在模组路由
+# （f_audio=1 + mavo-pcm-bridge）就绪之后启动，否则下行会读到 EOF/静音。
+# 切换失败自动回滚到切换前的模式。
 
 set -u
 
@@ -18,6 +17,15 @@ AGENT_INIT=/etc/init.d/DJ4G-Agent
 HIDECK_INIT=/etc/init.d/hideck-native
 VOICEWEB_INIT=/etc/init.d/suixinghao-native
 AGENT_STATUS_URL=http://127.0.0.1:7581/status
+ADB_BIN=/usr/libexec/hideck/adb
+ADB_SOCK=localfilesystem:/root/hideck/data/modem-voice/adb/adb.sock
+ADB_SERIAL=usb:1-1.2
+USB_DEV=/sys/bus/usb/devices/1-1.2
+AIRSIM_ROUTE=/opt/qdc507-tools/scripts/module-route.sh
+AIRSIM_ASSETS=/opt/qdc507-tools/assets
+VENDOR_ROUTE=/root/suixinghao/native/scripts/module-route.sh
+VENDOR_ASSETS=/root/suixinghao/native/assets
+VENDOR_DATA=/root/suixinghao/data
 VENDOR_PORTS="7575 7581"
 
 log() {
@@ -25,12 +33,18 @@ log() {
 	echo "$*"
 }
 
-kill_stale_voiceweb() {
-	# voice-web 被手动拉起过时可能留下 7581 占用进程（没有 rc.d 管理）。
-	for p in $(pidof voice-web 2>/dev/null); do
-		kill "$p" 2>/dev/null
-	done
-	sleep 1
+current_mode() {
+	if [ -s "$MODE_FILE" ]; then
+		cat "$MODE_FILE"
+		return
+	fi
+	if pidof DJ4G-Agent >/dev/null 2>&1; then
+		echo airsim
+	elif pidof voice-web >/dev/null 2>&1; then
+		echo suixinghao
+	else
+		echo unknown
+	fi
 }
 
 agent_ok() {
@@ -56,26 +70,54 @@ wait_ports() {
 	return 1
 }
 
-current_mode() {
-	if [ -s "$MODE_FILE" ]; then
-		cat "$MODE_FILE"
-		return
-	fi
-	if pidof DJ4G-Agent >/dev/null 2>&1; then
-		echo airsim
-	elif pidof voice-web >/dev/null 2>&1; then
-		echo suixinghao
-	else
-		echo unknown
-	fi
+adb_shell() {
+	ADB_LIBUSB=0 ADB_SERVER_SOCKET="$ADB_SOCK" "$ADB_BIN" -s "$ADB_SERIAL" shell "$1" 2>/dev/null
+}
+
+route_ready() {
+	out=$(adb_shell 'test "$(cat /sys/class/android_usb/f_audio/audio_enable 2>/dev/null)" = 1 && echo FA; grep -q "state: RUNNING" /proc/asound/card0/pcm4c/sub0/status && echo C; grep -q "state: RUNNING" /proc/asound/card0/pcm4p/sub0/status && echo P')
+	[ "$(printf '%s' "$out" | grep -c FA)" = 1 ] && [ "$(printf '%s' "$out" | grep -c C)" = 1 ] && [ "$(printf '%s' "$out" | grep -c P)" = 1 ]
+}
+
+wait_route() {
+	n=0
+	while [ "$n" -lt 15 ]; do
+		route_ready && return 0
+		sleep 1
+		n=$((n + 1))
+	done
+	return 1
+}
+
+run_route() {
+	script=$1
+	assets=$2
+	action=$3
+	[ -x "$script" ] || { log "缺少路由脚本 $script"; return 1; }
+	ADB_LIBUSB=0 ADB_SERVER_SOCKET="$ADB_SOCK" \
+	VOICE_WEB_ADB="$ADB_BIN" VOICE_WEB_ADB_SERIAL="$ADB_SERIAL" \
+	VOICE_WEB_MODULE_USB_DEVICE="$USB_DEV" \
+	VOICE_WEB_DATA_DIR="$VENDOR_DATA" VOICE_WEB_MODULE_ASSETS="$assets" \
+	bash "$script" "$action" >/dev/null 2>&1
+}
+
+airsim_route() { run_route "$AIRSIM_ROUTE" "$AIRSIM_ASSETS" "$1"; }
+vendor_route() { run_route "$VENDOR_ROUTE" "$VENDOR_ASSETS" "$1"; }
+
+kill_stale_voiceweb() {
+	for p in $(pidof voice-web 2>/dev/null); do
+		kill "$p" 2>/dev/null
+	done
+	sleep 1
 }
 
 pause_airsim_jobs() {
 	[ -f "$CRON_FILE" ] || return 0
 	sed -i 's|^\(\*/2 \* \* \* \* /root/airsim-ensure-voice-route.sh\)|# [airsim-mode] \1|' "$CRON_FILE"
 	sed -i 's|^\(\*/2 \* \* \* \* /root/airsim-watchdog.sh\)|# [airsim-mode] \1|' "$CRON_FILE"
-	# 恢复随行号自己的路由看门狗（平时被 AirSIM 暂停）
+	# 恢复随行号自己的看门狗（平时被 AirSIM 暂停）
 	sed -i '/suixinghao\/ensure-voice-route.sh/s|^# \[paused for AirSim\] ||' "$CRON_FILE"
+	sed -i '/suixinghao\/voice-watchdog.sh/s|^# \[paused for AirSim\] ||' "$CRON_FILE"
 	/etc/init.d/cron restart >/dev/null 2>&1 || true
 }
 
@@ -83,8 +125,9 @@ resume_airsim_jobs() {
 	[ -f "$CRON_FILE" ] || return 0
 	sed -i 's|^# \[airsim-mode\] \(\*/2 \* \* \* \* /root/airsim-ensure-voice-route.sh\)|\1|' "$CRON_FILE"
 	sed -i 's|^# \[airsim-mode\] \(\*/2 \* \* \* \* /root/airsim-watchdog.sh\)|\1|' "$CRON_FILE"
-	# 暂停随行号路由看门狗，避免与 AirSIM 的守卫抢路由
+	# 暂停随行号看门狗，避免与 AirSIM 的守卫抢路由
 	sed -i '/suixinghao\/ensure-voice-route.sh/ s|^\([^#]\)|# [paused for AirSim] \1|' "$CRON_FILE"
+	sed -i '/suixinghao\/voice-watchdog.sh/ s|^\([^#]\)|# [paused for AirSim] \1|' "$CRON_FILE"
 	/etc/init.d/cron restart >/dev/null 2>&1 || true
 }
 
@@ -94,10 +137,13 @@ switch_to_airsim() {
 	[ -x "$VOICEWEB_INIT" ] && "$VOICEWEB_INIT" stop >/dev/null 2>&1
 	[ -x "$HIDECK_INIT" ] && "$HIDECK_INIT" stop >/dev/null 2>&1
 	kill_stale_voiceweb
+	vendor_route stop
 	[ -x "$VOICEWEB_INIT" ] && "$VOICEWEB_INIT" disable >/dev/null 2>&1
 	[ -x "$HIDECK_INIT" ] && "$HIDECK_INIT" disable >/dev/null 2>&1
 	resume_airsim_jobs
 	"$AGENT_INIT" enable >/dev/null 2>&1
+	log "切换: 准备 AirSIM 语音路由"
+	airsim_route start || log "AirSIM 路由预启动失败，交由 agent 守卫重建"
 	"$AGENT_INIT" start >/dev/null 2>&1
 	n=0
 	while [ "$n" -lt 20 ]; do
@@ -116,11 +162,25 @@ switch_to_suixinghao() {
 	}
 	log "切换: 停止 AirSIM 后端"
 	"$AGENT_INIT" stop >/dev/null 2>&1
+	airsim_route stop
 	pause_airsim_jobs
 	"$AGENT_INIT" disable >/dev/null 2>&1
 	"$HIDECK_INIT" enable >/dev/null 2>&1
 	"$VOICEWEB_INIT" enable >/dev/null 2>&1
+	log "切换: 启动 hideck"
 	"$HIDECK_INIT" start >/dev/null 2>&1
+	sleep 3
+	log "切换: 准备随行号语音路由"
+	if ! vendor_route start; then
+		log "随行号路由启动失败"
+		return 1
+	fi
+	# 路由脚本本身已自检（f_audio + pcm RUNNING）；这里再探一次，失败只告警：
+	# f_audio=1 后 adbd 可能被隐藏，探测不到不代表路由没起来。
+	if ! wait_route; then
+		log "路由状态探测失败（adbd 可能被 f_audio 隐藏），继续启动 voice-web"
+	fi
+	log "切换: 启动 voice-web"
 	"$VOICEWEB_INIT" start >/dev/null 2>&1
 	if ! wait_ports; then
 		log "随行号后端 7575/7581 未就绪"
@@ -157,7 +217,6 @@ set_mode() {
 		return 2
 		;;
 	esac
-	# 失败回滚：尽量回到切换前的模式，避免设备停在无后端状态。
 	log "切换到 $target 失败，尝试回滚到 $prev"
 	case "$prev" in
 	airsim) switch_to_airsim && echo airsim > "$MODE_FILE" ;;
