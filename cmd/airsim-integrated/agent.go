@@ -440,6 +440,9 @@ type smsMessage struct {
 	memory    string    // SM / ME
 	simIndex  int       // 模组存储索引，删除时用
 	slots     []smsSlot // 长短信合并后：所有分片槽位
+	// moduleCopyGone 表示已经尝试过删除模组副本（成功或已不存在）。App 每次同步
+	// 都会重复 ack 同一批消息，置位后不再重复发 AT+CMGD、也不再重复记日志。
+	moduleCopyGone bool
 }
 
 type store struct {
@@ -603,20 +606,31 @@ func (s *store) dropModuleCopy(id int64, del func(string, int) error) bool {
 			break
 		}
 	}
-	s.mu.Unlock()
 	if target == nil {
+		s.mu.Unlock()
 		return false
 	}
+	if target.moduleCopyGone {
+		s.mu.Unlock()
+		return true
+	}
+	target.moduleCopyGone = true
+	s.mu.Unlock()
+	failures := 0
 	if len(target.slots) > 0 {
 		for _, slot := range target.slots {
 			if err := del(slot.Memory, slot.Index); err != nil {
-				log.Printf("sms ack: module copy id=%d already gone (%v)", id, err)
+				failures++
 			}
 		}
 	} else if target.simIndex >= 0 {
 		if err := del(target.memory, target.simIndex); err != nil {
-			log.Printf("sms ack: module copy id=%d already gone (%v)", id, err)
+			failures++
 		}
+	}
+	// 只在第一次尝试时记录；模组副本已被自动清理属正常，不再逐次刷日志。
+	if failures > 0 {
+		log.Printf("sms ack: module copy id=%d 已不存在（%d 个槽位，已标记不再重试）", id, failures)
 	}
 	return true
 }
