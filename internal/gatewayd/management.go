@@ -243,7 +243,11 @@ func diagnosticReport(s map[string]any, settings managementSettings) map[string]
 }
 
 const releasePage = "https://github.com/404-c/DJ4G-Agent/releases"
-const releasesAPI = "https://api.github.com/repos/404-c/DJ4G-Agent/releases?per_page=30"
+
+// API 有未认证限流（60 次/小时/出口 IP），刷新/重试多了会被 403；备用通道
+// 直接请求 releases/latest 拿 302 Location，不需要 API，也不消耗限流额度。
+var releasesAPI = "https://api.github.com/repos/404-c/DJ4G-Agent/releases?per_page=30"
+var releaseLatestURL = releasePage + "/latest"
 
 // 本仓 Release 只发布固定架构的 ipk；资产名精确匹配，避免把校验和或其他
 // Release 的文件当成安装包。
@@ -339,22 +343,83 @@ func checkUpdates(ctx context.Context, previews bool) (map[string]any, error) {
 	req.Header.Set("User-Agent", "AirSIM-MU300-update-check")
 	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, e := client.Do(req)
+	if e == nil {
+		defer resp.Body.Close()
+	}
+	if e == nil && resp.StatusCode == 200 {
+		b, re := io.ReadAll(io.LimitReader(resp.Body, 1048577))
+		if re == nil && len(b) <= 1048576 {
+			var releases []githubRelease
+			if json.Unmarshal(b, &releases) == nil {
+				return selectRelease(releases, version, previews), nil
+			}
+		}
+	}
+	// API 不可用（限流/网络/格式异常）时走 releases/latest 重定向备用通道。
+	if r, fe := checkUpdatesViaLatest(ctx); fe == nil {
+		return r, nil
+	}
 	if e != nil {
 		return nil, errors.New("无法连接 GitHub，请检查设备联网后重试；未下载或安装任何文件")
 	}
+	return nil, errors.New("GitHub 检查失败或请求受限，已尝试备用通道仍失败，请稍后重试")
+}
+
+// tagFromReleaseLocation 从 releases/latest 的 302 Location 里取 tag，例如
+// https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r16 → v0.1.2-r16。
+func tagFromReleaseLocation(location string) (string, bool) {
+	u, e := url.Parse(strings.TrimSpace(location))
+	if e != nil {
+		return "", false
+	}
+	path := strings.TrimSuffix(u.Path, "/")
+	idx := strings.LastIndex(path, "/releases/tag/")
+	if idx < 0 {
+		return "", false
+	}
+	tag := path[idx+len("/releases/tag/"):]
+	if tag == "" || strings.Contains(tag, "/") {
+		return "", false
+	}
+	if _, ok := versionParts(tag); !ok {
+		return "", false
+	}
+	return tag, true
+}
+
+// releaseResultForLatest 用备用通道拿到的最新 tag 组装与 selectRelease 相同结构。
+// 该通道不知道 prerelease 标记；本仓 r 系列均为正式 Release，按非预览处理。
+func releaseResultForLatest(tag string) map[string]any {
+	status := "current"
+	if _, comparable := versionParts(version); !comparable {
+		status = "unknown_version"
+	} else if newer(tag, version) {
+		status = "available"
+	} else if newer(version, tag) {
+		status = "ahead"
+	}
+	return map[string]any{"ok": true, "status": status, "current": version, "latest": tag, "prerelease": false, "url": releasePage + "/tag/" + tag, "checked_at": time.Now().UTC().Format(time.RFC3339), "channel": "latest-redirect"}
+}
+
+func checkUpdatesViaLatest(ctx context.Context) (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", releaseLatestURL, nil)
+	req.Header.Set("User-Agent", "AirSIM-MU300-update-check")
+	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, e := client.Do(req)
+	if e != nil {
+		return nil, e
+	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, errors.New("GitHub 检查失败或请求受限，请稍后重试")
+	if resp.StatusCode != http.StatusFound && resp.StatusCode != http.StatusMovedPermanently && resp.StatusCode != http.StatusTemporaryRedirect {
+		return nil, errors.New("备用通道未返回最新 Release")
 	}
-	b, e := io.ReadAll(io.LimitReader(resp.Body, 1048577))
-	if e != nil || len(b) > 1048576 {
-		return nil, errors.New("版本信息过大或不完整")
+	tag, ok := tagFromReleaseLocation(resp.Header.Get("Location"))
+	if !ok {
+		return nil, errors.New("备用通道无法解析最新 Release")
 	}
-	var releases []githubRelease
-	if json.Unmarshal(b, &releases) != nil {
-		return nil, errors.New("版本信息格式无效")
-	}
-	return selectRelease(releases, version, previews), nil
+	return releaseResultForLatest(tag), nil
 }
 
 func managementCommand(action, data string) any {
