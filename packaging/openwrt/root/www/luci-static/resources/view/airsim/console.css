@@ -286,3 +286,7 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
  .as-root .as-status-list .as-row{grid-template-columns:1fr}
  .as-root .as-port-fields{grid-template-columns:1fr}
 }
+
+
+/* 禁用按钮必须一眼看出不可点，避免把主样式误认为可点击。 */
+.as-root .as-button[disabled],.as-root .as-button:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
