@@ -49,22 +49,29 @@ return view.extend({
 				feedback.textContent = (e && e.message) || '切换失败';
 			});
 		}
+		// 只保留一个主操作：切到“另一个”模式。当前模式用文字展示，避免把
+		// 禁用按钮画成主按钮、让用户以为可以点。
+		var action = null;
+		if (cur === 'suixinghao') {
+			action = E('button', {
+				type: 'button', 'class': 'as-button as-primary',
+				click: function() { switchTo('airsim', '切到 AirSIM 模式会停止随行号后端，确定继续？'); }
+			}, '切到 AirSIM');
+		} else if (cur === 'airsim') {
+			action = E('button', {
+				type: 'button', 'class': 'as-button as-primary',
+				disabled: vendor ? null : 'disabled',
+				click: function() { if (vendor) switchTo('suixinghao', '切到随行号模式会停止 AirSIM 电话服务，确定继续？'); }
+			}, vendor ? '切到随行号' : '随行号组件未安装');
+		} else {
+			action = E('button', { type: 'button', 'class': 'as-button as-secondary', disabled: 'disabled' }, '模式状态未知，请刷新页面');
+		}
 		var modeCard = ui.card('运行模式', [
 			E('p', {}, '当前模式：' + curLabel),
-			E('p', { 'class': 'as-caption' }, '同一时间只能运行一个后端；切换会断开当前通话，AirSIM App 与随行号 App 不能同时使用。'),
-			E('div', { 'class': 'as-buttons' }, [
-				E('button', {
-					type: 'button', 'class': 'as-button as-primary',
-					disabled: cur === 'airsim',
-					click: function() { switchTo('airsim', '切到 AirSIM 模式会停止随行号后端，确定继续？'); }
-				}, '切到 AirSIM'),
-				E('button', {
-					type: 'button', 'class': 'as-button as-secondary',
-					disabled: cur === 'suixinghao' || !vendor,
-					click: function() { switchTo('suixinghao', '切到随行号模式会停止 AirSIM 电话服务，确定继续？'); }
-				}, '切到随行号')
-			]),
-			!vendor ? E('p', { 'class': 'as-caption' }, '本设备未安装随行号原厂组件（hideck-native / suixinghao-native），无法切换到随行号。') : '',
+			E('p', { 'class': 'as-caption' }, cur === 'airsim'
+				? '点下面的按钮可以切换到随行号原厂后端（会断开当前通话；两个 App 不能同时使用）。'
+				: '点下面的按钮可以切换回 AirSIM 后端（会断开当前通话；两个 App 不能同时使用）。'),
+			E('div', { 'class': 'as-buttons' }, [action]),
 			feedback
 		]);
 
