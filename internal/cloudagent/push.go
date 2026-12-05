@@ -207,6 +207,12 @@ func newPushManager(configPath string) *pushManager {
 				manager.lastError = "读取推送配置失败: " + decodeErr.Error()
 			}
 		}
+		if normalized := normalizePushRelayURL(manager.config.RelayURL); normalized != manager.config.RelayURL {
+			manager.config.RelayURL = normalized
+			if data, encodeErr := json.MarshalIndent(manager.config, "", "  "); encodeErr == nil {
+				_ = writePushConfigAtomically(configPath, data)
+			}
+		}
 	} else if !os.IsNotExist(err) {
 		manager.lastError = "读取推送配置失败: " + err.Error()
 	}
@@ -311,7 +317,7 @@ func validOptionalPushToken(token string) bool {
 func validatePushRegistration(registration pushRegistration) error {
 	registration.DeviceID = strings.TrimSpace(registration.DeviceID)
 	registration.BundleID = strings.TrimSpace(registration.BundleID)
-	registration.RelayURL = strings.TrimSpace(registration.RelayURL)
+	registration.RelayURL = normalizePushRelayURL(registration.RelayURL)
 	if registration.LocalMode {
 		if registration.CloudEnabled != nil && *registration.CloudEnabled {
 			return errors.New("本地模式不能启用云端模式")
@@ -368,7 +374,7 @@ func (p *pushManager) store(registration pushRegistration) error {
 	}
 	registration.DeviceID = strings.TrimSpace(registration.DeviceID)
 	registration.BundleID = strings.TrimSpace(registration.BundleID)
-	registration.RelayURL = strings.TrimRight(strings.TrimSpace(registration.RelayURL), "/")
+	registration.RelayURL = normalizePushRelayURL(registration.RelayURL)
 	registration.VoIPToken = strings.ToLower(registration.VoIPToken)
 	registration.AlertToken = strings.ToLower(registration.AlertToken)
 	registration.WatchVoIPToken = strings.ToLower(registration.WatchVoIPToken)
@@ -1074,6 +1080,17 @@ func (a *agent) scheduleIncomingPush(callID string) {
 	})
 }
 
+// cloudRegistrationLoop 周期性重放 /v1/devices/register。PPPoE 重拨、DDNS
+// 刷新慢于启动、或 relay 短时不可用时，注册可能失败；没有这个循环就只在
+// App 注册那一刻尝试一次，之后短信/来电推送会一直静默。
+func (a *agent) cloudRegistrationLoop() {
+	ticker := time.NewTicker(2 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		a.scheduleRelayJob(a.syncPushRegistrationContext)
+	}
+}
+
 func (a *agent) scheduleSMSPush(message smsMessage) {
 	if message.DeliveryID == "" || a.push == nil {
 		return
@@ -1095,6 +1112,9 @@ func (a *agent) scheduleSMSPush(message smsMessage) {
 		}
 		if lastErr != nil {
 			a.debug.add("push", "tx", "短信推送失败", lastErr.Error(), map[string]string{"delivery_id": message.DeliveryID})
+			// 推送失败常见原因是设备尚未完成 relay 注册；立刻补一次注册，
+			// 让后续短信/来电能恢复。
+			a.scheduleRelayJob(a.syncPushRegistrationContext)
 		}
 	})
 }
