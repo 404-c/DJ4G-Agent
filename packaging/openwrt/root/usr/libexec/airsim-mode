@@ -17,6 +17,7 @@ AGENT_INIT=/etc/init.d/DJ4G-Agent
 HIDECK_INIT=/etc/init.d/hideck-native
 VOICEWEB_INIT=/etc/init.d/suixinghao-native
 AGENT_STATUS_URL=http://127.0.0.1:7581/status
+BASH_BIN=/bin/bash
 ADB_BIN=/usr/libexec/hideck/adb
 ADB_SOCK=localfilesystem:/root/hideck/data/modem-voice/adb/adb.sock
 ADB_SERIAL=usb:1-1.2
@@ -96,11 +97,15 @@ run_route() {
 	assets=$2
 	action=$3
 	[ -x "$script" ] || { log "缺少路由脚本 $script"; return 1; }
+	[ -x "$BASH_BIN" ] || {
+		log "缺少 $BASH_BIN（原厂路由脚本依赖 bash），请先 opkg install bash"
+		return 1
+	}
 	ADB_LIBUSB=0 ADB_SERVER_SOCKET="$ADB_SOCK" \
 	VOICE_WEB_ADB="$ADB_BIN" VOICE_WEB_ADB_SERIAL="$ADB_SERIAL" \
 	VOICE_WEB_MODULE_USB_DEVICE="$USB_DEV" \
 	VOICE_WEB_DATA_DIR="$VENDOR_DATA" VOICE_WEB_MODULE_ASSETS="$assets" \
-	bash "$script" "$action" >/dev/null 2>&1
+	"$BASH_BIN" "$script" "$action" >/dev/null 2>&1
 }
 
 airsim_route() { run_route "$AIRSIM_ROUTE" "$AIRSIM_ASSETS" "$1"; }
