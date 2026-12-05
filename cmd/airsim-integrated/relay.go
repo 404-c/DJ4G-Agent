@@ -449,7 +449,9 @@ func relayLocalModeBlocked() bool {
 }
 
 func fastCommandPoller(logger *log.Logger) {
-	client := &http.Client{Timeout: 8 * time.Second}
+	client := relayHTTPClient(8 * time.Second)
+	clientBase := effectiveRelayBase()
+	upgradeLogged := false
 	localModeLogged := false
 	for {
 		// 本地模式配对后云端命令通道应完全静默：不拉命令、不把旧云端注册
@@ -492,7 +494,11 @@ func fastCommandPoller(logger *log.Logger) {
 		body, _ := json.Marshal(map[string]string{
 			"device_id": push.DeviceID, "device_secret": push.DeviceSecret, "agent_id": agentID,
 		})
-		req, err := http.NewRequest(http.MethodPost, deviceRelayBaseURL()+"/v2/commands/pull", bytes.NewReader(body))
+		if base := effectiveRelayBase(); base != clientBase {
+			client = relayHTTPClient(8 * time.Second)
+			clientBase = base
+		}
+		req, err := http.NewRequest(http.MethodPost, effectiveRelayBase()+"/v2/commands/pull", bytes.NewReader(body))
 		if err != nil {
 			logger.Printf("fast poll: build request: %v", err)
 			continue
@@ -507,6 +513,15 @@ func fastCommandPoller(logger *log.Logger) {
 		payload, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
 		if resp.StatusCode != 200 {
+			if isHTTPServerMismatch(resp.StatusCode, string(payload)) && upgradeRelaySchemeToHTTPS() {
+				if !upgradeLogged {
+					logger.Printf("fast poll: relay 是 HTTPS-only，已自动把 base 从 http 升级为 %s", effectiveRelayBase())
+					upgradeLogged = true
+				}
+				client = relayHTTPClient(8 * time.Second)
+				clientBase = effectiveRelayBase()
+				continue
+			}
 			logger.Printf("fast poll: pull rejected %d %s", resp.StatusCode, relayTruncate(string(payload), 120))
 			continue
 		}
@@ -781,7 +796,7 @@ func completeCommandResult(client *http.Client, deviceID, secret, agentID, comma
 		payload["error"] = errMsg
 	}
 	body, _ := json.Marshal(payload)
-	req, _ := http.NewRequest(http.MethodPost, deviceRelayBaseURL()+"/v2/commands/complete", bytes.NewReader(body))
+	req, _ := http.NewRequest(http.MethodPost, effectiveRelayBase()+"/v2/commands/complete", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	if resp, err := client.Do(req); err == nil {
 		out, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
@@ -941,7 +956,7 @@ func postCallState(push pushIdentity, agentID, callID, callUUID string, generati
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 		"trace_id":  "shim-" + callID + "-" + phase,
 	})
-	req, err := http.NewRequest(http.MethodPost, deviceRelayBaseURL()+"/v2/events/call-state", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, effectiveRelayBase()+"/v2/events/call-state", bytes.NewReader(body))
 	if err != nil {
 		return
 	}
@@ -988,7 +1003,7 @@ func postCallStateOnce(push pushIdentity, agentID, callID, callUUID string, gene
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 		"trace_id":  "shim-retry-" + callID + "-" + phase,
 	})
-	req, err := http.NewRequest(http.MethodPost, deviceRelayBaseURL()+"/v2/events/call-state", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, effectiveRelayBase()+"/v2/events/call-state", bytes.NewReader(body))
 	if err != nil {
 		return
 	}
@@ -1068,11 +1083,11 @@ func commandSocketLoop(logger *log.Logger) {
 		if agentID == "" {
 			agentID = localAgentID
 		}
-		target := deviceRelayWSBaseURL() + "/v2/devices/" + url.PathEscape(push.DeviceID) +
+		target := effectiveRelayWSBase() + "/v2/devices/" + url.PathEscape(push.DeviceID) +
 			"/commands/connect?agent_id=" + url.QueryEscape(agentID)
 		h := http.Header{}
 		h.Set("Authorization", "Bearer "+push.DeviceSecret)
-		dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+		dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second, TLSClientConfig: relayTLSConfig()}
 		// 双 WAN/Tailscale 场景下把命令 WS 的 TCP 出口固定到默认路由的 WAN
 		// 接口，避免出口漂移；目标本身在私网/Tailscale/CGNAT 时不绑定。
 		if relayBindAllowed(target) {
@@ -1089,6 +1104,12 @@ func commandSocketLoop(logger *log.Logger) {
 		}
 		conn, _, err := dialer.Dial(target, h)
 		if err != nil {
+			// ws:// 打到 HTTPS 监听会得到 non-101（bad handshake）；自愈成 wss://。
+			if strings.Contains(err.Error(), "bad handshake") && strings.HasPrefix(target, "ws://") && upgradeRelaySchemeToHTTPS() {
+				logger.Printf("command ws: relay 是 HTTPS-only，已自动升级为 %s", effectiveRelayWSBase())
+				time.Sleep(time.Second)
+				continue
+			}
 			logger.Printf("command ws: dial failed: %v (retry %s)", err, backoff)
 			time.Sleep(backoff)
 			if backoff < 60*time.Second {
