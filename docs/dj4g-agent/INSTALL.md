@@ -31,7 +31,7 @@ which atcmd qmicli sms 2>/dev/null
 本仓库在 [Releases](https://github.com/404-c/DJ4G-Agent/releases) 发布 ipk（arm64）：
 
 ```sh
-wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.2-r21_aarch64_cortex-a53.ipk
+wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.2-r22_aarch64_cortex-a53.ipk
 opkg install /tmp/dj4g-agent.ipk
 ```
 
@@ -220,6 +220,15 @@ docker run -d --name dj4g-agent --network host --privileged \
 - 想换硬件/换内核：先读上游 `HARDWARE_ADAPTATION.md`；本设备不依赖 U30 Air 的音频扩展，但换内核仍需重新验证 USB 声卡/串口枚举与通话；
 - 想改协议/加能力：看 [ARCHITECTURE.md](ARCHITECTURE.md) 与 [BUILD.md](BUILD.md)。
 
+
+## 依赖提示：bash
+
+原厂路由脚本（`/opt/qdc507-tools/scripts/module-route.sh`、
+`/root/suixinghao/native/scripts/module-route.sh`）使用 `#!/bin/bash`，ipk 已把
+`bash` 声明为依赖；若设备上 bash 被移除，模组语音路由无法重建（表现为
+`f_audio=0`、通话无声音）。设备上的 `/root/airsim-ensure-voice-route.sh`
+还必须使用 hideck 的 adb socket：
+`SOCK=localfilesystem:/root/hideck/data/modem-voice/adb/adb.sock`。
 
 ## 双模式（AirSIM / 随行号）
 

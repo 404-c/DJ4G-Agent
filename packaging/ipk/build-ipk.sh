@@ -4,7 +4,7 @@
 # 用法：
 #   packaging/ipk/build-ipk.sh
 # 可选环境变量：
-#   VERSION=0.1.2-r21            包版本
+#   VERSION=0.1.2-r22            包版本
 #   ARCH_PKG=aarch64_cortex-a53 包的 Architecture 字段
 #   GOARCH=arm64                交叉编译目标
 #   BINARY=/path/to/DJ4G-Agent  用现成二进制，跳过编译
@@ -14,7 +14,7 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-VERSION=${VERSION:-0.1.2-r21}
+VERSION=${VERSION:-0.1.2-r22}
 ARCH_PKG=${ARCH_PKG:-aarch64_cortex-a53}
 GOARCH=${GOARCH:-arm64}
 OUT=${OUT:-$ROOT/dist}
@@ -88,7 +88,7 @@ say "写 control"
 cat > "$CTRL/control" <<EOF
 Package: $NAME
 Version: $VERSION
-Depends: libc, luci-base, rpcd, ca-bundle
+Depends: libc, luci-base, rpcd, ca-bundle, bash
 Section: utils
 Priority: optional
 Architecture: $ARCH_PKG
