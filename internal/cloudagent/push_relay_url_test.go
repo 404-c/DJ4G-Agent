@@ -4,12 +4,16 @@ import "testing"
 
 func TestNormalizePushRelayURL(t *testing.T) {
 	t.Setenv("AIRSIM_RELAY_PUBLIC_URL", "https://relay.example.test:19446")
+	t.Setenv("AIRSIM_RELAY_UPSTREAM", "https://118.178.109.247")
 	cases := map[string]string{
 		"http://203.0.113.16:19446":        "https://relay.example.test:19446",
 		"http://203.0.113.16:19446/":       "https://relay.example.test:19446",
+		"https://203.0.113.164:19446":      "https://relay.example.test:19446", // 旧 WAN IP + 同端口
+		"https://118.178.109.247":          "https://relay.example.test:19446", // 配置的上游 ECS
+		"http://118.178.109.247":           "https://relay.example.test:19446",
 		"https://relay.example.test:19446": "https://relay.example.test:19446",
-		"http://203.0.113.16:8443":         "http://203.0.113.16:8443", // 端口不同不猜
-		"http://relay.example.com":         "http://relay.example.com", // 无端口不猜
+		"https://other-relay.example:443":  "https://other-relay.example:443",
+		"http://203.0.113.16:8443":         "http://203.0.113.16:8443",
 		"":                                 "",
 	}
 	for in, want := range cases {
@@ -18,7 +22,7 @@ func TestNormalizePushRelayURL(t *testing.T) {
 		}
 	}
 	t.Setenv("AIRSIM_RELAY_PUBLIC_URL", "")
-	if got := normalizePushRelayURL("http://203.0.113.16:19446"); got != "http://203.0.113.16:19446" {
+	if got := normalizePushRelayURL("https://118.178.109.247"); got != "https://118.178.109.247" {
 		t.Fatalf("without public url must not rewrite, got %q", got)
 	}
 }
