@@ -8,6 +8,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -128,13 +129,28 @@ func writeSIMHeartbeat(hb *simHeartbeatFile) error {
 }
 
 func runSIMHeartbeatPublisher() {
+	log.Printf("sim heartbeat: publisher started (dir=%s)", heartbeatDataDir())
+	lastState := ""
+	first := true
+	lastFailLog := time.Time{}
 	publish := func() {
 		hb, ok := buildSIMHeartbeat()
 		if !ok {
+			if time.Since(lastFailLog) > 2*time.Minute {
+				log.Printf("sim heartbeat: voice API unavailable, retrying")
+				lastFailLog = time.Now()
+			}
 			return
 		}
 		if err := writeSIMHeartbeat(hb); err != nil {
-			log.Printf("sim heartbeat: %v", err)
+			log.Printf("sim heartbeat: write: %v", err)
+			return
+		}
+		state := fmt.Sprintf("%s/%d", hb.CellularState, len(hb.SimSlots))
+		if first || state != lastState {
+			log.Printf("sim heartbeat: state=%s slots=%d phone=%v", hb.CellularState, len(hb.SimSlots), hb.PhoneNumber != "")
+			first = false
+			lastState = state
 		}
 	}
 	publish()

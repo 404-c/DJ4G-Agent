@@ -7,8 +7,10 @@ package cloudagent
 
 import (
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -65,4 +67,32 @@ func applyLocalHeartbeat(dataDir string, event *agentHeartbeatEvent) {
 		event.SimSlots = hb.SimSlots
 		event.ATOK = true
 	}
+	// 状态变化时打一行，便于确认 relay 心跳确实带上了 SIM 列表（不刷屏）。
+	mark := event.CellularState + "/" + itoa(len(event.SimSlots))
+	localMergeMu.Lock()
+	changed := mark != localMergeLast
+	localMergeLast = mark
+	localMergeMu.Unlock()
+	if changed {
+		log.Printf("heartbeat: local SIM applied state=%s slots=%d", event.CellularState, len(event.SimSlots))
+	}
+}
+
+var (
+	localMergeMu   sync.Mutex
+	localMergeLast string
+)
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	buf := [4]byte{}
+	pos := len(buf)
+	for n > 0 {
+		pos--
+		buf[pos] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[pos:])
 }
