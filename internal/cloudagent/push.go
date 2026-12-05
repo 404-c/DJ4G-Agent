@@ -154,6 +154,9 @@ type agentHeartbeatEvent struct {
 	ECMCarrier            string                 `json:"ecm_carrier,omitempty"`
 	SignalDBM             *int                   `json:"signal_dbm,omitempty"`
 	SignalObservedAtMS    int64                  `json:"signal_observed_at_ms,omitempty"`
+	// sim_slots 由本机 SIM 心跳快照注入（integrated 部署）；上游安卓 agent 由
+	// Android SubscriptionManager 生成。relay 用它在 App 自检里确认“云端 SIM 列表”。
+	SimSlots []map[string]any `json:"sim_slots,omitempty"`
 }
 
 type pushManager struct {
@@ -763,7 +766,7 @@ func (p *pushManager) sendHeartbeatRequired(snapshot agentHeartbeatSnapshot, req
 		}
 		return nil
 	}
-	return p.postJSON(client, registration.RelayURL+"/v1/events/heartbeat", agentHeartbeatEvent{
+	event := agentHeartbeatEvent{
 		Battery:               snapshot.Battery,
 		CommandRoutingVersion: 1,
 		Event:                 "agent_heartbeat", DeviceID: registration.DeviceID,
@@ -775,7 +778,9 @@ func (p *pushManager) sendHeartbeatRequired(snapshot agentHeartbeatSnapshot, req
 		CellularRegistration: snapshot.CellularRegistration,
 		CellularRecovery:     snapshot.CellularRecovery, ECMCarrier: snapshot.ECMCarrier,
 		SignalDBM: snapshot.SignalDBM, SignalObservedAtMS: snapshot.SignalObservedAtMS,
-	})
+	}
+	applyLocalHeartbeat(heartbeatDataDir(), &event)
+	return p.postJSON(client, registration.RelayURL+"/v1/events/heartbeat", event)
 }
 
 func (p *pushManager) commandRegistration() (pushRegistration, bool) {
