@@ -70,6 +70,8 @@ func main() {
 	// 再推一次会带来第二个 call_uuid，App 的 CallKit 上报随之报 2/4/5。
 	cloudagent.DisableCallPush()
 	go supervise("cloudagent", cloudagent.Run)
+	// 给 cloudagent 心跳提供真实 SIM/信号（relay 的「云端 SIM 确认」依赖它）。
+	go supervise("simheartbeat", runSIMHeartbeatPublisher)
 	go supervise("guard", runGuard)
 	go supervise("retention", runRecordingRetention)
 	go supervise("recordings", runRecordingsServer)
