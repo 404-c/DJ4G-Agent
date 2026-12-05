@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -69,18 +68,12 @@ func relayTLSName(base string) string {
 		return ""
 	}
 	host := u.Hostname()
-	if host == "" {
+	if host == "" || net.ParseIP(host) != nil {
+		// IP 形式的目标（如维护者 relay 118.178.109.247）按 IP 证书校验，
+		// 不能拿我们的域名去覆盖 SNI，否则会把正常的上游 TLS 校验搞坏。
 		return ""
 	}
-	if net.ParseIP(host) == nil {
-		return host
-	}
-	for _, h := range strings.Split(os.Getenv("AIRSIM_RELAY_OUR_HOSTS"), ",") {
-		if h = strings.TrimSpace(h); h != "" {
-			return h
-		}
-	}
-	return ""
+	return host
 }
 
 func relayTLSConfig() *tls.Config {
