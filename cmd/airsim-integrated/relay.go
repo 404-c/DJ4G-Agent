@@ -28,7 +28,9 @@ func runRelay() {
 	listen := fs.String("listen", "0.0.0.0:19446", "listen address")
 	tlsCert := fs.String("tls-cert", envOr("AIRSIM_RELAY_TLS_CERT", certFile), "TLS certificate (fullchain to serve HTTPS")
 	tlsKey := fs.String("tls-key", envOr("AIRSIM_RELAY_TLS_KEY", keyFile), "TLS private key")
-	upstream := fs.String("upstream", deviceRelayBaseURL(), "relay base URL")
+	// 转发层固定回源到配置的上游 relay（relay-upstream/默认 ECS），不能跟随
+	// App 回写的 relay_url；否则 App 选了我们自己的公网层时会自我代理成环。
+	upstream := fs.String("upstream", relayBaseURL(), "relay base URL")
 	logPath := fs.String("log", "/root/airsim-relay-shim.log", "request log")
 	slot := fs.String("slot", "SIM 1", "sim_slot value to inject when missing")
 	_ = fs.Parse(nil)
