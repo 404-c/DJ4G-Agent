@@ -36,7 +36,7 @@ F50/V50 可能暴露模拟电量，不纳入此功能。其他电池节点、AVF
 
 ## 修改与验证
 
-修改仅在本 U30 Air 适配仓库：`internal/gateway/battery.go`、网关健康响应，以及 `patches/AirSIM-mu300.patch` 中的 MU300 电量读取、Agent 健康响应和原心跳字段。Agent 使用固定上游提交 `cc2ade3124ac34bec7d8c441f4b66a57a6dfec62` 的隔离导出副本；AirSIM 上游和客户端工作树未写入。保留此前早期媒体修改；R19 当时的生产早期媒体默认关闭，2026-11-05 候选的变化见 [早期媒体记录](EARLY_MEDIA.md)。
+修改仅在本 U30 Air 适配仓库：`internal/gateway/battery.go`、网关健康响应，以及 `patches/AirSIM-mu300.patch` 中的 MU300 电量读取、Agent 健康响应和原心跳字段。Agent 使用固定上游提交 `2b85d6c7d8b6a485022ebf0ac5bf5b0cac4ad783`（v0.9.9）的隔离导出副本；AirSIM 上游和客户端工作树未写入。保留此前早期媒体修改；R19 当时的生产早期媒体默认关闭，2026-11-05 候选的变化见 [早期媒体记录](EARLY_MEDIA.md)。
 
 通过：插件 Go race/vet、干净固定上游应用补丁后的 Agent Go race/vet、全部 29 项 Node 测试、linux/arm64 构建、APK 签名及内容核验、固定依赖/源码哈希检查、许可证检查。包内两个二进制的哈希与候选一致。
 

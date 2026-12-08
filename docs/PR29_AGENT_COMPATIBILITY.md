@@ -7,8 +7,9 @@
 合并提交 `5e32b602aad3e7440549b0d1968b30ab8a7711ef`（评审线程交接记录）。
 已按 [最终协议说明](https://github.com/kai-wu-cortex/AirSIM/blob/7545484846f3852041f636cd1f383d29bf6edebe/docs/reviews/pr29-api-compatibility.md)
 核对完整 generation、重复 held 接听、短信字段及发布顺序。
-固定 Agent 基线仍为 `patches/AIRSIM_BASE` 的
-`cc2ade3124ac34bec7d8c441f4b66a57a6dfec62`，未直接升级整个 Agent。
+固定 Agent 基线当时为 `patches/AIRSIM_BASE` 的
+`cc2ade3124ac34bec7d8c441f4b66a57a6dfec62`，未直接升级整个 Agent。（2026-12-08 基线已升至
+`2b85d6c7d8b6a485022ebf0ac5bf5b0cac4ad783`／AirSIM v0.9.9，重放同一份 MU300 补丁验证通过。）
 
 ## 通话身份解析
 
