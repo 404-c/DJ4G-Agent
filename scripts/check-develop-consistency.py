@@ -50,7 +50,7 @@ def check(root=ROOT, binaries=None):
             errors.append('forbidden audio verification bypass')
     if binaries:
         version = (root / 'VERSION').read_text().strip()
-        for name,stamp in [('airsim-mu300d',version),('airsim-agent','0.4.7-mu300.'+version)]:
+        for name,stamp in [('airsim-mu300d',version),('DJ4G-Agent',version),('airsim-agent','0.4.7-mu300.'+version)]:
             p = binaries/name
             if not p.is_file():
                 errors.append('missing binary: '+name)

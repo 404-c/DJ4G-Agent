@@ -16,6 +16,10 @@ mkdir -p "$HERE/out/linux-arm64"
 # the isolated Agent also has a temporary baseline commit. Use explicit release
 # versions and the accompanying committed source archive, not those VCS stamps.
 (cd "$PLUGIN_SOURCE"; CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -mod=vendor -buildvcs=false -trimpath -ldflags="-s -w -X airsim.local/dj4g/internal/gatewayd.version=$VERSION" -o "$HERE/out/linux-arm64/airsim-mu300d" ./cmd/airsim-mu300d)
+# 设备上真正跑的是集成版（cmd/airsim-integrated：8575/8576/8580/19446/9543-9545 全套）。
+# cmd/airsim-mu300d 只是旧部署/上游对照的独立入口，只有 8580 那套，
+# 拿它去覆盖 /usr/bin/DJ4G-Agent 会丢掉语音服务与 relay 命令通道。
+(cd "$PLUGIN_SOURCE"; CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -mod=vendor -buildvcs=false -trimpath -ldflags="-s -w -X airsim.local/dj4g/internal/gatewayd.version=$VERSION" -o "$HERE/out/linux-arm64/DJ4G-Agent" ./cmd/airsim-integrated)
 (cd "$AGENT_SOURCE"; CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -mod=vendor -buildvcs=false -trimpath -ldflags="-s -w -X main.agentVersion=0.4.7-mu300.$VERSION" -o "$HERE/out/linux-arm64/airsim-agent" .)
 mkdir -p "$HERE/out/upstream-notices"
 cp "$AGENT_TREE/LICENSE" "$AGENT_TREE/NOTICE" "$AGENT_TREE/THIRD_PARTY_NOTICES.md" "$HERE/out/upstream-notices/"
