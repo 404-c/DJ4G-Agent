@@ -444,6 +444,8 @@ func (b *callBook) update(calls []liveCall) {
 			b.history = b.history[len(b.history)-30:]
 		}
 		debugCallEnded(prev)
+		// 通话期间串口归语音路由，短信只能在模组里排队；一结束立刻补扫。
+		kickSMSRescan(2*time.Second, "call ended")
 		delete(b.seen, id)
 		changed = true
 	}
@@ -483,6 +485,7 @@ func (b *callBook) forceEnd() {
 		// 必须在删除 seen 之前记录，否则 update() 会把 CLCC 残留的呼叫重新加回来。
 		b.forced[id] = time.Now()
 		debugCallEnded(prev)
+		kickSMSRescan(2*time.Second, "call ended")
 		delete(b.seen, id)
 		delete(b.missAt, id)
 	}

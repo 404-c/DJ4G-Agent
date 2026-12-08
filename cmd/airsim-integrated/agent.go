@@ -807,8 +807,16 @@ func runAgent(c agentConfig) {
 	readAllSMS()
 	log.Printf("sms refresh done, %d message(s)", len(db.list()))
 	go func() {
+		// 兜底周期 15 秒（原 60 秒）：+CMTI 漏报时最坏延迟从 60 秒降到 15 秒。
+		// 通话结束等场景由 kickSMSRescan 直接插队触发，不必等这个周期。
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
 		for {
-			time.Sleep(60 * time.Second)
+			select {
+			case <-ticker.C:
+			case reason := <-smsRescan:
+				log.Printf("sms rescan: %s", reason)
+			}
 			readAllSMS()
 			flushStaleFragments()
 		}
