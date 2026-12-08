@@ -45,7 +45,7 @@ firmware backup and its upstream license status are documented in
 | Component | Exact source / build information |
 | --- | --- |
 | Plugin / bridge | This repository's release tag; `go.mod`, `go.sum`, `scripts/`, `packaging/` |
-| AirSIM Agent | `kai-wu-cortex/AirSIM` commit `cc2ade3124ac34bec7d8c441f4b66a57a6dfec62`, plus `patches/AirSIM-mu300.patch` |
+| AirSIM Agent | `kai-wu-cortex/AirSIM` commit `2b85d6c7d8b6a485022ebf0ac5bf5b0cac4ad783`（v0.9.9，2026-12-07）, plus `patches/AirSIM-mu300.patch` |
 | MU300 Audio v1.0.5 | Preserved commit `ea03fba2e79684a729b16e4dc481316cf4ec2e39` in `kai-wu-cortex/mu300-audio`; includes full audio sources, patches, tools, Dockerfiles, `kernel/kits/kits.lock` |
 | MU300 kernel build context | `dikeckaan/mu300-linux` `v2026.10.19.1`, commit `c760e49e28e872cc0a51a656f36206cecaaf091f`; kernel build/patch/config recipes used by the matching 5.4 kit |
 | alsa-lib 1.2.11 | <https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.11.tar.bz2>, LGPL-2.1-or-later; COPYING retained |
