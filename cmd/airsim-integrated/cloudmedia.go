@@ -467,13 +467,26 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 		defer ticker.Stop()
 		var last []byte
 		started := false
-		prebuffer := 3 // 60ms
+		// 预缓冲 160ms（原 60ms）：云端路径上 App 的抖动缓冲靠这里喂帧，
+		// 60ms 太浅，网络一抖就抽空，听感是周期性卡顿。语音多点延迟几乎无感，
+		// 但能吃掉抖动。
+		const prebuffer = 8
+		// target 是稳态积压帧数。USB 音频时钟和系统 20ms ticker 不同源，
+		// 不校正的话每隔几十秒必然欠载一次；这里用丢帧/重复帧做慢速纠偏。
+		const target = 6
 		for range ticker.C {
 			if !started {
 				if len(downCh) < prebuffer {
 					continue
 				}
 				started = true
+			}
+			// 积压过多就丢最旧一帧追平，避免延迟越滚越大。
+			if len(downCh) > target+3 {
+				select {
+				case <-downCh:
+				default:
+				}
 			}
 			var frame []byte
 			select {

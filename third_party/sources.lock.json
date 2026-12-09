@@ -1,17 +1,17 @@
 {
   "version": 1,
-  "agent_commit": "cc2ade3124ac34bec7d8c441f4b66a57a6dfec62",
+  "agent_commit": "2b85d6c7d8b6a485022ebf0ac5bf5b0cac4ad783",
   "archives": {
     "agent-base": {
       "file": "airsim-agent-base.tar.gz",
-      "sha256": "b19b725dbc414bcaae68fedc0ad08baccfb99c04a8d51a1bfb2dcf595e3eced5",
-      "source": "https://github.com/kai-wu-cortex/AirSIM/tree/cc2ade3124ac34bec7d8c441f4b66a57a6dfec62"
+      "sha256": "fbba71a6172538717d97a96655e3c3524b77ab848deade20520e95ccbcc6e588",
+      "source": "https://github.com/kai-wu-cortex/AirSIM/tree/2b85d6c7d8b6a485022ebf0ac5bf5b0cac4ad783"
     },
     "plugin-vendor": {
       "file": "plugin-go-vendor.tar.gz",
-      "sha256": "a6828060c7a2be6bedfeda6184f19d61b03c82921a735f0bf838c2811ac44f03",
-      "go_mod_sha256": "15bad27af36af828485133c4079e3f7a2ed9f6e47f8e80c1b1d61bfb105bfe28",
-      "go_sum_sha256": "1c0cc17e1adcf93e4a2bb10a7bd0d96a5837dd3cc284c98852dc23c5347bb1d1",
+      "sha256": "6cfa66c465aa9df3e7f83181dd7ec46d5a0a5ab2fafac66531f560513b547fcb",
+      "go_mod_sha256": "731bd85642e6be953c258e27e8a7df253db25e214a65664bd8ba99a74fee0b25",
+      "go_sum_sha256": "95068bc545526ad375225209f677a3d6bb3921f7d555a90cfb576124e1bbed21",
       "source": "Exact go.mod/go.sum dependencies; licenses retained in vendor"
     },
     "agent-vendor": {
