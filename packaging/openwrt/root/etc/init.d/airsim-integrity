@@ -16,7 +16,7 @@ start_service() {
 				cp "$PKG" /usr/bin/DJ4G-Agent && chmod 755 /usr/bin/DJ4G-Agent
 				/etc/init.d/DJ4G-Agent restart >/dev/null 2>&1
 			fi
-			sleep 120
+			sleep 60
 		done
 	'
 	procd_set_param respawn 3600 5 5
