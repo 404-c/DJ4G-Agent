@@ -10,8 +10,13 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// callActiveFlag 表示当前是否在通话中。通话期间 AT 串口归语音路由，
+// 短信快扫必然超时、还可能干扰音频，因此跳过；通话结束由 kickSMSRescan 补扫。
+var callActiveFlag atomic.Bool
 
 type smsSlot struct {
 	Memory string
@@ -51,27 +56,38 @@ func kickSMSRescan(delay time.Duration, reason string) {
 	})
 }
 
-// readAllSMS 在 PDU 模式下列出 SM/ME 的全部短信。
-func readAllSMS() {
+// readSMSMemory 扫描单个存储（SM/ME）并入库，返回本轮是否读到了新短信。
+// 只在有新短信时落盘，因此可以被高频调用而不磨损闪存。
+func readSMSMemory(memory string) bool {
 	if _, err := atOK("AT+CMGF=0", 3*time.Second); err != nil {
 		setLastPollError(err.Error())
-		return
+		return false
 	}
-	for _, memory := range []string{"SM", "ME"} {
-		if _, err := atOK(fmt.Sprintf(`AT+CPMS="%s","%s","%s"`, memory, memory, memory), 5*time.Second); err != nil {
-			setLastPollError(err.Error())
-			continue
-		}
-		out, err := at("AT+CMGL=4", 10*time.Second)
-		if err != nil {
-			setLastPollError(err.Error())
-			continue
-		}
-		parsePDUList(out, memory)
-		setLastPollError("")
+	if _, err := atOK(fmt.Sprintf(`AT+CPMS="%s","%s","%s"`, memory, memory, memory), 5*time.Second); err != nil {
+		setLastPollError(err.Error())
+		return false
+	}
+	before := db.changeCount()
+	out, err := at("AT+CMGL=4", 10*time.Second)
+	if err != nil {
+		setLastPollError(err.Error())
+		return false
+	}
+	parsePDUList(out, memory)
+	setLastPollError("")
+	if db.changeCount() == before {
+		return false
 	}
 	db.merge()
 	db.save()
+	return true
+}
+
+// readAllSMS 在 PDU 模式下列出 SM/ME 的全部短信。
+func readAllSMS() {
+	for _, memory := range []string{"SM", "ME"} {
+		readSMSMemory(memory)
+	}
 }
 
 // readStoredSMS 读单条（+CMTI 触发）。
@@ -80,6 +96,9 @@ func readAllSMS() {
 // 兜底周期，实测造成 43 秒延迟。现在失败即记日志并立刻请求一次全量扫描。
 func readStoredSMS(memory string, index int) {
 	if memory != "SM" && memory != "ME" {
+		// 状态报告(SR)/广播(BM)等非普通存储，跳过是对的；但要留痕，
+		// 否则「+CMTI 明明上报了却没入库」这种问题无从下手。
+		log.Printf("cmgr %s/%d: memory not SM/ME, skipped", memory, index)
 		return
 	}
 	if _, err := atOK("AT+CMGF=0", 3*time.Second); err != nil {
@@ -224,6 +243,12 @@ func flushStaleFragments() {
 			Timestamp: g.Timestamp.Format(time.RFC3339), Content: b.String(),
 			slots: g.Slots,
 		})
+	}
+	// 拼出来的消息也要落盘：高频扫描只在「读到新短信」时才 save，
+	// 这里不加就可能在下次重启前丢合并结果。
+	if len(ready) > 0 {
+		db.merge()
+		db.save()
 	}
 }
 

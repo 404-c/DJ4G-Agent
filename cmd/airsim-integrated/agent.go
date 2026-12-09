@@ -447,6 +447,9 @@ type store struct {
 	msgs map[string]*smsMessage
 	seen map[string]bool
 	next int64
+	// changes 只统计新增条数，供高频扫描判断「这轮有没有新消息」，
+	// 避免兜底周期缩短后每轮都重写 sms.json。
+	changes int64
 	// moduleAttempts 记录每个本地 id 上次尝试删除模组副本的时间。App 每次同步都会
 	// 重复 ack 同一批消息，模组副本可能已被自动清理；一小时内不再重试/刷日志。
 	moduleAttempts map[int64]time.Time
@@ -529,7 +532,15 @@ func (s *store) add(m *smsMessage) bool {
 	m.ID = s.next
 	s.next++
 	s.msgs[m.key] = m
+	s.changes++
 	return true
+}
+
+// changeCount 返回累计新增条数，用于判断一轮扫描是否读到了新短信。
+func (s *store) changeCount() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changes
 }
 
 func (s *store) list() []*smsMessage {
@@ -807,18 +818,29 @@ func runAgent(c agentConfig) {
 	readAllSMS()
 	log.Printf("sms refresh done, %d message(s)", len(db.list()))
 	go func() {
-		// 兜底周期 15 秒（原 60 秒）：+CMTI 漏报时最坏延迟从 60 秒降到 15 秒。
-		// 通话结束等场景由 kickSMSRescan 直接插队触发，不必等这个周期。
-		ticker := time.NewTicker(15 * time.Second)
-		defer ticker.Stop()
+		// 这个模组（MU300/QDC507）实测不上报 +CMTI：CNMI 是 2,1,0,0,0，串口也
+		// 只有一个读者，但日志里从无 cmti 行，短信只能靠这里主动扫出来。
+		// 因此快扫是主路径，不是兜底：SM 每 5 秒一次（CNMI mt=2 语义下新短信
+		// 落在 SIM），ME 每 60 秒补扫一次兼顾漂移和历史残留。
+		fast := time.NewTicker(5 * time.Second)
+		slow := time.NewTicker(60 * time.Second)
+		defer fast.Stop()
+		defer slow.Stop()
 		for {
 			select {
-			case <-ticker.C:
+			case <-fast.C:
+				if callActiveFlag.Load() {
+					continue // 通话中串口归语音，跳过；结束后 kickSMSRescan 补扫
+				}
+				readSMSMemory("SM")
+			case <-slow.C:
+				readAllSMS()
+				flushStaleFragments()
 			case reason := <-smsRescan:
 				log.Printf("sms rescan: %s", reason)
+				readAllSMS()
+				flushStaleFragments()
 			}
-			readAllSMS()
-			flushStaleFragments()
 		}
 	}()
 

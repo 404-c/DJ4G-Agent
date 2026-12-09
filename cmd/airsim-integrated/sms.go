@@ -84,6 +84,9 @@ func handleSMSURC(line string) bool {
 	if err != nil || index < 0 {
 		return true
 	}
+	// 一行日志用于核对快路径：有 cmti 却仍慢，说明卡在模组侧或 CMGR；
+	// 没有 cmti 而短信仍入库，说明走的是 15 秒兜底扫描。
+	log.Printf("cmti: %s/%d", memory, index)
 	go readStoredSMS(memory, index)
 	return true
 }
