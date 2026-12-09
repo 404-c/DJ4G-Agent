@@ -1,0 +1,26 @@
+#!/bin/sh /etc/rc.common
+# 二进制完整性守护：外部项目/手工 make push 可能覆盖 /usr/bin/DJ4G-Agent，
+# 旧构建会缺少 SIM 心跳注入、路由修复等，导致自检失败且不易察觉。
+# 每 2 分钟比对包内备份，不一致时恢复并重启服务。
+START=99
+USE_PROCD=1
+
+start_service() {
+	procd_open_instance
+	procd_set_param command /bin/sh -c '
+		PKG=/usr/libexec/airsim-agent.bin
+		[ -x "$PKG" ] || exit 0
+		while :; do
+			if ! cmp -s "$PKG" /usr/bin/DJ4G-Agent 2>/dev/null; then
+				logger -t airsim-integrity "binary mismatch, restoring package binary"
+				cp "$PKG" /usr/bin/DJ4G-Agent && chmod 755 /usr/bin/DJ4G-Agent
+				/etc/init.d/DJ4G-Agent restart >/dev/null 2>&1
+			fi
+			sleep 120
+		done
+	'
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 0
+	procd_set_param stderr 0
+	procd_close_instance
+}
