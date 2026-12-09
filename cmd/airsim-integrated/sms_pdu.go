@@ -83,9 +83,11 @@ func readSMSMemory(memory string) bool {
 	return true
 }
 
-// readAllSMS 在 PDU 模式下列出 SM/ME 的全部短信。
+// readAllSMS 在 PDU 模式下列出 ME/SM 的全部短信。
+// 顺序是先 ME 后 SM：CPMS 会把「当前存储」留在最后一个设置的存储上，
+// 停在 SM（50 条）比停在 ME（23 条）更宽裕，新短信也落在这里。
 func readAllSMS() {
-	for _, memory := range []string{"SM", "ME"} {
+	for _, memory := range []string{"ME", "SM"} {
 		readSMSMemory(memory)
 	}
 }
@@ -157,15 +159,27 @@ func parsePDUList(response, memory string) {
 }
 
 // ingestPDU 解码一条 PDU；普通短信直接入库，长短信分片等齐后合并。
-func ingestPDU(memory string, index int, pduHex string) {
+// 返回 false 表示这条 PDU 没能解码（调用方可以改走 AT 读取）。
+// 读完的槽位默认用 AT 删除（AT 路径的调用方）。
+func ingestPDU(memory string, index int, pduHex string) bool {
+	return ingestPDUWithDelete(memory, index, pduHex, nil)
+}
+
+// ingestPDUWithDelete 同 ingestPDU，但槽位释放方式由调用方决定：
+// 走 QMI 读取时要配 QMI 删除，避免跟 AT 串口抢资源（通话中串口归语音）。
+func ingestPDUWithDelete(memory string, index int, pduHex string, del func(memory string, index int)) bool {
+	if del == nil {
+		del = func(memory string, index int) { _ = deleteSMSAt(memory, index) }
+	}
 	raw, err := hex.DecodeString(pduHex)
 	if err != nil || len(raw) < 2 {
-		return
+		log.Printf("pdu decode failed %s/%d: bad hex (len=%d)", memory, index, len(pduHex))
+		return false
 	}
 	sender, text, ts, concat, derr := decodeATDeliver(raw)
 	if derr != nil {
 		log.Printf("pdu decode failed %s/%d: %v", memory, index, derr)
-		return
+		return false
 	}
 	if !concat.IsConcat {
 		ingestSMS(&smsMessage{
@@ -176,8 +190,8 @@ func ingestPDU(memory string, index int, pduHex string) {
 		})
 		// 内容已进持久化库，立即释放模组槽位：模组存储只有 73 条，
 		// 不释放会塞满导致新短信收不到；App 从我们的库拉取，不受影响。
-		go func() { _ = deleteSMSAt(memory, index) }()
-		return
+		go del(memory, index)
+		return true
 	}
 	key := fragKey(sender, concat.Ref)
 	fragMu.Lock()
@@ -190,14 +204,14 @@ func ingestPDU(memory string, index int, pduHex string) {
 	if _, exists := g.Parts[concat.Seq]; !exists {
 		g.Parts[concat.Seq] = text
 		g.Slots = append(g.Slots, smsSlot{Memory: memory, Index: index})
-		go func() { _ = deleteSMSAt(memory, index) }()
+		go del(memory, index)
 		if g.Timestamp.IsZero() || ts.Before(g.Timestamp) {
 			g.Timestamp = ts
 		}
 	}
 	if len(g.Parts) < g.Total {
 		fragMu.Unlock()
-		return
+		return true
 	}
 	// 分片齐了：按序号拼接，作为一条消息入库
 	var b strings.Builder
@@ -214,6 +228,7 @@ func ingestPDU(memory string, index int, pduHex string) {
 		slots: slots,
 	})
 	log.Printf("sms merged %d parts from %s", g.Total, sender)
+	return true
 }
 
 // flushStaleFragments 兜底：超过 10 分钟仍未齐的分片按已有内容拼成一条，
