@@ -447,6 +447,9 @@ type store struct {
 	msgs map[string]*smsMessage
 	seen map[string]bool
 	next int64
+	// changes 只统计新增条数，供高频扫描判断「这轮有没有新消息」，
+	// 避免兜底周期缩短后每轮都重写 sms.json。
+	changes int64
 	// moduleAttempts 记录每个本地 id 上次尝试删除模组副本的时间。App 每次同步都会
 	// 重复 ack 同一批消息，模组副本可能已被自动清理；一小时内不再重试/刷日志。
 	moduleAttempts map[int64]time.Time
@@ -529,7 +532,15 @@ func (s *store) add(m *smsMessage) bool {
 	m.ID = s.next
 	s.next++
 	s.msgs[m.key] = m
+	s.changes++
 	return true
+}
+
+// changeCount 返回累计新增条数，用于判断一轮扫描是否读到了新短信。
+func (s *store) changeCount() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changes
 }
 
 func (s *store) list() []*smsMessage {
@@ -812,11 +823,38 @@ func runAgent(c agentConfig) {
 	// 启动时全量校准一次（SM+ME），之后低频兜底；实时性由 +CMTI 保证。
 	readAllSMS()
 	log.Printf("sms refresh done, %d message(s)", len(db.list()))
+	// QMI 短信事件（WMS）：这个模组不上报 +CMTI，QMI 是唯一能即时告知
+	// 「有新短信」的通道。异步、失败静默——下面的 AT 快扫照旧兜底，
+	// 即使 QMI 起不来，行为也和之前完全一致。
 	go func() {
+		time.Sleep(15 * time.Second)
+		if err := ensureQMI(); err != nil {
+			log.Printf("qmi sms events unavailable: %v (at polling remains)", err)
+		}
+	}()
+	go func() {
+		// 短信主路径已经切到 QMI WMS 事件（见 qmivoice.go）：事件到达即用 QMI
+		// 列举+读取入库，不占串口、通话中也能收。AT 这里只做兜底——每 60 秒
+		// 全量扫一次，平时把串口让给语音。
+		poll := time.NewTicker(60 * time.Second)
+		defer poll.Stop()
 		for {
-			time.Sleep(60 * time.Second)
-			readAllSMS()
-			flushStaleFragments()
+			select {
+			case <-poll.C:
+				if !callActiveFlag.Load() {
+					readAllSMS()
+					flushStaleFragments()
+				}
+				// QMI 没起来（比如开机时 SIM 还没就绪）就继续重试：
+				// ensureQMI 内部有 60 秒限流，这里每个周期试一次即可。
+				if !qmiReady() {
+					go func() { _ = ensureQMI() }()
+				}
+			case reason := <-smsRescan:
+				log.Printf("sms rescan: %s", reason)
+				readAllSMS()
+				flushStaleFragments()
+			}
 		}
 	}()
 

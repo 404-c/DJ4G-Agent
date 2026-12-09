@@ -444,12 +444,17 @@ func (b *callBook) update(calls []liveCall) {
 			b.history = b.history[len(b.history)-30:]
 		}
 		debugCallEnded(prev)
+		// 通话期间串口归语音路由，短信只能在模组里排队；一结束立刻补扫。
+		kickSMSRescan(2*time.Second, "call ended")
 		delete(b.seen, id)
 		changed = true
 	}
 	if changed {
 		b.rev++
 	}
+	// 通话期间 AT 串口归语音路由，短信快扫只会超时、还可能干扰音频，
+	// 由调用方跳过；通话一结束 kickSMSRescan 会补扫。
+	callActiveFlag.Store(len(b.seen) > 0)
 }
 
 // forceEnd 用户显式挂断后立即结束在途通话：不依赖 2 秒的 CLCC 轮询，
@@ -483,10 +488,12 @@ func (b *callBook) forceEnd() {
 		// 必须在删除 seen 之前记录，否则 update() 会把 CLCC 残留的呼叫重新加回来。
 		b.forced[id] = time.Now()
 		debugCallEnded(prev)
+		kickSMSRescan(2*time.Second, "call ended")
 		delete(b.seen, id)
 		delete(b.missAt, id)
 	}
 	b.rev++
+	callActiveFlag.Store(false)
 }
 
 // newestOutgoingSince 返回 since 之后新建的呼出记录 id（CLCC 号码格式变化、

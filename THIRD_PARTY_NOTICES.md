@@ -1,6 +1,6 @@
 # Third-party components
 
-- AirSIM Agent: pinned public commit `cc2ade3124ac34bec7d8c441f4b66a57a6dfec62`
+- AirSIM Agent: pinned public commit `2b85d6c7d8b6a485022ebf0ac5bf5b0cac4ad783` (AirSIM v0.9.9)
   from https://github.com/kai-wu-cortex/AirSIM, with the MU300-owned patch.
   PolyForm Noncommercial 1.0.0; its LICENSE, NOTICE and THIRD_PARTY_NOTICES.md
   are included in the package and source bundle. No rights are changed here.

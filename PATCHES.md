@@ -35,6 +35,16 @@
 - 采集/播放进程改用 `qdc507CaptureCommand` / `qdc507PlaybackCommand`，
   与第 1 项共用同一套命令构造，保证预热与会话端口一致。
 
+## 基线变更
+
+- 2026-12-08：基线由 `cc2ade31` 升至 `2b85d6c7`（AirSIM v0.9.9，iOS 215 / Android 150）。
+  上游 `module/module-agent` 自 `f044496`（2026-11-03）后未再改动，本次合并冲突集中在
+  `cloud_call.go`（AudioBuffer 默认值）、`modem.go`（信号观测与号码字段）、`push.go`
+  （心跳 PhoneNumber/Battery 类型、relay 门控）与 `cellular_recovery.go`（心跳电池来源）。
+  处理方式：保留上游新增行为，MU300 侧只补充 `heartbeatBattery()` 适配层；
+  上游已包含的 `isCloudRelayNotification` 与 `cloud_relay_notification_test.go`
+  不再由补丁重复引入。`go test ./...` 与离线 vendor 构建均通过。
+
 ## 升级步骤
 
 ```sh
