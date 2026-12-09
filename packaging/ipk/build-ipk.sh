@@ -4,7 +4,7 @@
 # 用法：
 #   packaging/ipk/build-ipk.sh
 # 可选环境变量：
-#   VERSION=0.1.2-r23            包版本
+#   VERSION=0.1.2-r24            包版本
 #   ARCH_PKG=aarch64_cortex-a53 包的 Architecture 字段
 #   GOARCH=arm64                交叉编译目标
 #   BINARY=/path/to/DJ4G-Agent  用现成二进制，跳过编译
@@ -14,7 +14,7 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-VERSION=${VERSION:-0.1.2-r23}
+VERSION=${VERSION:-0.1.2-r24}
 ARCH_PKG=${ARCH_PKG:-aarch64_cortex-a53}
 GOARCH=${GOARCH:-arm64}
 OUT=${OUT:-$ROOT/dist}
@@ -71,6 +71,9 @@ mkdir -p "$STAGE/etc/init.d"
 cp "$ROOT/packaging/openwrt/root/etc/init.d/airsim-mode-boot" \
 	"$STAGE/etc/init.d/airsim-mode-boot"
 chmod 755 "$STAGE/etc/init.d/airsim-mode-boot"
+cp "$ROOT/packaging/openwrt/root/etc/init.d/airsim-integrity" \
+	"$STAGE/etc/init.d/airsim-integrity"
+chmod 755 "$STAGE/etc/init.d/airsim-integrity"
 find "$STAGE/www" -type f -name '*.js' -exec chmod 644 {} +
 find "$STAGE/www" -type f -name '*.css' -exec chmod 644 {} +
 
@@ -103,6 +106,7 @@ cat > "$CTRL/postinst" <<'EOF'
 [ -n "${IPKG_INSTROOT:-}" ] && exit 0
 /etc/init.d/DJ4G-Agent enable 2>/dev/null
 /etc/init.d/airsim-mode-boot enable 2>/dev/null
+/etc/init.d/airsim-integrity enable 2>/dev/null
 # 保存一份包内二进制：外部项目/手工 push 覆盖 /usr/bin 时，看门狗用它恢复。
 cp /usr/bin/DJ4G-Agent /usr/libexec/airsim-agent.bin 2>/dev/null && chmod 700 /usr/libexec/airsim-agent.bin
 /etc/init.d/rpcd restart 2>/dev/null || /etc/init.d/rpcd reload 2>/dev/null
