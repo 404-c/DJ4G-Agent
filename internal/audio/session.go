@@ -37,10 +37,17 @@ type Bridge struct {
 func (b *Bridge) Status() map[string]any {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return map[string]any{"active": b.busy.Load(), "uplink_frames": b.RX.Load(), "downlink_frames": b.TX.Load(), "silence_frames": b.Silence.Load(), "received_uplink_frames": b.Received.Load(), "dropped_uplink_frames": b.Dropped.Load(), "last_error": b.lastError,
+	out := map[string]any{"active": b.busy.Load(), "uplink_frames": b.RX.Load(), "downlink_frames": b.TX.Load(), "silence_frames": b.Silence.Load(), "received_uplink_frames": b.Received.Load(), "dropped_uplink_frames": b.Dropped.Load(), "last_error": b.lastError,
 		"downlink_gain_db": b.downlinkDB, "uplink_gain_db": b.uplinkDB,
 		"downlink_limited_samples": b.DownlinkLimited.Load(), "uplink_limited_samples": b.UplinkLimited.Load(),
 		"uplink_peak": b.UplinkPeak.Load()}
+	if p := currentPacer.Load(); p != nil {
+		out["downlink_pacer"] = p.stats()
+	}
+	if a := currentAEC.Load(); a != nil {
+		out["uplink_aec"] = a.stats()
+	}
+	return out
 }
 
 // sessionRunning 表示当前有 PCM 会话占用 USB 端点。
