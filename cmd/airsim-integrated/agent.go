@@ -817,25 +817,33 @@ func runAgent(c agentConfig) {
 	// 启动时全量校准一次（SM+ME），之后低频兜底；实时性由 +CMTI 保证。
 	readAllSMS()
 	log.Printf("sms refresh done, %d message(s)", len(db.list()))
+	// QMI 短信事件（WMS）：这个模组不上报 +CMTI，QMI 是唯一能即时告知
+	// 「有新短信」的通道。异步、失败静默——下面的 AT 快扫照旧兜底，
+	// 即使 QMI 起不来，行为也和之前完全一致。
 	go func() {
-		// 这个模组（MU300/QDC507）实测不上报 +CMTI：CNMI 是 2,1,0,0,0，串口也
-		// 只有一个读者，但日志里从无 cmti 行，短信只能靠这里主动扫出来。
-		// 因此快扫是主路径，不是兜底：SM 每 5 秒一次（CNMI mt=2 语义下新短信
-		// 落在 SIM），ME 每 60 秒补扫一次兼顾漂移和历史残留。
-		fast := time.NewTicker(5 * time.Second)
-		slow := time.NewTicker(60 * time.Second)
-		defer fast.Stop()
-		defer slow.Stop()
+		time.Sleep(15 * time.Second)
+		if err := ensureQMI(); err != nil {
+			log.Printf("qmi sms events unavailable: %v (at polling remains)", err)
+		}
+	}()
+	go func() {
+		// 短信主路径已经切到 QMI WMS 事件（见 qmivoice.go）：事件到达即用 QMI
+		// 列举+读取入库，不占串口、通话中也能收。AT 这里只做兜底——每 60 秒
+		// 全量扫一次，平时把串口让给语音。
+		poll := time.NewTicker(60 * time.Second)
+		defer poll.Stop()
 		for {
 			select {
-			case <-fast.C:
-				if callActiveFlag.Load() {
-					continue // 通话中串口归语音，跳过；结束后 kickSMSRescan 补扫
+			case <-poll.C:
+				if !callActiveFlag.Load() {
+					readAllSMS()
+					flushStaleFragments()
 				}
-				readSMSMemory("SM")
-			case <-slow.C:
-				readAllSMS()
-				flushStaleFragments()
+				// QMI 没起来（比如开机时 SIM 还没就绪）就继续重试：
+				// ensureQMI 内部有 60 秒限流，这里每个周期试一次即可。
+				if !qmiReady() {
+					go func() { _ = ensureQMI() }()
+				}
 			case reason := <-smsRescan:
 				log.Printf("sms rescan: %s", reason)
 				readAllSMS()
