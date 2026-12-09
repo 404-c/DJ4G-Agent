@@ -315,6 +315,31 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 
 	failures := make(chan error, 3)
 
+	// 下行改为 20ms 匀速输出：模组 UAC 采集是突发式的，直通给 App 会让
+	// App 侧抖动缓冲一紧一松（听感「卡一下」）。pacer 用自适应水位吸收突发。
+	// AIRSIM_DOWNLINK_PACER=0 可退回透明转发。
+	var pacer *downlinkPacer
+	if pacerEnabled() {
+		pacer = startDownlinkPacer(ctx, c, func() {
+			lastAudioAt.Store(time.Now().UnixNano())
+		})
+	}
+
+	// 上行 AEC：用刚发下去的下行作为参考，消掉手机外放漏回模组的回声。
+	var (
+		aec   *echoCanceller
+		refs  *refRing
+		aecAt int
+	)
+	if aecEnabled() {
+		aec = newEchoCanceller(aecTaps())
+		refs = newRefRing(aecRefDepth)
+		aecAt = aecDelayFrames()
+		currentAEC.Store(aec)
+		defer currentAEC.CompareAndSwap(aec, nil)
+		log.Printf("[pcm] uplink AEC enabled (taps=%d delay=%d frames)", aec.taps, aecAt)
+	}
+
 	go func() {
 		for {
 			frame := make([]byte, FrameBytes)
@@ -347,6 +372,11 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 					break
 				}
 			}
+			if aec != nil && refs != nil {
+				if ref := refs.at(aecAt); ref != nil {
+					aec.process(frame, ref)
+				}
+			}
 			playback := frame
 			b.UplinkLimited.Add(upGain.apply(playback))
 			if _, e := playIn.Write(playback); e != nil {
@@ -369,14 +399,24 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 			}
 			applyDownlinkAttenuation(frame, downGain)
 			b.DownlinkLimited.Add(limitDownlink(frame))
+			last.Store(time.Now().UnixNano())
+			lastAudioAt.Store(time.Now().UnixNano())
+			if refs != nil {
+				// 保留实际播放出去的下行，作为 AEC 的参考信号。
+				refs.push(frame)
+			}
+			if pacer != nil {
+				// 交给 pacer 按 20ms 节奏发出；这里只负责收帧和统计。
+				b.TX.Add(1)
+				pacer.push(frame)
+				continue
+			}
 			c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			if e := writeFull(c, frame); e != nil {
 				failures <- e
 				return
 			}
-			last.Store(time.Now().UnixNano())
 			b.TX.Add(1)
-			lastAudioAt.Store(time.Now().UnixNano())
 		}
 	}()
 
