@@ -4,6 +4,7 @@ package main
 // GSM7 填充位归一化，长短信分片信息（UDH concat）由库给出。
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"time"
@@ -113,5 +114,22 @@ func decodeATDeliver(fullPDU []byte) (sender, text string, ts time.Time, concat 
 			concat = concatInfo{IsConcat: true, Ref: ref, Total: seg, Seq: seq}
 		}
 	}
-	return t.OA.Number(), strings.ToValidUTF8(string(msg), ""), t.SCTS.Time, concat, nil
+	text = strings.ToValidUTF8(string(msg), "")
+	// WAP Push 彩信通知（application/vnd.wap.mms-message + mms 下载 URL）：
+	// 网关不实现 MMS 下载，原样上报会把 MIME/URL 当短信内容显示。这里统一
+	// 换成可读提示，避免 iPhone 上出现乱码般的通知文本。
+	if isMMSNotification(msg) {
+		text = "[彩信通知] 网关不支持下载彩信，此条仅为通知"
+	}
+	return t.OA.Number(), text, t.SCTS.Time, concat, nil
+}
+
+// isMMSNotification 判断原始短信负载是否是 MMS 通知（WAP Push）。
+// MMS 通知的 WSP 内容以 application/vnd.wap.mms-message 开头，后面通常跟
+// http://...mms?... 下载地址；普通短信不会同时包含这两个特征。
+func isMMSNotification(raw []byte) bool {
+	if bytes.Contains(raw, []byte("application/vnd.wap.mms-message")) {
+		return true
+	}
+	return bytes.Contains(raw, []byte("http")) && bytes.Contains(raw, []byte(".mms?"))
 }
