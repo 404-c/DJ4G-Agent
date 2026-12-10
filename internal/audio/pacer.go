@@ -14,9 +14,10 @@ package audio
 //   - 队列空了就重复上一帧并按 0.7 衰减，再接静音，避免断崖式跳变
 //     （直接补零在听感上就是一记「咔」）。
 //
-// 全部可用环境变量关闭/调参，出问题可随时回到透明转发：
-//   AIRSIM_DOWNLINK_PACER=0     关闭 pacer
-//   AIRSIM_PACER_TARGET=3       起步水位（帧，1~20）
+// 默认关闭：用户要求通话零额外延迟，下行透明转发（0 帧缓冲）。
+// 网络抖动明显时再显式开启：
+//   AIRSIM_DOWNLINK_PACER=1     开启 pacer
+//   AIRSIM_PACER_TARGET=3       起步水位（帧，1~20，仅开启时生效）
 
 import (
 	"context"
@@ -53,10 +54,10 @@ type downlinkPacer struct {
 
 func pacerEnabled() bool {
 	switch os.Getenv("AIRSIM_DOWNLINK_PACER") {
-	case "0", "off", "false", "no":
-		return false
+	case "1", "on", "true", "yes":
+		return true
 	}
-	return true
+	return false
 }
 
 func newDownlinkPacer() *downlinkPacer {
@@ -186,15 +187,15 @@ func (p *downlinkPacer) stats() map[string]any {
 		avg = float64(p.depthSum.Load()) / float64(n)
 	}
 	return map[string]any{
-		"enabled":     true,
-		"target":      p.target,
-		"depth":       depth,
-		"depth_max":   p.depthMax.Load(),
-		"depth_avg":   avg,
-		"pushed":      p.pushed.Load(),
-		"sent":        p.sent.Load(),
-		"dropped":     p.dropped.Load(),
-		"repeated":    p.repeats.Load(),
+		"enabled":   true,
+		"target":    p.target,
+		"depth":     depth,
+		"depth_max": p.depthMax.Load(),
+		"depth_avg": avg,
+		"pushed":    p.pushed.Load(),
+		"sent":      p.sent.Load(),
+		"dropped":   p.dropped.Load(),
+		"repeated":  p.repeats.Load(),
 	}
 }
 

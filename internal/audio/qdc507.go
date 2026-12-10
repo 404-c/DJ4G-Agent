@@ -317,7 +317,7 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 
 	// 下行改为 20ms 匀速输出：模组 UAC 采集是突发式的，直通给 App 会让
 	// App 侧抖动缓冲一紧一松（听感「卡一下」）。pacer 用自适应水位吸收突发。
-	// AIRSIM_DOWNLINK_PACER=0 可退回透明转发。
+	// 默认透明转发；AIRSIM_DOWNLINK_PACER=1 可开启（增加约 60ms 缓冲）。
 	var pacer *downlinkPacer
 	if pacerEnabled() {
 		pacer = startDownlinkPacer(ctx, c, func() {

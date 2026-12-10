@@ -31,7 +31,14 @@ dj4g_ssh '
 	if [ -x /usr/bin/DJ4G-Agent ]; then D=/usr/bin/DJ4G-Agent; else D=/root/DJ4G-Agent; fi
 	cp -f "$D" "$D.bak" 2>/dev/null || true
 	cp -f /tmp/DJ4G-Agent.new "$D" && chmod 755 "$D"
-	echo "installed: $D"
+	# 同步完整性守护的可信副本与期望 md5，否则新二进制会在 1 分钟内被自动恢复。
+	mkdir -p /usr/libexec /opt/airsim/data
+	cp -f "$D" /usr/libexec/airsim-agent.bin && chmod 700 /usr/libexec/airsim-agent.bin
+	cp -f "$D" /opt/airsim/data/.airsim-agent.bin && chmod 700 /opt/airsim/data/.airsim-agent.bin
+	MD5=$(md5sum "$D" | cut -d' ' -f1)
+	printf "%s\n" "$MD5" > /usr/libexec/airsim-agent.md5
+	cp -f /usr/libexec/airsim-agent.md5 /opt/airsim/data/.airsim-agent.md5
+	echo "installed: $D (md5=$MD5)"
 	/etc/init.d/DJ4G-Agent restart
 	sleep 10
 	curl -s -m 3 -o /dev/null -w "status=%{http_code}\n" http://127.0.0.1:7581/status

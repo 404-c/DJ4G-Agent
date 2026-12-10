@@ -13,7 +13,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"strings"
 	"sync"
 	"time"
 )
@@ -94,7 +93,7 @@ func pushIncomingCall(callID, number string) {
 		}
 		body, _ := json.Marshal(payload)
 		client := &http.Client{Timeout: 12 * time.Second}
-		url := strings.TrimRight(reg.RelayURL, "/") + "/v2/events/call"
+		url := pushRelayBase(reg.RelayURL) + "/v2/events/call"
 		for attempt := 0; attempt < 3; attempt++ {
 			if attempt > 0 {
 				time.Sleep(time.Duration(1<<attempt) * time.Second)
