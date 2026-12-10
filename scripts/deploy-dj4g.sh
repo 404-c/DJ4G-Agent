@@ -15,7 +15,7 @@
 #   RELAY_PUBLIC_URL/RELAY_OUR_HOSTS/PHONE/AUDIO_BACKEND  透传为 AIRSIM_* 环境变量
 #   RUNTIME_PROFILE=android-avf   云端 agent 运行配置（默认 android-avf）
 #   SAMSUNG_PCM=<主机>:8582     云端语音后端 PCM 地址（默认取 ROUTER 的主机部分 + :8582）
-#   VERSION=0.1.2-r28               注入 /status 的插件版本（默认 dev）
+#   VERSION=0.1.2-r29               注入 /status 的插件版本（默认 dev）
 #   BINARY=/path/to/DJ4G-Agent     跳过构建，直接部署现成二进制
 #   SSH_PORT=22
 #
