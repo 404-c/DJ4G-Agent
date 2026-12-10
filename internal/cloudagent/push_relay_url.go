@@ -25,6 +25,23 @@ func publicRelayURL() string {
 	return strings.TrimRight(strings.TrimSpace(os.Getenv("AIRSIM_RELAY_PUBLIC_URL")), "/")
 }
 
+// ourShimRelayURL 把「IP:端口」形式的 relay 换成我们自己的公网域名地址。
+// App 在局域网自动发现时经常回写 http://<WAN IP>:19446，而 19446 只提供
+// HTTPS（证书是 AIRSIM_RELAY_OUR_HOSTS 里的域名）；不换域名会导致短信推送
+// 持续 400/证书错误，而 App 下次启动还会再写回来。
+func ourShimRelayURL(port string) string {
+	if port != "19446" {
+		return ""
+	}
+	for _, raw := range strings.Split(os.Getenv("AIRSIM_RELAY_OUR_HOSTS"), ",") {
+		host := strings.TrimSpace(raw)
+		if host != "" {
+			return "https://" + host + ":" + port
+		}
+	}
+	return ""
+}
+
 func configuredUpstreamHost() string {
 	candidates := []string{strings.TrimSpace(os.Getenv("AIRSIM_RELAY_UPSTREAM"))}
 	if raw, err := os.ReadFile(relayUpstreamFile); err == nil {
@@ -74,14 +91,20 @@ func normalizePushRelayURL(raw string) string {
 
 	switch {
 	case strings.EqualFold(u.Scheme, "https"):
-		// 直连 IP：旧 WAN IP:19446 或配置的上游 ECS；证书都不含 IP SAN，
-		// 且需要经过本机 shim 注入 SIM/信号数据。
 		if ip && (samePort || (upstream != "" && strings.EqualFold(u.Hostname(), upstream))) {
+			if shim := ourShimRelayURL(u.Port()); shim != "" {
+				return shim
+			}
 			return public
 		}
 	case strings.EqualFold(u.Scheme, "http"):
 		if samePort || (upstream != "" && strings.EqualFold(u.Hostname(), upstream)) {
 			return public
+		}
+		if ip {
+			if shim := ourShimRelayURL(u.Port()); shim != "" {
+				return shim
+			}
 		}
 	}
 	return raw
