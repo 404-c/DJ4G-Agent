@@ -4,7 +4,7 @@
 # 用法：
 #   packaging/ipk/build-ipk.sh
 # 可选环境变量：
-#   VERSION=0.1.2-r27            包版本
+#   VERSION=0.1.2-r28            包版本
 #   ARCH_PKG=aarch64_cortex-a53 包的 Architecture 字段
 #   GOARCH=arm64                交叉编译目标
 #   BINARY=/path/to/DJ4G-Agent  用现成二进制，跳过编译
@@ -14,7 +14,7 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-VERSION=${VERSION:-0.1.2-r27}
+VERSION=${VERSION:-0.1.2-r28}
 ARCH_PKG=${ARCH_PKG:-aarch64_cortex-a53}
 GOARCH=${GOARCH:-arm64}
 OUT=${OUT:-$ROOT/dist}
@@ -109,8 +109,12 @@ cat > "$CTRL/postinst" <<'EOF'
 /etc/init.d/airsim-mode-boot enable 2>/dev/null
 /etc/init.d/airsim-integrity enable 2>/dev/null
 /etc/init.d/airsim-integrity restart 2>/dev/null
-# 保存一份包内二进制：外部项目/手工 push 覆盖 /usr/bin 时，看门狗用它恢复。
+# 保存多份包内二进制：外部项目/手工 push 覆盖 /usr/bin 时，看门狗用它恢复。
 cp /usr/bin/DJ4G-Agent /usr/libexec/airsim-agent.bin 2>/dev/null && chmod 700 /usr/libexec/airsim-agent.bin
+mkdir -p /opt/airsim/data
+cp /usr/bin/DJ4G-Agent /opt/airsim/data/.airsim-agent.bin 2>/dev/null && chmod 700 /opt/airsim/data/.airsim-agent.bin
+cp /usr/libexec/airsim-agent.md5 /opt/airsim/data/.airsim-agent.md5 2>/dev/null
+cp /usr/libexec/airsim-agent.version /opt/airsim/data/.airsim-agent.version 2>/dev/null
 /etc/init.d/rpcd restart 2>/dev/null || /etc/init.d/rpcd reload 2>/dev/null
 /etc/init.d/DJ4G-Agent restart 2>/dev/null
 exit 0

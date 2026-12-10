@@ -8,12 +8,13 @@ USE_PROCD=1
 start_service() {
 	procd_open_instance
 	procd_set_param command /bin/sh -c '
-		PKG=/usr/libexec/airsim-agent.bin
 		EXP_MD5_FILE=/usr/libexec/airsim-agent.md5
 		EXP_VER_FILE=/usr/libexec/airsim-agent.version
 		while :; do
 			EXP_MD5=$(cat "$EXP_MD5_FILE" 2>/dev/null)
+			[ -n "$EXP_MD5" ] || EXP_MD5=$(cat /opt/airsim/data/.airsim-agent.md5 2>/dev/null)
 			EXP_VER=$(cat "$EXP_VER_FILE" 2>/dev/null)
+			[ -n "$EXP_VER" ] || EXP_VER=$(cat /opt/airsim/data/.airsim-agent.version 2>/dev/null)
 			CUR_MD5=$(md5sum /usr/bin/DJ4G-Agent 2>/dev/null | cut -d" " -f1)
 			BAD=0
 			if [ -n "$EXP_MD5" ]; then
@@ -22,18 +23,27 @@ start_service() {
 				BAD=1
 			fi
 			if [ "$BAD" = 1 ]; then
-				BAK_MD5=$(md5sum "$PKG" 2>/dev/null | cut -d" " -f1)
-				if [ -n "$EXP_MD5" ] && [ "$BAK_MD5" = "$EXP_MD5" ]; then
-					logger -t airsim-integrity "binary mismatch, restoring package backup"
-					cp "$PKG" /usr/bin/DJ4G-Agent && chmod 755 /usr/bin/DJ4G-Agent
-				elif [ -n "$EXP_VER" ]; then
+				FIXED=0
+				if [ -n "$EXP_MD5" ]; then
+					for CAND in /usr/libexec/airsim-agent.bin /opt/airsim/data/.airsim-agent.bin /root/.airsim-agent.bin; do
+						[ -f "$CAND" ] || continue
+						CAND_MD5=$(md5sum "$CAND" 2>/dev/null | cut -d" " -f1)
+						if [ "$CAND_MD5" = "$EXP_MD5" ]; then
+							logger -t airsim-integrity "binary mismatch, restoring from $CAND"
+							cp "$CAND" /usr/bin/DJ4G-Agent && chmod 755 /usr/bin/DJ4G-Agent
+							FIXED=1
+							break
+						fi
+					done
+				fi
+				if [ "$FIXED" = 0 ] && [ -n "$EXP_VER" ]; then
 					logger -t airsim-integrity "binary+backup mismatch, reinstalling $EXP_VER from release"
 					URL="https://github.com/404-c/DJ4G-Agent/releases/download/v${EXP_VER}/dj4g-agent_${EXP_VER}_aarch64_cortex-a53.ipk"
 					if curl -fsSL --connect-timeout 10 -m 120 -o /tmp/airsim-integrity.ipk "$URL" 2>/dev/null; then
 						opkg install --force-reinstall /tmp/airsim-integrity.ipk >/dev/null 2>&1
 					fi
 					rm -f /tmp/airsim-integrity.ipk
-				else
+				elif [ "$FIXED" = 0 ]; then
 					logger -t airsim-integrity "binary mismatch (no trusted backup/version)"
 				fi
 				/etc/init.d/DJ4G-Agent restart >/dev/null 2>&1
