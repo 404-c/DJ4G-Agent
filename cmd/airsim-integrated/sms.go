@@ -5,11 +5,36 @@ package main
 import (
 	"fmt"
 	"log"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
 )
+
+var mmsLinkRe = regexp.MustCompile(`https?://[^\x00-\x20"'<>]+`)
+
+// mmsNotifyContent 识别彩信通知（WAP Push / MMS m-notification-ind）。
+//
+// 运营商下发彩信时先发一条二进制 WAP Push，正文以
+// application/vnd.wap.mms-message 开头、带一个 mms 下载链接。
+// 本网关没有彩信栈，按文本解码会在 App 里显示成控制字符乱码；
+// 这里换成可读提示并保留下载链接。
+func mmsNotifyContent(text string) (string, bool) {
+	if !strings.Contains(text, "application/vnd.wap.mms-message") {
+		return "", false
+	}
+	cleaned := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, text)
+	if link := mmsLinkRe.FindString(cleaned); link != "" {
+		return "【彩信通知】收到一条彩信（MMS），本网关不支持下载。链接：" + link, true
+	}
+	return "【彩信通知】收到一条彩信（MMS），本网关不支持下载。", true
+}
 
 // sendSMS 文本模式发送（按 UCS2 70 字符切片），发完切回 PDU 模式给接收用。
 func sendSMS(number, text string) error {
@@ -114,6 +139,9 @@ func splitCSV(value string) []string {
 
 // ingestSMS 入库（去重由 store.add 负责）。
 func ingestSMS(m *smsMessage) {
+	if text, ok := mmsNotifyContent(m.Content); ok {
+		m.Content = text
+	}
 	if m.key == "" {
 		m.key = fmt.Sprintf("sms|%s|%s|%d|%s", m.Sender, m.Timestamp, m.Type, m.Content)
 	}
