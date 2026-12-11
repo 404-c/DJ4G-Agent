@@ -9,6 +9,8 @@ package main
 
 import (
 	"encoding/json"
+	"net"
+	"net/url"
 	"os"
 	"strings"
 )
@@ -58,7 +60,22 @@ func pushRelayURL() string {
 	if json.Unmarshal(raw, &v) != nil {
 		return ""
 	}
-	return strings.TrimRight(strings.TrimSpace(v.RelayURL), "/")
+	value := strings.TrimRight(strings.TrimSpace(v.RelayURL), "/")
+	u, err := url.Parse(value)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	// App 在宽带重拨后会把 relay_url 写成 http://<WAN IP>:19446，或写回我们的
+	// 公网域名；这两种都跟随「本机配置的上游 relay」，不能直接拿来当命令通道，
+	// 否则 PPPoE 换 IP 后 WS/轮询会一直打旧地址。只有用户显式配置的第三方
+	// relay（非 IP、非我们域名）才跟随 App。
+	if net.ParseIP(u.Hostname()) != nil || strings.HasSuffix(strings.ToLower(u.Hostname()), ".local") {
+		return ""
+	}
+	if relayIsOurPublicURL(value) {
+		return ""
+	}
+	return value
 }
 
 // relayIsOurPublicURL 判断 App 侧回写的 relay 是否就是我们自己的转发层。

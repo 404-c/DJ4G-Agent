@@ -77,7 +77,7 @@ iPhone 上的 **AirSIM** 客户端通过局域网、公网 TLS 或自建 Relay �
 
 ```sh
 # 路由器上
-wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.2-r30_aarch64_cortex-a53.ipk
+wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.2-r31_aarch64_cortex-a53.ipk
 opkg install /tmp/dj4g-agent.ipk
 /etc/init.d/DJ4G-Agent status
 ```
@@ -146,7 +146,7 @@ acme 路径自动找，Relay 只在有推送配置且证书可用时启动——
 | --- | --- |
 | `make push ROUTER=root@<IP> ROUTER_PASS='***'` | 构建 arm64 → 更新设备上已安装的二进制（自动识别 `/usr/bin` 或 `/root`）→ 重启 → 查 `/status`。**日常改代码用这个** |
 | `make deploy ROUTER=... GEN_CERT_CN=<域名/IP>` | 完整部署（二进制 + QDC507 助手 + init），空设备用 |
-| `make ipk VERSION=0.1.2-r30` | 构建 ipk 到 `dist/` |
+| `make ipk VERSION=0.1.2-r31` | 构建 ipk 到 `dist/` |
 | `make release` | 打 `v$(VERSION)` tag 并推送，GitHub Actions 自动构建并发布 Release |
 | `make test` / `make doctor` / `make clean` | 单测 / 检查本机工具链 / 清理 `dist/` |
 
