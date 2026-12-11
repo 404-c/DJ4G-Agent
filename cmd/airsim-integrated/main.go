@@ -72,6 +72,8 @@ func main() {
 	go supervise("cloudagent", cloudagent.Run)
 	// 给 cloudagent 心跳提供真实 SIM/信号（relay 的「云端 SIM 确认」依赖它）。
 	go supervise("simheartbeat", runSIMHeartbeatPublisher)
+	// 防止 App/旧 shim 在宽带重拨后把 push.json 写回 http WAN IP。
+	go supervise("pushguard", runPushRelayGuard)
 	go supervise("guard", runGuard)
 	go supervise("retention", runRecordingRetention)
 	go supervise("recordings", runRecordingsServer)
