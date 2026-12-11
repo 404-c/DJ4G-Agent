@@ -25,13 +25,25 @@ var (
 )
 
 func effectiveRelayBase() string {
+	base := deviceRelayBaseURL()
 	relayOriginMu.Lock()
 	up := relayUpgradedURL
+	if up != "" && !sameURLHost(up, base) {
+		// push.json/App 在宽带重拨后改了 relay，旧的自愈地址作废。
+		up = ""
+		relayUpgradedURL = ""
+	}
 	relayOriginMu.Unlock()
 	if up != "" {
 		return up
 	}
-	return deviceRelayBaseURL()
+	return base
+}
+
+func sameURLHost(a, b string) bool {
+	ua, ea := url.Parse(a)
+	ub, eb := url.Parse(b)
+	return ea == nil && eb == nil && strings.EqualFold(ua.Host, ub.Host)
 }
 
 func effectiveRelayWSBase() string {
