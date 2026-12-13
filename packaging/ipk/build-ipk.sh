@@ -4,7 +4,7 @@
 # 用法：
 #   packaging/ipk/build-ipk.sh
 # 可选环境变量：
-#   VERSION=0.1.2-r32            包版本
+#   VERSION=0.1.2-r33            包版本
 #   ARCH_PKG=aarch64_cortex-a53 包的 Architecture 字段
 #   GOARCH=arm64                交叉编译目标
 #   BINARY=/path/to/DJ4G-Agent  用现成二进制，跳过编译
@@ -14,7 +14,7 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-VERSION=${VERSION:-0.1.2-r32}
+VERSION=${VERSION:-0.1.2-r33}
 ARCH_PKG=${ARCH_PKG:-aarch64_cortex-a53}
 GOARCH=${GOARCH:-arm64}
 OUT=${OUT:-$ROOT/dist}
@@ -94,7 +94,7 @@ say "写 control"
 cat > "$CTRL/control" <<EOF
 Package: $NAME
 Version: $VERSION
-Depends: libc, luci-base, rpcd, ca-bundle, bash
+Depends: libc, luci-base, rpcd, ca-bundle, bash, adb
 Section: utils
 Priority: optional
 Architecture: $ARCH_PKG
@@ -105,6 +105,9 @@ EOF
 cat > "$CTRL/postinst" <<'EOF'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT:-}" ] && exit 0
+# 原厂路由/adb 工具依赖 /usr/libexec/hideck/adb；固件升级可能丢失，补一个软链。
+mkdir -p /usr/libexec/hideck
+[ -e /usr/libexec/hideck/adb ] || ln -sf /usr/bin/adb /usr/libexec/hideck/adb
 /etc/init.d/DJ4G-Agent enable 2>/dev/null
 /etc/init.d/airsim-mode-boot enable 2>/dev/null
 /etc/init.d/airsim-integrity enable 2>/dev/null
