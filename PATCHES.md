@@ -37,6 +37,11 @@
 
 ## 基线变更
 
+- 2026-12-13：基线由 `2b85d6c7` 升至 `b259ccb9`（AirSIM v0.9.10，iOS 217 / Android 156）。
+  上游本次只改 iOS/Android 客户端、文档与发布说明，`module/module-agent` 与 v0.9.9
+  逐文件一致，Linux Agent 仍为 v0.4.7；因此 `third_party/airsim-agent-base.tar.gz`
+  无需重建，5 处补丁也无需重放。仅更新基线 pin/文档/来源记录。
+
 - 2026-12-08：基线由 `cc2ade31` 升至 `2b85d6c7`（AirSIM v0.9.9，iOS 215 / Android 150）。
   上游 `module/module-agent` 自 `f044496`（2026-11-03）后未再改动，本次合并冲突集中在
   `cloud_call.go`（AudioBuffer 默认值）、`modem.go`（信号观测与号码字段）、`push.go`

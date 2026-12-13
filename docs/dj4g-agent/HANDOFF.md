@@ -8,6 +8,8 @@
 把插在 **Xiaomi BE10000 路由器**上的**大疆 4G 模块**接成 AirSIM 电话网关的设备端 Agent（Go），
 包含 LuCI 插件、ipk 打包、一键部署、CI/Release 和通话录音分析工具。项目为**个人自用分支**（非上游官方发布）。
 
+- 2026-12-13：上游基线已同步到 AirSIM v0.9.10（`b259ccb9`）；本次上游只改 iOS/Android 客户端与文档，`module/module-agent` 与 v0.9.9 逐文件一致，Linux Agent 仍 v0.4.7，设备端 r32 无需变更。
+
 ## 1. 仓库与链接
 
 | 内容 | 地址 |

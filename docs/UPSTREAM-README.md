@@ -208,7 +208,7 @@ docker pull node:22-alpine
 sh scripts/package-apk.sh
 ```
 
-Agent 固定到 [`2b85d6c7d8b6a485022ebf0ac5bf5b0cac4ad783`](https://github.com/kai-wu-cortex/AirSIM/commit/2b85d6c7d8b6a485022ebf0ac5bf5b0cac4ad783)（v0.9.9，2026-12-07），见 `patches/AIRSIM_BASE`。默认使用随仓库保存并校验的源码归档，将补丁应用到 `out/` 隔离副本，不需要克隆或访问上游。桥与 Agent 构建使用保存的 Go vendor。完整打包的音频/ALSA/DSP 输入可从独立恢复库恢复，见 [离线构建](docs/OFFLINE_RECOVERY.md)。
+Agent 固定到 [`b259ccb96ea48d43cfd7a2c3e6eecf7a6cbca52f`](https://github.com/kai-wu-cortex/AirSIM/commit/b259ccb96ea48d43cfd7a2c3e6eecf7a6cbca52f)（v0.9.10，2026-12-12），见 `patches/AIRSIM_BASE`。2026-12-13 同步上游 v0.9.10：本次上游只更新 iOS/Android 客户端与文档，`module/module-agent` 与 v0.9.9 逐文件一致，Linux Agent 仍 v0.4.7，设备端无需变更。默认使用随仓库保存并校验的源码归档，将补丁应用到 `out/` 隔离副本，不需要克隆或访问上游。桥与 Agent 构建使用保存的 Go vendor。完整打包的音频/ALSA/DSP 输入可从独立恢复库恢复，见 [离线构建](docs/OFFLINE_RECOVERY.md)。
 
 `AIRSIM_UPSTREAM_REPO` 指定只读上游 Git 仓库；`AIRSIM_PACKAGE_KEY` 指定签名私钥。默认密钥仅存在本机 `out/signing/`。**自行构建的公钥与本 Release 不同，不要沿用发布安装脚本的固定公钥指纹。**
 

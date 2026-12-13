@@ -1,11 +1,11 @@
 {
   "version": 1,
-  "agent_commit": "2b85d6c7d8b6a485022ebf0ac5bf5b0cac4ad783",
+  "agent_commit": "b259ccb96ea48d43cfd7a2c3e6eecf7a6cbca52f",
   "archives": {
     "agent-base": {
       "file": "airsim-agent-base.tar.gz",
       "sha256": "fbba71a6172538717d97a96655e3c3524b77ab848deade20520e95ccbcc6e588",
-      "source": "https://github.com/kai-wu-cortex/AirSIM/tree/2b85d6c7d8b6a485022ebf0ac5bf5b0cac4ad783"
+      "source": "https://github.com/kai-wu-cortex/AirSIM/tree/v0.9.10"
     },
     "plugin-vendor": {
       "file": "plugin-go-vendor.tar.gz",
