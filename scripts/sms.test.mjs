@@ -39,9 +39,14 @@ test('confirmation required; double click is fenced and queued is not delivered'
  assert.ok(t.root.textContent.includes('不代表对方已收到'));assert.equal(t.body.value,'测试 fixture');
  assert.equal(t.sends().length,1);
 });
+test('long SMS text is allowed and marked for concatenation',async()=>{
+ const t=await setup();t.compose('15550001111','长短信'.repeat(30));
+ assert.equal(t.button('发送短信').disabled,false);
+ assert.ok(t.root.textContent.includes('长短信分条'));
+});
 test('invalid recipients, oversized text, controls and emoji cannot submit',async()=>{
  const t=await setup();
- for(const [n,b] of [['12;sh','x'],['15550001111','x'.repeat(71)],['15550001111','🙂'],['15550001111','\x01'],['15550001111','  ']]){
+ for(const [n,b] of [['12;sh','x'],['15550001111','x'.repeat(1001)],['15550001111','🙂'],['15550001111','\x01'],['15550001111','  ']]){
   t.compose(n,b);assert.equal(t.button('发送短信').disabled,true);t.button('发送短信').attrs.click();await t.button('确认发送').attrs.click();
  }
  assert.equal(t.sends().length,0);
