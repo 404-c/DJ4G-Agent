@@ -10,6 +10,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	smspdu "github.com/warthog618/sms"
+	"github.com/warthog618/sms/encoding/tpdu"
 )
 
 var mmsLinkRe = regexp.MustCompile(`https?://[^\x00-\x20"'<>]+`)
@@ -36,30 +39,52 @@ func mmsNotifyContent(text string) (string, bool) {
 	return "【彩信通知】收到一条彩信（MMS），本网关不支持下载。", true
 }
 
-// sendSMS 文本模式发送（按 UCS2 70 字符切片），发完切回 PDU 模式给接收用。
-func sendSMS(number, text string) error {
+// encodeSMSSubmit 把文本切成一组 SMS-SUBMIT PDU（自动选 GSM7/UCS2，
+// 超过单条时在每片加 UDH concat 头）。单条不分片；长短信接收方会按 UDH
+// 合并成一条显示，而不是收到多条独立短信。
+func encodeSMSSubmit(number, text string) ([]tpdu.TPDU, error) {
 	phone := normalizeDialNumber(number)
 	if phone == "" {
-		return fmt.Errorf("invalid number")
+		return nil, fmt.Errorf("invalid number")
 	}
-	if _, err := atOK("AT+CMGF=1", 3*time.Second); err != nil {
-		return fmt.Errorf("CMGF: %w", err)
+	if strings.TrimSpace(text) == "" {
+		return nil, fmt.Errorf("empty message")
 	}
-	defer atOK("AT+CMGF=0", 3*time.Second)
-	if _, err := atOK(`AT+CSCS="UCS2"`, 3*time.Second); err != nil {
-		return fmt.Errorf("CSCS: %w", err)
+	if len([]rune(text)) > 2000 {
+		return nil, fmt.Errorf("message too long")
 	}
-	if _, err := atOK("AT+CSMP=17,167,0,8", 3*time.Second); err != nil {
-		return fmt.Errorf("CSMP: %w", err)
+	pdus, err := smspdu.Encode([]byte(text), smspdu.To(phone))
+	if err != nil {
+		return nil, err
 	}
-	segments := splitUCS2(text, 70)
-	for i, seg := range segments {
-		payload := append([]byte(encodeUCS2Hex(seg)), 0x1a)
-		if _, err := modem.promptCommand(`AT+CMGS="`+encodeUCS2Hex(phone)+`"`, payload, 45*time.Second); err != nil {
-			return fmt.Errorf("segment %d/%d: %w", i+1, len(segments), err)
+	if len(pdus) == 0 {
+		return nil, fmt.Errorf("no pdu encoded")
+	}
+	return pdus, nil
+}
+
+// sendSMS 通过 PDU 模式发送（GSM7/UCS2 自动选择，长短信带 UDH concat）。
+// 返回发送的短信条数（分片数）。
+func sendSMS(number, text string) (int, error) {
+	pdus, err := encodeSMSSubmit(number, text)
+	if err != nil {
+		return 0, err
+	}
+	// 接收本来就是 PDU 模式，发送也保持 CMGF=0，不再切到文本模式。
+	if _, err := atOK("AT+CMGF=0", 3*time.Second); err != nil {
+		return 0, fmt.Errorf("CMGF: %w", err)
+	}
+	for i, p := range pdus {
+		b, err := p.MarshalBinary()
+		if err != nil {
+			return i, fmt.Errorf("segment %d/%d: marshal: %w", i+1, len(pdus), err)
+		}
+		payload := append(b, 0x1a)
+		if _, err := modem.promptCommand(fmt.Sprintf("AT+CMGS=%d", len(b)), payload, 60*time.Second); err != nil {
+			return i, fmt.Errorf("segment %d/%d: %w", i+1, len(pdus), err)
 		}
 	}
-	return nil
+	return len(pdus), nil
 }
 
 func encodeUCS2Hex(value string) string {

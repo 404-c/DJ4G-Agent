@@ -226,7 +226,8 @@ func (c *hideck) do(method, path string, payload any) ([]byte, error) {
 		m, _ := payload.(map[string]any)
 		phone, _ := m["phone"].(string)
 		msg, _ := m["message"].(string)
-		return nil, sendSMS(phone, msg)
+		_, err := sendSMS(phone, msg)
+		return nil, err
 	}
 	return nil, fmt.Errorf("unsupported local path %s", path)
 }

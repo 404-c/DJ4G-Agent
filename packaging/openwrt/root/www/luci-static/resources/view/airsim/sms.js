@@ -28,7 +28,7 @@ return baseclass.extend({
   function button(label, action, style) { return E('button', { type: 'button', 'class': 'as-button ' + (style || 'as-secondary'), click: action }, label); }
   function message(kind, value) { feedback.hidden = false; feedback.className = 'as-feedback as-feedback-' + kind; feedback.textContent = value; }
   function valid() {
-   return /^\+?[0-9]{1,20}$/.test(number.value.trim()) && body.value.trim().length > 0 && body.value.length <= 70 && !/[\uD800-\uDFFF\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(body.value);
+   return /^\+?[0-9]{1,20}$/.test(number.value.trim()) && body.value.trim().length > 0 && body.value.length <= 1000 && !/[\uD800-\uDFFF\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(body.value);
   }
   function update() {
    var locked = sending || running || uncertain || !!draft;
@@ -37,7 +37,7 @@ return baseclass.extend({
    confirm.disabled = sending || running || checking || uncertain || !jobKnown || !draft;
    cancel.disabled = sending;
    ack.hidden = !uncertain; ack.disabled = sending || running || !jobKnown;
-   counter.textContent = body.value.length + ' / 70 字';
+   counter.textContent = body.value.length + ' 字' + (body.value.length > 70 ? ' · 将按长短信分条发送' : '');
    previous.disabled = loading || page <= 1; next.disabled = loading || page >= pages;
    refresh.disabled = loading;
   }
@@ -159,7 +159,7 @@ return baseclass.extend({
    } finally { sending = false; draft = null; confirmation.hidden = true; update(); }
   }
   var number = E('input', { id: 'as-sms-number', type: 'tel', inputmode: 'tel', autocomplete: 'off', maxlength: 21, 'class': 'as-dial-input', placeholder: '收件号码', input: update });
-  var body = E('textarea', { id: 'as-sms-text', rows: 3, maxlength: 70, 'class': 'as-sms-input', placeholder: '输入短信内容', 'aria-describedby': 'as-sms-help', input: update });
+  var body = E('textarea', { id: 'as-sms-text', rows: 3, maxlength: 1000, 'class': 'as-sms-input', placeholder: '输入短信内容', 'aria-describedby': 'as-sms-help', input: update });
   var counter = E('span', { 'class': 'as-caption' });
   var send = button('发送短信', prepare, 'as-primary');
   var confirm = button('确认发送', submit, 'as-primary');
@@ -179,7 +179,7 @@ return baseclass.extend({
    E('div', { 'class': 'as-sms-compose' }, [
     E('h4', {}, '新短信'), E('label', { 'for': 'as-sms-number', 'class': 'as-field-label' }, '收件号码'), number,
     E('label', { 'for': 'as-sms-text', 'class': 'as-field-label' }, '短信内容'), body, counter,
-    E('p', { id: 'as-sms-help', 'class': 'as-caption' }, '本页每条最多 70 字，暂不支持 emoji 和长短信拆分。手机收件同步由 AirSIM Agent 读取短信源；本页发送成功不代表手机已同步或收件人已收到。'),
+    E('p', { id: 'as-sms-help', 'class': 'as-caption' }, '支持长短信：超过 70 字自动分条并带 UDH 拼接头，接收方会合并显示为一条；最多 1000 字，暂不支持 emoji。手机收件同步由 AirSIM Agent 读取短信源；本页发送成功不代表手机已同步或收件人已收到。'),
     E('div', { 'class': 'as-buttons' }, [send]), confirmation, feedback, ack
    ])
   ]);

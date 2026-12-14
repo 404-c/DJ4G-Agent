@@ -900,13 +900,14 @@ func runAgent(c agentConfig) {
 			writeJSON(w, 400, map[string]any{"error": "phone/message required"})
 			return
 		}
-		if err := sendSMS(in.Phone, in.Message); err != nil {
+		segments, err := sendSMS(in.Phone, in.Message)
+		if err != nil {
 			writeJSON(w, 502, map[string]any{"error": err.Error()})
 			return
 		}
 		// 不在 agent 侧保存发件记录：AirSIM module-agent 只存收到的短信，
 		// 发件由 App 本地记录。两边都存会导致同一短信出现两份、时间戳错位。
-		writeJSON(w, 200, map[string]any{"ok": true, "sent": true, "segments": len(splitUCS2(in.Message, 70))})
+		writeJSON(w, 200, map[string]any{"ok": true, "sent": true, "segments": segments})
 	})
 	mux.HandleFunc("/api/sms/messages/", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/api/sms/messages/"), 10, 64)
