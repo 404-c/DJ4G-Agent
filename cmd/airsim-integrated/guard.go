@@ -277,6 +277,7 @@ func runGuard() {
 	}
 	armed, warm, rec := "", false, false
 	tick := 0
+	lastWarmAttempt := time.Time{}
 	for {
 		tick++
 		id, state := guardVoiceState()
@@ -291,7 +292,9 @@ func runGuard() {
 			// 音频会话（含早媒体/预热被消费）进行中：不能重建模块路由，
 			// 否则 mavo-pcm-bridge 重启会打断正在播放的提示音/通话音频。
 			// 另外拨号前刚重建过（5 秒内）也不再重建，避免打断刚建立的早媒体。
-			if audio.SessionActive() || routeRebuiltRecently(5*time.Second) {
+			if audio.SessionActive() || routeRebuiltRecently(5*time.Second) || guardPrewarmReady() {
+				// 已有空闲预热（或会话/路由刚重建）时不要重建路由，否则
+				// stop/start-route 会把预热进程一起杀掉，早媒体只能退回本地音。
 				armed = id
 				continue
 			}
@@ -343,8 +346,20 @@ func runGuard() {
 		}
 
 		if id == "" {
-			guardPOST(guardPrewarm + "/prewarm/stop")
-			warm = false
+			// 空闲时也保持一份预热：下一通拨号/来电的早媒体可直接接管，
+			// 运营商提示音（关机/空号/通话中）才不会因为预热来不及而丢。
+			if !act && os.Getenv("AIRSIM_NO_PREWARM") == "" && time.Since(lastWarmAttempt) > 5*time.Second {
+				lastWarmAttempt = time.Now()
+				if guardPrewarmReady() {
+					if !warm {
+						warm = true
+						guardLog("idle: prewarm ready")
+					}
+				} else if guardPOST(guardPrewarm + "/prewarm") {
+					warm = true
+					guardLog("idle: prewarm armed")
+				}
+			}
 			if rec {
 				if guardPOST(guardRecorder + "/stop") {
 					rec = false
