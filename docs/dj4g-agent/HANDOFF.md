@@ -1,3 +1,4 @@
+- 2026-12-15：r39 后仍有提示音缺失：guardRouteReady 在 f_audio 活跃时误判→拨号时无谓重建 5s+，且旧预热可能静音；r40 拨号先 stop 旧预热→直接起新预热（0.2s），失败才重建路由。
 - 2026-12-15：r38 空号已能听提示音，但自呼/拒接仍丢：guard 在拨号瞬间重建路由杀掉刚起的预热；r39 预热就绪时跳过重建（不保留空闲预热），早媒体等 6s。
 - 2026-12-15：r37 的空闲预热实际拿到静音（跳过重建导致提示音消失），r38 回退为空闲不预热、拨号时重建路由后接管预热，早媒体等待 2.5→6s。
 - 2026-12-15：修复早媒体提示音丢失：空闲保持预热、已有预热时不再重建路由、早媒体等待 2.5→4s；r37。
@@ -40,7 +41,7 @@
 
 ## 3. 当前状态（2026-12-15 15:02）
 
-- 设备上通过 opkg 安装了 `dj4g-agent 0.1.2-r39`（二进制 md5 `0fb969aa...`），服务 `DJ4G-Agent`（procd）运行中，`/usr/bin/DJ4G-Agent`；
+- 设备上通过 opkg 安装了 `dj4g-agent 0.1.2-r40`（二进制 md5 `0fb969aa...`），服务 `DJ4G-Agent`（procd）运行中，`/usr/bin/DJ4G-Agent`；
 - 在线更新通道已改为本仓库 404-c/DJ4G-Agent 的 ipk，并在 GitHub API 限流时自动回退 `releases/latest` 302 重定向（不消耗 API 额度）（rpcd `updates`/`update_install` → 本机 7581 管理接口 → detached worker：停服务 → `opkg install --force-reinstall` → 核对版本 → 拉起服务），已在设备上实测 0.1.2-r1→r3→r4→r5（首次签名校验）→r6 在线升级成功；发布签名（Ed25519）与维护页/更新入口均已启用；不再使用上游 airsim-mu300 的 APK/pem 通道；
 - 推送注册：App 回写的 http relay URL 会规范成 `AIRSIM_RELAY_PUBLIC_URL` 的 https 地址；每 2 分钟重放 `/v1/devices/register`，短信推送失败会补注册；
 - 外网录音：nginx `example-admin.conf` 已加 `/airsim-recordings/` → `192.168.31.1:8790` 反代，LuCI 在 HTTPS 下自动用同源地址播放；
@@ -81,8 +82,8 @@ ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/push-binary.sh   # 同上，�
 scripts/install-ssh-config.sh                # 手敲 ssh 也复用连接（之后 `ssh dj4g`）
 ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/ssh-shell.sh   # 交互 shell（复用连接）
 make deploy ROUTER=... GEN_CERT_CN=...                 # 空设备完整部署（二进制+助手+init）
-make ipk VERSION=0.1.2-r39                              # 打 ipk
-make release VERSION=0.1.2-r39                          # 打 tag，CI 自动发 Release
+make ipk VERSION=0.1.2-r40                              # 打 ipk
+make release VERSION=0.1.2-r40                          # 打 tag，CI 自动发 Release
 make test / make doctor / make clean
 ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/audio-quality.sh   # 分析最近一通录音
 ```
