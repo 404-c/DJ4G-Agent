@@ -4,7 +4,7 @@
 # 用法：
 #   packaging/ipk/build-ipk.sh
 # 可选环境变量：
-#   VERSION=0.1.2-r34            包版本
+#   VERSION=0.1.2-r35            包版本
 #   ARCH_PKG=aarch64_cortex-a53 包的 Architecture 字段
 #   GOARCH=arm64                交叉编译目标
 #   BINARY=/path/to/DJ4G-Agent  用现成二进制，跳过编译
@@ -14,7 +14,7 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-VERSION=${VERSION:-0.1.2-r34}
+VERSION=${VERSION:-0.1.2-r35}
 ARCH_PKG=${ARCH_PKG:-aarch64_cortex-a53}
 GOARCH=${GOARCH:-arm64}
 OUT=${OUT:-$ROOT/dist}
@@ -40,6 +40,11 @@ else
 			-o "$STAGE/usr/bin/DJ4G-Agent" ./cmd/airsim-integrated )
 fi
 chmod 755 "$STAGE/usr/bin/DJ4G-Agent"
+# 固件升级可能丢失 alsa-utils（arecord/aplay）；随包携带，保证 UAC 通话下行。
+mkdir -p "$STAGE/usr/bin"
+cp "$ROOT/third_party/alsa-utils/arecord" "$STAGE/usr/bin/arecord"
+cp "$ROOT/third_party/alsa-utils/aplay" "$STAGE/usr/bin/aplay"
+chmod 755 "$STAGE/usr/bin/arecord" "$STAGE/usr/bin/aplay"
 mkdir -p "$STAGE/usr/libexec"
 printf '%s\n' "$VERSION" > "$STAGE/usr/libexec/airsim-agent.version"
 md5sum "$STAGE/usr/bin/DJ4G-Agent" | cut -d' ' -f1 > "$STAGE/usr/libexec/airsim-agent.md5"
@@ -94,7 +99,7 @@ say "写 control"
 cat > "$CTRL/control" <<EOF
 Package: $NAME
 Version: $VERSION
-Depends: libc, luci-base, rpcd, ca-bundle, bash, adb
+Depends: libc, luci-base, rpcd, ca-bundle, bash, adb, alsa-lib
 Section: utils
 Priority: optional
 Architecture: $ARCH_PKG
