@@ -1074,15 +1074,21 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// hideck 的顺序：先建立模块语音路由并预热音频，再下发 VOICEDial。
-	// 路由/采集晚于拨号创建时，VoLTE 媒体会落在未初始化的通路上（杂音）。
-	// 纯 UAC 模式跳过模组 adb/路由，直接由 ALSA 承接。
+	// 先丢掉上一通遗留的预热（可能是静音死流），再起一份全新的预热。
+	// 路由通常由看门狗/上一通保持就绪：先直接预热（约 0.2s），成功就不要再
+	// 重建路由（guardRouteReady 在 adbd 被 f_audio 隐藏时会误判，导致每通
+	// 白等 3~5 秒重建，早媒体等不到预热只能退回本地音/静音）。
+	// 只有预热失败才重建路由并重试。纯 UAC 模式跳过模组 adb/路由。
+	guardPOST(guardPrewarm + "/prewarm/stop")
 	if !audio.UACOnly() {
-		if !guardRouteReady() {
+		if !guardPOST(guardPrewarm + "/prewarm") {
+			log.Printf("dial: prewarm not ready, rebuild route then retry")
 			guardRebuildFast()
+			guardPOST(guardPrewarm + "/prewarm")
 		}
+	} else {
+		guardPOST(guardPrewarm + "/prewarm")
 	}
-	guardPOST(guardPrewarm + "/prewarm")
 	dialStart := time.Now()
 	// 优先 QMI VoLTE 拨号（接通前就有媒体，运营商提示音可听）；失败回退 ATD。
 	dialed := false
