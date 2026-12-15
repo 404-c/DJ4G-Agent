@@ -83,12 +83,20 @@ func UACOnly() bool {
 // 这条路径能在接通前就取到运营商音频。纯 UAC 模式隐含开启。
 func qdc507UAC() bool { return os.Getenv("AIRSIM_QDC507_UAC") == "1" || UACOnly() }
 
+func qdc507Arecord() string {
+	return firstExisting(os.Getenv("AIRSIM_ARECORD"), "/usr/bin/arecord", "/opt/airsim/bin/arecord")
+}
+
+func qdc507Aplay() string {
+	return firstExisting(os.Getenv("AIRSIM_APLAY"), "/usr/bin/aplay", "/opt/airsim/bin/aplay")
+}
+
 func qdc507CaptureCommand(ctx context.Context) *exec.Cmd {
 	if qdc507UAC() {
 		// 与随行号 voice-web 完全一致的 ALSA 参数（其 media.go）：
 		// 采集 20ms 周期 + 500ms 缓冲——模组 UAC 的包是突发的，
 		// 缓冲过小会 xrun/断裂（听感就是"有节奏的杂音"）。
-		return exec.CommandContext(ctx, "/usr/bin/arecord", "-q", "-D", "hw:CARD=Baiwang,DEV=0",
+		return exec.CommandContext(ctx, qdc507Arecord(), "-q", "-D", "hw:CARD=Baiwang,DEV=0",
 			"-t", "raw", "-f", "S16_LE", "-r", "8000", "-c", "1",
 			"--period-time=20000", "--buffer-time=500000")
 	}
@@ -99,7 +107,7 @@ func qdc507CaptureCommand(ctx context.Context) *exec.Cmd {
 
 func qdc507PlaybackCommand(ctx context.Context) *exec.Cmd {
 	if qdc507UAC() {
-		return exec.CommandContext(ctx, "/usr/bin/aplay", "-q", "-D", "hw:CARD=Baiwang,DEV=0",
+		return exec.CommandContext(ctx, qdc507Aplay(), "-q", "-D", "hw:CARD=Baiwang,DEV=0",
 			"-t", "raw", "-f", "S16_LE", "-r", "8000", "-c", "1",
 			"--period-time=20000", "--buffer-time=80000", "--start-delay=40000")
 	}

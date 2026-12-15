@@ -11,6 +11,10 @@ start_service() {
 		EXP_MD5_FILE=/usr/libexec/airsim-agent.md5
 		EXP_VER_FILE=/usr/libexec/airsim-agent.version
 		while :; do
+			if [ -f /tmp/airsim-integrity.pause ]; then
+				sleep 5
+				continue
+			fi
 			EXP_MD5=$(cat "$EXP_MD5_FILE" 2>/dev/null)
 			[ -n "$EXP_MD5" ] || EXP_MD5=$(cat /opt/airsim/data/.airsim-agent.md5 2>/dev/null)
 			EXP_VER=$(cat "$EXP_VER_FILE" 2>/dev/null)
