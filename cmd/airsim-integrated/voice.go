@@ -1074,13 +1074,14 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// hideck 的顺序：先建立模块语音路由并预热音频，再下发 VOICEDial。
-	// 路由/采集晚于拨号创建时，VoLTE 媒体会落在未初始化的通路上（杂音）。
+	// hideck 的顺序：每通电话都要重建一次模块语音路由（模组 PCM 不跨通话复用），
+	// 然后立刻预热 ALSA 采集/播放，再下发 VOICEDial。必须先重建再预热：
+	// 路由未重建时预热采到的是静音，随后再重建也救不回来；只依赖
+	// guardRouteReady 判断会因 adbd 被 f_audio 隐藏而漏掉重建。
 	// 纯 UAC 模式跳过模组 adb/路由，直接由 ALSA 承接。
+	guardPOST(guardPrewarm + "/prewarm/stop")
 	if !audio.UACOnly() {
-		if !guardRouteReady() {
-			guardRebuildFast()
-		}
+		guardRebuildFast()
 	}
 	guardPOST(guardPrewarm + "/prewarm")
 	dialStart := time.Now()

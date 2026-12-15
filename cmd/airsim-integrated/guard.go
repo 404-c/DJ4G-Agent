@@ -343,7 +343,8 @@ func runGuard() {
 		}
 
 		if id == "" {
-			guardPOST(guardPrewarm + "/prewarm/stop")
+			// 不在空闲分支停预热：拨号入口会在 qmiDial 前重建路由并起预热，
+			// 而 call 状态要拨号后才出现；这里若 stop 会立刻杀掉刚起的预热。
 			warm = false
 			if rec {
 				if guardPOST(guardRecorder + "/stop") {
