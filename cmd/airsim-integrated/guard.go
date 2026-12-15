@@ -345,7 +345,10 @@ func runGuard() {
 		}
 
 		if id == "" {
-			guardPOST(guardPrewarm + "/prewarm/stop")
+			// 不要在这里停预热：拨号处理会在 qmiDial 之前同步起好预热，
+			// 而 call 状态要等拨号后才出现；空闲分支每 250ms 跑一次，之前
+			// 在这里 /prewarm/stop 会把刚起的预热立刻杀掉（r40 仍无提示音的根因）。
+			// 旧预热由下一通拨号入口先 stop 再重建，不会复用静音流。
 			warm = false
 			if rec {
 				if guardPOST(guardRecorder + "/stop") {
