@@ -291,7 +291,9 @@ func runGuard() {
 			// 音频会话（含早媒体/预热被消费）进行中：不能重建模块路由，
 			// 否则 mavo-pcm-bridge 重启会打断正在播放的提示音/通话音频。
 			// 另外拨号前刚重建过（5 秒内）也不再重建，避免打断刚建立的早媒体。
-			if audio.SessionActive() || routeRebuiltRecently(5*time.Second) {
+			if audio.SessionActive() || routeRebuiltRecently(5*time.Second) || guardPrewarmReady() {
+				// 拨号入口已发起预热；预热就绪时不要重建路由，否则会把
+				// 刚起好的捕获进程杀掉，早媒体只能退回本地音/静音。
 				armed = id
 				continue
 			}
