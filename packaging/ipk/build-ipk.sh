@@ -4,7 +4,7 @@
 # 用法：
 #   packaging/ipk/build-ipk.sh
 # 可选环境变量：
-#   VERSION=0.1.2-r35            包版本
+#   VERSION=0.1.2-r36            包版本
 #   ARCH_PKG=aarch64_cortex-a53 包的 Architecture 字段
 #   GOARCH=arm64                交叉编译目标
 #   BINARY=/path/to/DJ4G-Agent  用现成二进制，跳过编译
@@ -14,7 +14,7 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-VERSION=${VERSION:-0.1.2-r35}
+VERSION=${VERSION:-0.1.2-r36}
 ARCH_PKG=${ARCH_PKG:-aarch64_cortex-a53}
 GOARCH=${GOARCH:-arm64}
 OUT=${OUT:-$ROOT/dist}
@@ -40,11 +40,13 @@ else
 			-o "$STAGE/usr/bin/DJ4G-Agent" ./cmd/airsim-integrated )
 fi
 chmod 755 "$STAGE/usr/bin/DJ4G-Agent"
-# 固件升级可能丢失 alsa-utils（arecord/aplay）；随包携带，保证 UAC 通话下行。
-mkdir -p "$STAGE/usr/bin"
-cp "$ROOT/third_party/alsa-utils/arecord" "$STAGE/usr/bin/arecord"
-cp "$ROOT/third_party/alsa-utils/aplay" "$STAGE/usr/bin/aplay"
-chmod 755 "$STAGE/usr/bin/arecord" "$STAGE/usr/bin/aplay"
+# 固件升级可能丢失 alsa-utils（arecord/aplay）；随包携带到独立目录
+# /opt/airsim/bin，避免与已安装 alsa-utils 包的文件冲突；代码优先用
+# /usr/bin 下的系统版本，缺失时回退到这里。
+mkdir -p "$STAGE/opt/airsim/bin"
+cp "$ROOT/third_party/alsa-utils/arecord" "$STAGE/opt/airsim/bin/arecord"
+cp "$ROOT/third_party/alsa-utils/aplay" "$STAGE/opt/airsim/bin/aplay"
+chmod 755 "$STAGE/opt/airsim/bin/arecord" "$STAGE/opt/airsim/bin/aplay"
 mkdir -p "$STAGE/usr/libexec"
 printf '%s\n' "$VERSION" > "$STAGE/usr/libexec/airsim-agent.version"
 md5sum "$STAGE/usr/bin/DJ4G-Agent" | cut -d' ' -f1 > "$STAGE/usr/libexec/airsim-agent.md5"
@@ -107,9 +109,17 @@ Installed-Size: $(du -sk "$STAGE" | cut -f1)
 Maintainer: DJ4G-Agent contributors
 Description: DJ4G-Agent - AirSIM telephony gateway for OpenWrt + DJI 4G module
 EOF
+cat > "$CTRL/preinst" <<'EOF'
+#!/bin/sh
+[ -n "${IPKG_INSTROOT:-}" ] && exit 0
+# 安装/升级期间暂停完整性守护，避免它把正在替换的二进制/元数据当成外部覆盖。
+touch /tmp/airsim-integrity.pause
+exit 0
+EOF
 cat > "$CTRL/postinst" <<'EOF'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT:-}" ] && exit 0
+trap 'rm -f /tmp/airsim-integrity.pause' EXIT
 # 原厂路由/adb 工具依赖 /usr/libexec/hideck/adb；固件升级可能丢失，补一个软链。
 mkdir -p /usr/libexec/hideck
 [ -e /usr/libexec/hideck/adb ] || ln -sf /usr/bin/adb /usr/libexec/hideck/adb
@@ -117,6 +127,7 @@ mkdir -p /usr/libexec/hideck
 /etc/init.d/airsim-mode-boot enable 2>/dev/null
 /etc/init.d/airsim-integrity enable 2>/dev/null
 /etc/init.d/airsim-integrity restart 2>/dev/null
+rm -f /tmp/airsim-integrity.pause
 # 保存多份包内二进制：外部项目/手工 push 覆盖 /usr/bin 时，看门狗用它恢复。
 cp /usr/bin/DJ4G-Agent /usr/libexec/airsim-agent.bin 2>/dev/null && chmod 700 /usr/libexec/airsim-agent.bin
 mkdir -p /opt/airsim/data
@@ -130,12 +141,13 @@ EOF
 cat > "$CTRL/prerm" <<'EOF'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT:-}" ] && exit 0
+touch /tmp/airsim-integrity.pause
 /etc/init.d/DJ4G-Agent stop 2>/dev/null
 /etc/init.d/DJ4G-Agent disable 2>/dev/null
 exit 0
 EOF
 printf '/etc/airsim/agent.env\n' > "$CTRL/conffiles"
-chmod 755 "$CTRL/postinst" "$CTRL/prerm"
+chmod 755 "$CTRL/preinst" "$CTRL/postinst" "$CTRL/prerm"
 chmod 644 "$CTRL/control" "$CTRL/conffiles"
 
 say "打包"
