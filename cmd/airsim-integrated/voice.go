@@ -300,6 +300,23 @@ func parseCLCC(resp string) []liveCall {
 	return out
 }
 
+// callIDIndex 从通话 id（mu300-at<slot>-<ms>-<seq>）里取出模组 CLCC 槽位号。
+// 多通并存时 snapshot 只暴露一路 active，另一路在 history 里看不到；定向
+// 挂断/拒接需要靠这个槽位号去匹配实时 CLCC，避免误拒或退化成全局 CHUP。
+var callIDIndexRe = regexp.MustCompile(`^mu300-at(\d+)(?:-|$)`)
+
+func callIDIndex(id string) (int, bool) {
+	m := callIDIndexRe.FindStringSubmatch(strings.TrimSpace(id))
+	if m == nil {
+		return 0, false
+	}
+	idx, err := strconv.Atoi(m[1])
+	if err != nil || idx <= 0 {
+		return 0, false
+	}
+	return idx, true
+}
+
 type callBook struct {
 	mu      sync.Mutex
 	forced  map[string]time.Time
@@ -458,16 +475,57 @@ func (b *callBook) update(calls []liveCall) {
 	callActiveFlag.Store(len(b.seen) > 0)
 }
 
-// forceEnd 用户显式挂断后立即结束在途通话：不依赖 2 秒的 CLCC 轮询，
-// 让 App 在命令 ACK 前就能从事件流看到终态，避免「Agent 未确认通话结束」。
+// forceEnd 用户显式挂断后立即结束所有在途通话（仅单路/兜底调用使用）。
 func (b *callBook) forceEnd() {
+	b.forceEndTarget("")
+}
+
+// forceEndTarget 用户显式挂断后立即结束目标通话：不依赖 2 秒的 CLCC 轮询，
+// 让 App 在命令 ACK 前就能从事件流看到终态，避免「Agent 未确认通话结束」。
+// 多通并存时只结束目标（按 id / 槽位号匹配），不能把另一路也标成 ended。
+func (b *callBook) forceEndTarget(target string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if len(b.seen) == 0 {
 		return
 	}
+	var keys []string
+	if target != "" {
+		if _, ok := b.seen[target]; ok {
+			keys = append(keys, target)
+		} else {
+			for id, prev := range b.seen {
+				if prev.id() == target {
+					keys = append(keys, id)
+					break
+				}
+			}
+		}
+		if len(keys) == 0 {
+			if idx, ok := callIDIndex(target); ok {
+				for id, prev := range b.seen {
+					if prev.Index == idx {
+						keys = append(keys, id)
+					}
+				}
+			}
+		}
+	}
+	if len(keys) == 0 {
+		// 目标无法精确匹配：仅在一路在途时兜底，多通时不猜、不误伤。
+		if len(b.seen) != 1 {
+			return
+		}
+		for id := range b.seen {
+			keys = append(keys, id)
+		}
+	}
 	ended := ts(time.Now())
-	for id, prev := range b.seen {
+	for _, id := range keys {
+		prev, ok := b.seen[id]
+		if !ok {
+			continue
+		}
 		endID := prev.id()
 		var connected *string
 		if !prev.ConnectedAt.IsZero() {
@@ -493,8 +551,8 @@ func (b *callBook) forceEnd() {
 		delete(b.seen, id)
 		delete(b.missAt, id)
 	}
+	callActiveFlag.Store(len(b.seen) > 0)
 	b.rev++
-	callActiveFlag.Store(false)
 }
 
 // newestOutgoingSince 返回 since 之后新建的呼出记录 id（CLCC 号码格式变化、
@@ -549,23 +607,46 @@ func (b *callBook) snapshot() ([]callRecord, []liveCall, uint64) {
 		live = append(live, *c)
 	}
 	sort.Slice(live, func(i, j int) bool { return live[i].Index < live[j].Index })
-	var active *callRecord
-	for i := range live {
-		switch live[i].State {
-		case "active", "dialing", "ringing", "incoming", "held", "waiting":
-			var connected *string
-			if !live[i].ConnectedAt.IsZero() {
-				v := ts(live[i].ConnectedAt)
-				connected = &v
-			}
-			active = &callRecord{
-				ID: live[i].id(), Index: live[i].Index, Direction: live[i].Direction, State: live[i].State,
-				Number: live[i].Number, StartedAt: ts(live[i].StartedAt), UpdatedAt: ts(live[i].UpdatedAt),
-				ConnectedAt: connected, AndroidID: live[i].id(), SourceAgentID: localAgentID, SourceCallID: live[i].id(),
-			}
+	// active 选择优先级：已接通/保持 > 拨号/振铃 > 来电；多通并存时不能
+	// 只按 slot 号取第一个（否则会一直把响铃中的另一路当成当前通话）。
+	priority := func(state string) int {
+		switch state {
+		case "active":
+			return 0
+		case "held":
+			return 1
+		case "dialing":
+			return 2
+		case "ringing":
+			return 3
+		case "waiting":
+			return 4
+		case "incoming":
+			return 5
 		}
-		if active != nil {
-			break
+		return 99
+	}
+	best := -1
+	for i := range live {
+		if priority(live[i].State) >= 99 {
+			continue
+		}
+		if best < 0 || priority(live[i].State) < priority(live[best].State) {
+			best = i
+		}
+	}
+	var active *callRecord
+	if best >= 0 {
+		c := live[best]
+		var connected *string
+		if !c.ConnectedAt.IsZero() {
+			v := ts(c.ConnectedAt)
+			connected = &v
+		}
+		active = &callRecord{
+			ID: c.id(), Index: c.Index, Direction: c.Direction, State: c.State,
+			Number: c.Number, StartedAt: ts(c.StartedAt), UpdatedAt: ts(c.UpdatedAt),
+			ConnectedAt: connected, AndroidID: c.id(), SourceAgentID: localAgentID, SourceCallID: c.id(),
 		}
 	}
 	hist := append([]callRecord(nil), b.history...)
@@ -1067,6 +1148,16 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	// 允许拨打本机号码（与随行号一致，便于测试运营商提示音）。
 	// 已有在途通话时先挂断，并用实时 CLCC 确认槽位清空后再拨，避免把新呼叫
 	// 建在旧通话还没释放的 slot 上（表现为 id 错配、接不通或没声音）。
+	// 这里直接读实时 CLCC：callStatusPayload 只暴露一路 active，多通时可能漏掉
+	// 另一路（来电/呼叫等待），只清一路会留下两路同时活跃。
+	if raw, err := s.hc.at("AT+CLCC", 3000); err == nil && len(parseCLCC(raw)) > 0 {
+		if !s.clearCallForDial() {
+			debugAdd("voice", "error", "拨号被拒: 上一通电话还未结束", "", traceFields(r))
+			vWriteJSON(w, 200, map[string]any{"error": "上一通电话还未结束，请稍后再拨"})
+			return
+		}
+		_ = s.callStatusPayload()
+	}
 	if st := s.callStatusPayload(); st["active"] != nil {
 		if !s.clearCallForDial() {
 			debugAdd("voice", "error", "拨号被拒: 上一通电话还未结束", "", traceFields(r))
@@ -1084,6 +1175,17 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 		guardRebuildFast()
 	}
 	guardPOST(guardPrewarm + "/prewarm")
+	// 重建路由/预热这几百毫秒里可能来了新来电（呼叫等待/对拨）：下发 VOICEDial
+	// 前再查一次实时 CLCC 并清槽，保证模组里只有本次呼出这一路。
+	if raw, err := s.hc.at("AT+CLCC", 3000); err == nil && len(parseCLCC(raw)) > 0 {
+		log.Printf("dial %s: %d live call(s) appeared during setup, clearing before dial", number, len(parseCLCC(raw)))
+		if !s.clearCallForDial() {
+			debugAdd("voice", "error", "拨号取消: 来电未清掉 "+number, "", traceFields(r))
+			vWriteJSON(w, 200, map[string]any{"error": "当前有来电，请先处理后再拨"})
+			return
+		}
+		_ = s.callStatusPayload()
+	}
 	dialStart := time.Now()
 	// 优先 QMI VoLTE 拨号（接通前就有媒体，运营商提示音可听）；失败回退 ATD。
 	dialed := false
@@ -1201,6 +1303,18 @@ func (s *server) handleControl(action string) http.HandlerFunc {
 				}
 			}
 			if !matched {
+				// 多通并存时 snapshot 只暴露一路 active，另一路的 id 不在
+				// history 里；按通话 id 里的模组槽位号匹配实时 CLCC。
+				if idx, ok := callIDIndex(in.CallID); ok {
+					for i := range live {
+						if live[i].Index == idx {
+							matched = true
+							break
+						}
+					}
+				}
+			}
+			if !matched {
 				log.Printf("%s %s rejected: target not current (live=%d)", action, in.CallID, len(live))
 				vWriteJSON(w, 200, map[string]any{"error": "目标通话不存在或已结束", "call_id": in.CallID})
 				return
@@ -1212,6 +1326,14 @@ func (s *server) handleControl(action string) http.HandlerFunc {
 			if last, ok := recentlyAnswered(in.CallID); ok {
 				log.Printf("answer %s already active (%s), idempotent ok", in.CallID, last.Format("15:04:05"))
 				vWriteJSON(w, 200, map[string]any{field: true, "backend_id": in.CallID, "call_id": in.CallID, "already_active": true})
+				return
+			}
+			// 单 PCM 通道，两路同时活跃会把通话音频搅乱（双方都卡/听不清）。
+			// 多通并存时拒绝接听，让用户先挂断另一通；不能发出 ATA 让两路都 active。
+			if len(live) > 1 {
+				log.Printf("answer %s rejected: %d live calls, hang up the other call first", in.CallID, len(live))
+				debugAdd("voice", "error", "接听被拒: 当前有多通电话 "+in.CallID, "先挂断另一通", debugCallFields(r, in.CallID))
+				vWriteJSON(w, 200, map[string]any{"error": "当前有多通电话，请先挂断另一通后再接听", "call_id": in.CallID, "live_calls": len(live)})
 				return
 			}
 			// 云端模式对呼出电话也会发一次 answer；对正在拨号的呼出发 ATA
@@ -1295,6 +1417,13 @@ func (s *server) handleControl(action string) http.HandlerFunc {
 		case "reject":
 			cmd, field = "ATH", "rejected"
 		}
+		// 多通并存时必须定向释放目标路：CHLD=1<slot> 只挂目标，ATH/CHUP 可能
+		// 影响另一路。单路仍走 ATH（部分模组响铃拒接只认 ATH）。
+		if (action == "hangup" || action == "reject") && len(live) > 1 {
+			if idx, ok := callIDIndex(in.CallID); ok {
+				cmd = fmt.Sprintf("AT+CHLD=1%d", idx)
+			}
+		}
 		resp, err := s.hc.at(cmd, 8000)
 		if err != nil {
 			// 部分模组在“响铃中拒绝”时不认 ATH，会静默失败，呼叫方那边继续听到振铃。
@@ -1302,8 +1431,9 @@ func (s *server) handleControl(action string) http.HandlerFunc {
 			log.Printf("%s %s %s failed: %v; fallback AT+CHUP", action, in.CallID, cmd, err)
 			// 接听失败绝不能兜底挂断：重复的 answer 命令会以 ERROR 失败，
 			// 此时通话其实已经接通，CHUP 会把用户刚接起来的电话挂掉。
-			if action == "answer" {
-				debugAdd("voice", "error", "接听失败 "+in.CallID, err.Error(), debugCallFields(r, in.CallID))
+			if action == "answer" || len(live) > 1 {
+				// 多通并存时绝不能回退 AT+CHUP：会连另一路一起挂掉。
+				debugAdd("voice", "error", controlActionLabel(action)+"失败 "+in.CallID, err.Error(), debugCallFields(r, in.CallID))
 				vWriteJSON(w, 200, map[string]any{"error": "通话操作失败: " + err.Error()})
 				return
 			}
@@ -1320,7 +1450,9 @@ func (s *server) handleControl(action string) http.HandlerFunc {
 		}
 		if action == "hangup" || action == "reject" {
 			// App 挂断后要立刻看到终态，否则报「Agent 未确认通话结束」。
-			s.book.forceEnd()
+			// 多通并存时只结束目标路，另一路必须保持原状态。
+			s.book.forceEndTarget(in.CallID)
+			_ = s.callStatusPayload() // 刷新 active：让后续 guard 立刻指向剩下那一路
 		}
 		log.Printf("%s %s ok (%s)", action, in.CallID, strings.TrimSpace(resp))
 		debugAdd("voice", "result", controlActionLabel(action)+"成功 "+in.CallID, strings.TrimSpace(resp), debugCallFields(r, in.CallID))
