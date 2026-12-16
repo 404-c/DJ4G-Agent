@@ -9,7 +9,7 @@ start_service() {
 	procd_open_instance
 	procd_set_param command /root/DJ4G-Agent --interface br-lan --data /opt/airsim/data \
 		--pcm-downlink-gain-db "$AIRSIM_DOWNLINK_GAIN_DB" --pcm-uplink-gain-db "$AIRSIM_UPLINK_GAIN_DB"
-	procd_set_param env AIRSIM_PROFILE=qdc507 AIRSIM_QDC507_UAC=1 AIRSIM_BIND_PORTS=8580,8681,8682 AIRSIM_DATA_DIR=/opt/airsim/data AIRSIM_RUNTIME_PROFILE=android-avf AIRSIM_SAMSUNG_PCM_ADDRESS=192.168.31.1:8582 AIRSIM_AGENT_SERIAL=/dev/ttyUSB3 AIRSIM_AT_PORT=/dev/null
+	procd_set_param env AIRSIM_PROFILE=qdc507 AIRSIM_QDC507_UAC=1 AIRSIM_BIND_PORTS=8580,8681,8682 AIRSIM_DATA_DIR=/opt/airsim/data AIRSIM_RUNTIME_PROFILE=android-avf AIRSIM_SAMSUNG_PCM_ADDRESS=192.168.31.1:8582 AIRSIM_AGENT_SERIAL=/dev/ttyUSB3 AIRSIM_AT_PORT=/dev/null AIRSIM_DOWNLINK_PACER="${AIRSIM_DOWNLINK_PACER:-}" AIRSIM_AEC="${AIRSIM_AEC:-}" AIRSIM_AEC_TAPS="${AIRSIM_AEC_TAPS:-}" AIRSIM_AEC_DELAY="${AIRSIM_AEC_DELAY:-}" AIRSIM_ARECORD="${AIRSIM_ARECORD:-}" AIRSIM_APLAY="${AIRSIM_APLAY:-}"
 	procd_set_param respawn 3600 5 5
 	procd_set_param stdout 1
 	procd_set_param stderr 1
