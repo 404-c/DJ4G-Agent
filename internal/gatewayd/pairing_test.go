@@ -236,6 +236,40 @@ func TestPairingInvalidGatewayDoesNotReplaceAgentRegistration(t *testing.T) {
 	}
 }
 
+func TestPairingRegistrationProof(t *testing.T) {
+	d := pairingFixture(t, func(*http.Request) (*http.Response, error) {
+		t.Fatal("local-mode pairing contacted cloud registration")
+		return nil, nil
+	})
+	reg := pairingRegistrationFixture(7)
+	reg["local_mode"] = true
+	s, err := pairing.New(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.session = s
+	body := encryptedPairingClaim(t, s, s.Code, reg)
+	var claim pairing.Claim
+	if err := json.Unmarshal(body, &claim); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	d.claim(w, httptest.NewRequest("POST", "/pair/v1/claim", bytes.NewReader(body)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("claim failed: %d %s", w.Code, w.Body.String())
+	}
+	var reply map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+		t.Fatal(err)
+	}
+	plain, _ := json.Marshal(reg)
+	key := bytes.Repeat([]byte{7}, 32)
+	want := pairing.RegistrationProof(key, s.ID, claim.ClientPublic, d.deviceID, plain)
+	if reply["registration_proof"] != want {
+		t.Fatalf("registration_proof=%v want %s", reply["registration_proof"], want)
+	}
+}
+
 func TestSeventeenthLocalPairingAndStorageFailure(t *testing.T) {
 	for _, failStorage := range []bool{false, true} {
 		t.Run(fmt.Sprint(failStorage), func(t *testing.T) {

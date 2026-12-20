@@ -41,6 +41,14 @@
   上游本次只改 iOS/Android 客户端、文档与发布说明，`module/module-agent` 与 v0.9.9
   逐文件一致，Linux Agent 仍为 v0.4.7；因此 `third_party/airsim-agent-base.tar.gz`
   无需重建，5 处补丁也无需重放。仅更新基线 pin/文档/来源记录。
+- 2026-12-21：基线由 `b259ccb9` 升至 `fa53a1db`（AirSIM v0.9.12，iOS 220 / Android 160）。
+  上游 v0.9.11/v0.9.12 只改 iOS/Android 客户端、`push-relay-worker` 与文档；
+  `module/module-agent` 与 Linux Agent v0.4.7 无变化，源码归档与 5 处补丁无需重放。
+  另核对 `airsim-mu300` v0.1.0-r31（`f479d547`）：R29–R31 主要是 U30 Air 专用
+  （6.18 双内核音频、5V 充电控制、手动心跳、更新下载、SIM 状态），本机 QDC507/小米
+  路由不适用，未移植；其中通用协议项 `registration_proof` 已移植（`internal/pairing/
+  acknowledgement.go` + `/pair/v1/claim`，iOS 0.9.11+ 直连配对回执），R30 的 relay
+  不跟随重定向在本分支既有 HTTP 客户端中已具备。
 
 - 2026-12-08：基线由 `cc2ade31` 升至 `2b85d6c7`（AirSIM v0.9.9，iOS 215 / Android 150）。
   上游 `module/module-agent` 自 `f044496`（2026-11-03）后未再改动，本次合并冲突集中在

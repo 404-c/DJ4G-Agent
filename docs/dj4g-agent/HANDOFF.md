@@ -1,3 +1,4 @@
+- 2026-12-21：核对 GitHub 上游并适配：AirSIM v0.9.12（`fa53a1db`，iOS 220 / Android 160；Linux Agent 仍 v0.4.7，module-agent 无变化）只涉及客户端/relay-worker/docs；`airsim-mu300` v0.1.0-r31（`f479d547`）的 R29–R31 多为 U30 专用（6.18 双内核、5V 充电、手动心跳、更新下载），本机不适用、未移植。移植了 iOS 0.9.11+ 直连配对必需的 `registration_proof`（`/pair/v1/claim` 用 HMAC 绑定原始加密注册字节，配单测），并合并豆包 r47（短信重复清理/空槽位修复）；发布 r48。基线 pin/来源/文档同步到 v0.9.12。
 - 2026-12-20：r45 后能发但对方收不到、自测/95516 无回音：warthog618 `smspdu.To` 把本地号码一律按 TON=0x91 国际格式编码且不补 +86 → 网络受理（CMGS OK）但投递不到；r46 改为本地手机号补 86（TOA=0x91）、短号/服务号（95516/10086）用 TOA=0x81，并加单测；测试前应先核对网关所用的 SIM 卡和目标号码。待用户实发验证。
 - 2026-12-20：发短信报「模块代理返回的数据无法识别：未能读取数据，因为数据丢失」：r34 的 PDU 发送把 TPDU 原始二进制直接写串口且不带 SMSC → 模组 +CMS ERROR: 304；r45 改为十六进制 ASCII 完整 PDU（SMSC 由 AT+CSCA? 读取，CMGS 长度=TPDU 不含 SMSC）并复用 sendCMGS；`/api/sms/send` 失败改 HTTP 502（之前 200+error 让 App 解码 SMSSendResult 失败、报错不明）；已用 AT+CMGW 验证 PDU 可被模组接受（未实发短信）。
 - 2026-12-16：接电话双方很卡：App 在 14:29 同时有来电 + 回拨占线（两路 live），模组单 PCM 音频被搅乱（通话前 14s 下行字节忽 0 忽 32KB，另外一路结束后恢复 16.3KB/s 稳定）；r44 防多路：拨号前/预热后实时 CLCC 清槽、多路并存拒绝接听、定向挂断按槽位 CHLD=1x+forceEndTarget、snapshot active 优先已接通；init 补传音频 env。
@@ -45,9 +46,9 @@
 - 证书：`/etc/ssl/acme/<域名>.fullchain.crt|.key`、Relay 证书在 `/etc/acme/<域名>_ecc/`；
 - 配对/推送/Relay 凭据：`/opt/airsim/data/`（`vowlan-clients.json`、`push.json` 等，**不要外传**）。
 
-## 3. 当前状态（2026-12-20 16:53）
+## 3. 当前状态（2026-12-21 03:30）
 
-- 设备上通过 opkg 安装了 `dj4g-agent 0.1.2-r46`（二进制 md5 `8271bd0b...`），服务 `DJ4G-Agent`（procd）运行中，`/usr/bin/DJ4G-Agent`；
+- 设备上通过 opkg 安装了 `dj4g-agent 0.1.2-r48`（二进制 md5 `8271bd0b...`），服务 `DJ4G-Agent`（procd）运行中，`/usr/bin/DJ4G-Agent`；
 - 在线更新通道已改为本仓库 404-c/DJ4G-Agent 的 ipk，并在 GitHub API 限流时自动回退 `releases/latest` 302 重定向（不消耗 API 额度）（rpcd `updates`/`update_install` → 本机 7581 管理接口 → detached worker：停服务 → `opkg install --force-reinstall` → 核对版本 → 拉起服务），已在设备上实测 0.1.2-r1→r3→r4→r5（首次签名校验）→r6 在线升级成功；发布签名（Ed25519）与维护页/更新入口均已启用；不再使用上游 airsim-mu300 的 APK/pem 通道；
 - 推送注册：App 回写的 http relay URL 会规范成 `AIRSIM_RELAY_PUBLIC_URL` 的 https 地址；每 2 分钟重放 `/v1/devices/register`，短信推送失败会补注册；
 - 外网录音：nginx `example-admin.conf` 已加 `/airsim-recordings/` → `192.168.31.1:8790` 反代，LuCI 在 HTTPS 下自动用同源地址播放；
@@ -88,8 +89,8 @@ ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/push-binary.sh   # 同上，�
 scripts/install-ssh-config.sh                # 手敲 ssh 也复用连接（之后 `ssh dj4g`）
 ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/ssh-shell.sh   # 交互 shell（复用连接）
 make deploy ROUTER=... GEN_CERT_CN=...                 # 空设备完整部署（二进制+助手+init）
-make ipk VERSION=0.1.2-r46                              # 打 ipk
-make release VERSION=0.1.2-r46                          # 打 tag，CI 自动发 Release
+make ipk VERSION=0.1.2-r48                              # 打 ipk
+make release VERSION=0.1.2-r48                          # 打 tag，CI 自动发 Release
 make test / make doctor / make clean
 ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/audio-quality.sh   # 分析最近一通录音
 ```

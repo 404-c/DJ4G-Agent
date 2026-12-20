@@ -633,6 +633,13 @@ func (d *daemon) claim(w http.ResponseWriter, r *http.Request) {
 	result["push_configured"] = pushConfigured
 	result["configured"] = true
 	result["agent_id"] = d.deviceID
+	// iOS 0.9.12 起，直连配对会校验 registration_proof（绑定本次加密注册的
+	// 原始字节）；缺失时 App 认为网关未确认注册并拒绝保存直连路由。
+	// 与 route_proof 独立：控制/PCM 端口暂不可用时也要返回注册回执。
+	if key, e := base64.RawURLEncoding.DecodeString(localSecret); e == nil && len(key) > 0 {
+		result["registration_proof"] = pairing.RegistrationProof(key, s.ID, claim.ClientPublic, d.deviceID, plaintext)
+		clear(key)
+	}
 	if claim.WantDirect {
 		key, _ := base64.RawURLEncoding.DecodeString(localSecret)
 		result["control_port"] = d.settings.ControlPort
