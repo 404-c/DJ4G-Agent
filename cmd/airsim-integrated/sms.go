@@ -1,8 +1,9 @@
 package main
 
-// 发送：文本模式（与 AirSIM module-agent 一致）；接收走 sms_pdu.go 的 PDU 模式。
+// 发送：PDU 模式（GSM7/UCS2 自动选择，长短信带 UDH concat）；接收走 sms_pdu.go。
 
 import (
+	"encoding/hex"
 	"fmt"
 	"log"
 	"regexp"
@@ -63,6 +64,57 @@ func encodeSMSSubmit(number, text string) ([]tpdu.TPDU, error) {
 	return pdus, nil
 }
 
+var cscaNumberRe = regexp.MustCompile(`\+CSCA:\s*"([^"]+)"`)
+
+// defaultSMSC 是这张卡最近一次 AT+CSCA? 读到的 SMSC（吉林移动）。
+// 查询失败时回退，避免 PDU 缺 SMSC 字段被模组回 +CMS ERROR: 304。
+const defaultSMSC = "+8613800431500"
+
+// smscForSend 读取模组当前 SMSC 地址。PDU 模式必须显式带上 SMSC 字段：
+// 空 SMSC（00）或缺少 SMSC 都曾被模组以 +CMS ERROR: 304 拒绝。
+func smscForSend() string {
+	if out, err := atOK("AT+CSCA?", 3*time.Second); err == nil {
+		if m := cscaNumberRe.FindStringSubmatch(out); m != nil && strings.TrimSpace(m[1]) != "" {
+			return strings.TrimSpace(m[1])
+		}
+	}
+	return defaultSMSC
+}
+
+// buildSubmitPDU 把 TPDU 二进制与 SMSC 地址合成 CMGS 要发送的十六进制
+// PDU 字符串（含 SMSC 字段），并返回 TPDU 字节数（即 CMGS <length>）。
+// SMSC 编码：长度字节(TOA+BCD 字节数) + TOA + 半字节反序 BCD（奇数补 F）。
+func buildSubmitPDU(tpduBytes []byte, smsc string) (string, int, error) {
+	s := strings.TrimSpace(smsc)
+	toa := byte(0x81)
+	if strings.HasPrefix(s, "+") {
+		toa = 0x91
+		s = s[1:]
+	}
+	s = strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, s)
+	if s == "" {
+		return "", 0, fmt.Errorf("empty smsc")
+	}
+	n := (len(s) + 1) / 2
+	full := make([]byte, 0, 2+n+len(tpduBytes))
+	full = append(full, byte(1+n), toa)
+	for i := 0; i < len(s); i += 2 {
+		lo := s[i] - '0'
+		hi := byte(0x0f)
+		if i+1 < len(s) {
+			hi = s[i+1] - '0'
+		}
+		full = append(full, hi<<4|lo)
+	}
+	full = append(full, tpduBytes...)
+	return strings.ToUpper(hex.EncodeToString(full)), len(tpduBytes), nil
+}
+
 // sendSMS 通过 PDU 模式发送（GSM7/UCS2 自动选择，长短信带 UDH concat）。
 // 返回发送的短信条数（分片数）。
 func sendSMS(number, text string) (int, error) {
@@ -74,13 +126,19 @@ func sendSMS(number, text string) (int, error) {
 	if _, err := atOK("AT+CMGF=0", 3*time.Second); err != nil {
 		return 0, fmt.Errorf("CMGF: %w", err)
 	}
+	smsc := smscForSend()
 	for i, p := range pdus {
 		b, err := p.MarshalBinary()
 		if err != nil {
 			return i, fmt.Errorf("segment %d/%d: marshal: %w", i+1, len(pdus), err)
 		}
-		payload := append(b, 0x1a)
-		if _, err := modem.promptCommand(fmt.Sprintf("AT+CMGS=%d", len(b)), payload, 60*time.Second); err != nil {
+		// CMGS 的 PDU 必须是十六进制 ASCII，且包含 SMSC 字段；sendCMGS
+		// 会按 3GPP 27.005 用“TPDU 字节数（不含 SMSC）”作为 <length>。
+		pdu, _, err := buildSubmitPDU(b, smsc)
+		if err != nil {
+			return i, fmt.Errorf("segment %d/%d: build pdu: %w", i+1, len(pdus), err)
+		}
+		if _, err := modem.sendCMGS(pdu, 60*time.Second); err != nil {
 			return i, fmt.Errorf("segment %d/%d: %w", i+1, len(pdus), err)
 		}
 	}

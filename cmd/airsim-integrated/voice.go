@@ -1553,19 +1553,19 @@ func (s *server) handleSMSSend(w http.ResponseWriter, r *http.Request) {
 	}
 	phone := strings.NewReplacer(" ", "", "-", "", "(", "", ")", "").Replace(strings.TrimSpace(in.Phone))
 	if !dialNumber.MatchString(phone) || strings.TrimSpace(in.Message) == "" {
-		vWriteJSON(w, 200, map[string]any{"error": "号码或短信内容无效"})
+		vWriteJSON(w, 400, map[string]any{"error": "号码或短信内容无效"})
 		return
 	}
-	if err := s.hc.smsSend(phone, in.Message); err != nil {
+	segments, err := sendSMS(phone, in.Message)
+	if err != nil {
 		debugAdd("sms", "error", "短信发送失败 "+maskPhone(phone), err.Error(), traceFields(r))
-		vWriteJSON(w, 200, map[string]any{"error": "发送失败: " + err.Error()})
+		// 必须用非 2xx：App 的 postDecoded 只在 HTTP 错误时读取 {"error":...}；
+		// 若 200 返回 error，App 会去解码 SMSSendResult 失败，报成
+		// “模块代理返回的数据无法识别：未能读取数据，因为数据丢失。”
+		vWriteJSON(w, 502, map[string]any{"error": "发送失败: " + err.Error()})
 		return
 	}
 	runes := len([]rune(in.Message))
-	segments := (runes + 66) / 67
-	if segments < 1 {
-		segments = 1
-	}
 	log.Printf("sms -> %s (%d 字)", phone, runes)
 	fields := traceFields(r)
 	if fields == nil {

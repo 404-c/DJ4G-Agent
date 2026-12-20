@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -79,5 +81,58 @@ func TestEncodeSMSLongGSM7(t *testing.T) {
 		if alpha != tpdu.Alpha7Bit {
 			t.Fatalf("alpha=%v want GSM7", alpha)
 		}
+	}
+}
+
+func TestBuildSubmitPDUIncludesSMSC(t *testing.T) {
+	pdus, err := encodeSMSSubmit("+8610000000003", "测试")
+	if err != nil || len(pdus) != 1 {
+		t.Fatalf("pdus=%d err=%v", len(pdus), err)
+	}
+	b, err := pdus[0].MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hexStr, tpduLen, err := buildSubmitPDU(b, "+8600000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tpduLen != len(b) {
+		t.Fatalf("tpduLen=%d want %d", tpduLen, len(b))
+	}
+	raw, err := hex.DecodeString(hexStr)
+	if err != nil {
+		t.Fatalf("not hex: %v", err)
+	}
+	// 1 字节 SMSC 长度 + 8 字节 SMSC（TOA+7 字节 BCD）+ TPDU。
+	wantPrefix := []byte{0x08, 0x91, 0x68, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf1}
+	if len(raw) != len(wantPrefix)+len(b) || !bytes.Equal(raw[:len(wantPrefix)], wantPrefix) {
+		t.Fatalf("bad SMSC prefix: %x", raw[:min(len(raw), 10)])
+	}
+	// sendCMGS 的 <length> = 总字节 - 1 - SMSC 字节数，必须正好是 TPDU 长度。
+	if got := len(raw) - 1 - int(raw[0]); got != len(b) {
+		t.Fatalf("CMGS length=%d want %d", got, len(b))
+	}
+	if !bytes.Equal(raw[len(wantPrefix):], b) {
+		t.Fatalf("TPDU payload mismatch")
+	}
+	q := tpdu.TPDU{Direction: tpdu.MO}
+	if err := q.UnmarshalBinary(raw[len(wantPrefix):]); err != nil {
+		t.Fatalf("submitted TPDU unreadable: %v", err)
+	}
+}
+
+func TestBuildSubmitPDUNormalizesSMSC(t *testing.T) {
+	b := []byte{0x01, 0x00}
+	got, _, err := buildSubmitPDU(b, "8600000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 不带 + 时按国内号码处理（TOA=0x81），BCD 与带 + 时一致。
+	if !strings.HasPrefix(got, "0881680000000000F1") {
+		t.Fatalf("bad national SMSC prefix: %s", got)
+	}
+	if _, _, err := buildSubmitPDU(b, "abc"); err == nil {
+		t.Fatal("empty sanitized SMSC should error")
 	}
 }
