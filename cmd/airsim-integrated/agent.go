@@ -437,9 +437,6 @@ type smsMessage struct {
 	ref       int    // 长短信引用号（内部用）
 	total     int    // 长短信总片数（内部用）
 	key       string
-	memory    string    // SM / ME
-	simIndex  int       // 模组存储索引，删除时用
-	slots     []smsSlot // 长短信合并后：所有分片槽位
 }
 
 type store struct {
@@ -450,9 +447,6 @@ type store struct {
 	// changes 只统计新增条数，供高频扫描判断「这轮有没有新消息」，
 	// 避免兜底周期缩短后每轮都重写 sms.json。
 	changes int64
-	// moduleAttempts 记录每个本地 id 上次尝试删除模组副本的时间。App 每次同步都会
-	// 重复 ack 同一批消息，模组副本可能已被自动清理；一小时内不再重试/刷日志。
-	moduleAttempts map[int64]time.Time
 }
 
 var db = &store{msgs: map[string]*smsMessage{}, seen: map[string]bool{}, next: 1}
@@ -606,78 +600,35 @@ func normPeer(number string) string {
 	return n
 }
 
-// dropModuleCopy 只删模组上的副本，保留本地记录：App 已读后面板仍能看到历史。
-// 模组副本可能已被自动清理，失败不影响本地记录。
-func (s *store) dropModuleCopy(id int64, del func(string, int) error) bool {
+// 接收路径已按 AT/QMI 释放槽位。App 的延迟确认和删除只针对本地 ID，
+// 不可再次使用可能已经分配给另一条短信的模组索引。
+func (s *store) acknowledge(id int64) bool {
 	s.mu.Lock()
-	var target *smsMessage
+	defer s.mu.Unlock()
 	for _, m := range s.msgs {
 		if m.ID == id {
-			target = m
-			break
+			return true
 		}
 	}
-	if target == nil {
-		s.mu.Unlock()
-		return false
-	}
-	if s.moduleAttempts == nil {
-		s.moduleAttempts = map[int64]time.Time{}
-	}
-	if last, seen := s.moduleAttempts[id]; seen && time.Since(last) < time.Hour {
-		s.mu.Unlock()
-		return true
-	}
-	s.moduleAttempts[id] = time.Now()
-	s.mu.Unlock()
-	failures := 0
-	if len(target.slots) > 0 {
-		for _, slot := range target.slots {
-			if err := del(slot.Memory, slot.Index); err != nil {
-				failures++
-			}
-		}
-	} else if target.simIndex >= 0 {
-		if err := del(target.memory, target.simIndex); err != nil {
-			failures++
-		}
-	}
-	// 只在第一次尝试时记录；模组副本已被自动清理属正常，不再逐次刷日志。
-	if failures > 0 {
-		log.Printf("sms ack: module copy id=%d 已不存在（%d 个槽位，一小时内不再重试）", id, failures)
-	}
-	return true
+	return false
 }
 
-func (s *store) deleteByID(id int64, del func(string, int) error) bool {
+func (s *store) removeLocal(id int64) bool {
 	s.mu.Lock()
-	var target *smsMessage
-	for _, m := range s.msgs {
+	defer s.mu.Unlock()
+	for key, m := range s.msgs {
 		if m.ID == id {
-			target = m
-			break
+			delete(s.msgs, key)
+			return true
 		}
 	}
-	s.mu.Unlock()
-	if target == nil {
+	return false
+}
+
+func (s *store) deleteByID(id int64) bool {
+	if !s.removeLocal(id) {
 		return false
 	}
-	if del != nil {
-		if len(target.slots) > 0 {
-			for _, slot := range target.slots {
-				if err := del(slot.Memory, slot.Index); err != nil {
-					return false
-				}
-			}
-		} else if target.simIndex >= 0 {
-			if err := del(target.memory, target.simIndex); err != nil {
-				return false
-			}
-		}
-	}
-	s.mu.Lock()
-	delete(s.msgs, target.key)
-	s.mu.Unlock()
 	s.saveForce()
 	return true
 }
@@ -713,21 +664,34 @@ func hash(s string) string {
 // encodeSubmit 生成 SMS-SUBMIT PDU（UCS2；超过 67 字自动分片）。
 // ---------- 轮询 ----------
 
-var (
-	smsPollErrMu sync.Mutex
-	lastPollErr  string
-)
-
-func setLastPollError(errText string) {
-	smsPollErrMu.Lock()
-	lastPollErr = errText
-	smsPollErrMu.Unlock()
+type smsScan struct {
+	mu          sync.Mutex
+	lastSuccess int64
+	errText     string
 }
 
+var smsHealth smsScan
+
+func (h *smsScan) scan(read func(string) bool) {
+	me, sm := read("ME"), read("SM")
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !me || !sm {
+		h.errText = fmt.Sprintf("SMS scan incomplete: ME=%t SM=%t", me, sm)
+		return
+	}
+	h.errText = ""
+	h.lastSuccess = time.Now().Unix()
+}
+
+func (h *smsScan) status() (string, int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.errText, h.lastSuccess
+}
 func lastPollError() string {
-	smsPollErrMu.Lock()
-	defer smsPollErrMu.Unlock()
-	return lastPollErr
+	errText, _ := smsHealth.status()
+	return errText
 }
 
 // scanSMSUntil 从 from 扫到 to，入库成功后计数；找到 target 条即提前结束。
@@ -911,9 +875,7 @@ func runAgent(c agentConfig) {
 	})
 	mux.HandleFunc("/api/sms/messages/", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/api/sms/messages/"), 10, 64)
-		ok := db.deleteByID(id, func(memory string, idx int) error {
-			return deleteSMSAt(memory, idx)
-		})
+		ok := db.deleteByID(id)
 		writeJSON(w, 200, map[string]any{"ok": ok})
 	})
 	mux.HandleFunc("/api/sms/status", func(w http.ResponseWriter, r *http.Request) {

@@ -18,17 +18,11 @@ import (
 // 短信快扫必然超时、还可能干扰音频，因此跳过；通话结束由 kickSMSRescan 补扫。
 var callActiveFlag atomic.Bool
 
-type smsSlot struct {
-	Memory string
-	Index  int
-}
-
 type fragGroup struct {
 	Sender    string
 	Ref       int
 	Total     int
 	Parts     map[int]string
-	Slots     []smsSlot
 	Timestamp time.Time
 	FirstSeen time.Time
 }
@@ -56,27 +50,23 @@ func kickSMSRescan(delay time.Duration, reason string) {
 	})
 }
 
-// readSMSMemory 扫描单个存储（SM/ME）并入库，返回本轮是否读到了新短信。
+// readSMSMemory 扫描单个存储（SM/ME）并入库，返回读取是否成功，空收件箱也算成功。
 // 只在有新短信时落盘，因此可以被高频调用而不磨损闪存。
 func readSMSMemory(memory string) bool {
 	if _, err := atOK("AT+CMGF=0", 3*time.Second); err != nil {
-		setLastPollError(err.Error())
 		return false
 	}
 	if _, err := atOK(fmt.Sprintf(`AT+CPMS="%s","%s","%s"`, memory, memory, memory), 5*time.Second); err != nil {
-		setLastPollError(err.Error())
 		return false
 	}
 	before := db.changeCount()
-	out, err := at("AT+CMGL=4", 10*time.Second)
+	out, err := atOK("AT+CMGL=4", 10*time.Second)
 	if err != nil {
-		setLastPollError(err.Error())
 		return false
 	}
 	parsePDUList(out, memory)
-	setLastPollError("")
 	if db.changeCount() == before {
-		return false
+		return true
 	}
 	db.merge()
 	db.save()
@@ -87,9 +77,7 @@ func readSMSMemory(memory string) bool {
 // 顺序是先 ME 后 SM：CPMS 会把「当前存储」留在最后一个设置的存储上，
 // 停在 SM（50 条）比停在 ME（23 条）更宽裕，新短信也落在这里。
 func readAllSMS() {
-	for _, memory := range []string{"ME", "SM"} {
-		readSMSMemory(memory)
-	}
+	smsHealth.scan(readSMSMemory)
 }
 
 // readStoredSMS 读单条（+CMTI 触发）。
@@ -160,7 +148,7 @@ func parsePDUList(response, memory string) {
 
 // ingestPDU 解码一条 PDU；普通短信直接入库，长短信分片等齐后合并。
 // 返回 false 表示这条 PDU 没能解码（调用方可以改走 AT 读取）。
-// 读完的槽位默认用 AT 删除（AT 路径的调用方）。
+// 接收路径独占槽位清理，读完的槽位默认用 AT 删除（AT 路径的调用方）。
 func ingestPDU(memory string, index int, pduHex string) bool {
 	return ingestPDUWithDelete(memory, index, pduHex, nil)
 }
@@ -185,8 +173,6 @@ func ingestPDUWithDelete(memory string, index int, pduHex string, del func(memor
 		ingestSMS(&smsMessage{
 			Peer: normPeer(sender), Sender: sender, Type: 1,
 			Timestamp: ts.Format(time.RFC3339), Content: text,
-			memory: memory, simIndex: index,
-			slots: []smsSlot{{Memory: memory, Index: index}},
 		})
 		// 内容已进持久化库，立即释放模组槽位：模组存储只有 73 条，
 		// 不释放会塞满导致新短信收不到；App 从我们的库拉取，不受影响。
@@ -203,7 +189,6 @@ func ingestPDUWithDelete(memory string, index int, pduHex string, del func(memor
 	}
 	if _, exists := g.Parts[concat.Seq]; !exists {
 		g.Parts[concat.Seq] = text
-		g.Slots = append(g.Slots, smsSlot{Memory: memory, Index: index})
 		go del(memory, index)
 		if g.Timestamp.IsZero() || ts.Before(g.Timestamp) {
 			g.Timestamp = ts
@@ -218,14 +203,13 @@ func ingestPDUWithDelete(memory string, index int, pduHex string, del func(memor
 	for i := 1; i <= g.Total; i++ {
 		b.WriteString(g.Parts[i])
 	}
-	slots := append([]smsSlot(nil), g.Slots...)
+
 	tsMerged := g.Timestamp
 	delete(frags, key)
 	fragMu.Unlock()
 	ingestSMS(&smsMessage{
 		Peer: normPeer(sender), Sender: sender, Type: 1,
 		Timestamp: tsMerged.Format(time.RFC3339), Content: b.String(),
-		slots: slots,
 	})
 	log.Printf("sms merged %d parts from %s", g.Total, sender)
 	return true
@@ -256,7 +240,6 @@ func flushStaleFragments() {
 		ingestSMS(&smsMessage{
 			Peer: normPeer(g.Sender), Sender: g.Sender, Type: 1,
 			Timestamp: g.Timestamp.Format(time.RFC3339), Content: b.String(),
-			slots: g.Slots,
 		})
 	}
 	// 拼出来的消息也要落盘：高频扫描只在「读到新短信」时才 save，

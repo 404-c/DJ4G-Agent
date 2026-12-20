@@ -218,7 +218,7 @@ func (c *hideck) do(method, path string, payload any) ([]byte, error) {
 	case strings.HasPrefix(path, "/api/sms/messages/"):
 		raw := strings.TrimPrefix(path, "/api/sms/messages/")
 		id, _ := strconv.ParseInt(raw, 10, 64)
-		db.deleteByID(id, func(memory string, index int) error { return deleteSMSAt(memory, index) })
+		db.deleteByID(id)
 		return []byte(`{"ok":true}`), nil
 	case strings.HasPrefix(path, "/api/sms/thread"):
 		return []byte(`{"ok":true}`), nil
@@ -1534,12 +1534,11 @@ func (s *server) handleSMS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleSMSStatus(w http.ResponseWriter, r *http.Request) {
-	contacts, err := s.hc.smsContacts()
-	if err != nil {
-		vWriteJSON(w, 200, map[string]any{"auto_cleanup_me": true, "count": 0, "last_poll_error": err.Error()})
-		return
-	}
-	vWriteJSON(w, 200, map[string]any{"auto_cleanup_me": true, "count": len(contacts), "last_poll_error": ""})
+	pollErr, last := smsHealth.status()
+	vWriteJSON(w, 200, map[string]any{
+		"auto_cleanup_me": true, "count": len(db.list()), "last_poll_error": pollErr,
+		"backend": map[string]any{"source": "native", "last_success_at": last},
+	})
 }
 
 func (s *server) handleSMSSend(w http.ResponseWriter, r *http.Request) {
@@ -1949,16 +1948,7 @@ func runVoiceServer(listen, phone string) {
 			All   bool `json:"all"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		// 模组侧可能已经自动清理过（CPMS 显示 0 条），此时 AT+CMGD 必然失败；
-		// 但列表里的这条仍然占着 App 的收件箱，删除要以内存记录为准。
-		del := func(id int64) bool {
-			return db.deleteByID(id, func(memory string, idx int) error {
-				if err := deleteSMSAt(memory, idx); err != nil {
-					log.Printf("sms delete: module copy already gone (%v)", err)
-				}
-				return nil
-			})
-		}
+		del := db.deleteByID
 		deleted := 0
 		list := db.list()
 		if in.All {
@@ -2001,7 +1991,7 @@ func runVoiceServer(listen, phone string) {
 					failed++
 					continue
 				}
-				if db.dropModuleCopy(n, deleteSMSAt) {
+				if db.acknowledge(n) {
 					deleted++
 				} else {
 					failed++
@@ -2009,7 +1999,7 @@ func runVoiceServer(listen, phone string) {
 			}
 			if deleted > 0 {
 				if failed > 0 {
-					log.Printf("sms ack: deleted %d, failed %d", deleted, failed)
+					log.Printf("sms ack: acknowledged %d, failed %d", deleted, failed)
 				}
 			}
 		}
