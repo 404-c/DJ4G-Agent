@@ -136,3 +136,58 @@ func TestBuildSubmitPDUNormalizesSMSC(t *testing.T) {
 		t.Fatal("empty sanitized SMSC should error")
 	}
 }
+
+func TestSMSPDUAddressNormalization(t *testing.T) {
+	cases := []struct {
+		in   string
+		addr string
+		toa  byte
+	}{
+		{"10000000001", "8610000000001", 0x91},
+		{"+8610000000001", "8610000000001", 0x91},
+		{"8610000000001", "8610000000001", 0x91},
+		{"10000000002", "8610000000002", 0x91},
+		{"0571-88887777", "8657188887777", 0x91},
+		{"95516", "95516", 0x81},
+		{"10086", "10086", 0x81},
+	}
+	for _, c := range cases {
+		addr, toa := smsPDUAddress(c.in)
+		if addr != c.addr || toa != c.toa {
+			t.Errorf("%s -> (%q,%#x), want (%q,%#x)", c.in, addr, toa, c.addr, c.toa)
+		}
+	}
+}
+
+func TestEncodeSMSNationalMobileDA(t *testing.T) {
+	pdus, err := encodeSMSSubmit("10000000001", "测试")
+	if err != nil || len(pdus) != 1 {
+		t.Fatalf("pdus=%d err=%v", len(pdus), err)
+	}
+	b, err := pdus[0].MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := tpdu.TPDU{Direction: tpdu.MO}
+	if err := q.UnmarshalBinary(b); err != nil {
+		t.Fatal(err)
+	}
+	if q.DA.TOA != 0x91 || q.DA.Addr != "8610000000001" || q.DA.Number() != "+8610000000001" {
+		t.Fatalf("DA=%+v number=%q", q.DA, q.DA.Number())
+	}
+}
+
+func TestEncodeSMSShortCodeDA(t *testing.T) {
+	pdus, err := encodeSMSSubmit("95516", "测试")
+	if err != nil || len(pdus) != 1 {
+		t.Fatalf("pdus=%d err=%v", len(pdus), err)
+	}
+	b, _ := pdus[0].MarshalBinary()
+	q := tpdu.TPDU{Direction: tpdu.MO}
+	if err := q.UnmarshalBinary(b); err != nil {
+		t.Fatal(err)
+	}
+	if q.DA.TOA != 0x81 || q.DA.Addr != "95516" {
+		t.Fatalf("DA=%+v", q.DA)
+	}
+}

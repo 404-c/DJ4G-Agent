@@ -40,6 +40,34 @@ func mmsNotifyContent(text string) (string, bool) {
 	return "【彩信通知】收到一条彩信（MMS），本网关不支持下载。", true
 }
 
+// smsPDUAddress 把用户输入的号码转成 PDU 的 TP-DA（地址 + TOA）。
+// warthog618 的 smspdu.To 一律按国际格式（TON=0x91）且不补国家码：
+// 本地手机号会被误编成没有国家码的国际号码，
+// 网络能受理（CMGS OK）但投递不到；必须转成 +86 国际格式。
+// 短号码/服务号（95516、10086 等）用 TON=0x81（unknown）。
+func smsPDUAddress(number string) (addr string, toa byte) {
+	n := normalizeDialNumber(number)
+	if strings.HasPrefix(n, "+") {
+		return strings.TrimPrefix(n, "+"), 0x91
+	}
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, n)
+	if strings.HasPrefix(digits, "86") && len(digits) >= 12 {
+		return digits, 0x91
+	}
+	if len(digits) == 11 && digits[0] == '1' {
+		return "86" + digits, 0x91
+	}
+	if strings.HasPrefix(digits, "0") && len(digits) >= 10 {
+		return "86" + digits[1:], 0x91
+	}
+	return digits, 0x81
+}
+
 // encodeSMSSubmit 把文本切成一组 SMS-SUBMIT PDU（自动选 GSM7/UCS2，
 // 超过单条时在每片加 UDH concat 头）。单条不分片；长短信接收方会按 UDH
 // 合并成一条显示，而不是收到多条独立短信。
@@ -54,12 +82,19 @@ func encodeSMSSubmit(number, text string) ([]tpdu.TPDU, error) {
 	if len([]rune(text)) > 2000 {
 		return nil, fmt.Errorf("message too long")
 	}
-	pdus, err := smspdu.Encode([]byte(text), smspdu.To(phone))
+	addr, toa := smsPDUAddress(phone)
+	if addr == "" {
+		return nil, fmt.Errorf("invalid number")
+	}
+	pdus, err := smspdu.Encode([]byte(text), smspdu.To("+"+addr))
 	if err != nil {
 		return nil, err
 	}
 	if len(pdus) == 0 {
 		return nil, fmt.Errorf("no pdu encoded")
+	}
+	for i := range pdus {
+		pdus[i].DA = tpdu.Address{TOA: toa, Addr: addr}
 	}
 	return pdus, nil
 }
