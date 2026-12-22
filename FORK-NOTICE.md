@@ -1,31 +1,30 @@
 # 个人自用声明与来源
 
-本项目是作者**个人自用**的分支自用版，不是上游官方发布，不对外提供商业分发或兼容承诺。
+本项目是作者**个人自用**的非官方维护分支，不对外提供商业分发或兼容承诺。
 
-- **用途**：仅用于作者本人的 OpenWrt 路由器 + 大疆 4G 模块 + AirSIM 客户端这一套自建设备；
-- **性质**：设备端源码是 [AirSIM for MU300](https://github.com/kai-wu-cortex/airsim-mu300)
-  与 [AirSIM](https://github.com/kai-wu-cortex/AirSIM) 公开源码的分支自用版，本仓库只是它的
-  文档与部署说明；对上游代码的修改只服务于本机部署；
-- **不背书**：不代表任何上游项目、商标或官方渠道，不得暗示官方认可；
-- **可撤回**：若上游作者提出要求，可随时停止分发/删除；
-- **非商业**：作者本人不以此牟利。AirSIM 采用 PolyForm Noncommercial 1.0.0（**源可用，不是 OSI 开源**），
-  商业使用需按上游许可另行取得授权；非商业转发/引用请保留 LICENSE、NOTICE 与第三方许可文本。
+- 本项目用于作者自建的 OpenWrt 路由器、大疆 4G 模块和 AirSIM 客户端。
+- 本仓库基于 AirSIM for MU300 与 [AirSIM](https://github.com/kai-wu-cortex/AirSIM) 的公开源码，包含设备端源码、LuCI、打包脚本与部署文档。
+- 本项目不代表任何上游项目、商标或官方渠道。请勿暗示官方认可。
+- 若上游作者提出要求，维护者可随时停止分发或删除本项目。
+- 作者本人不以此牟利。AirSIM 采用 PolyForm Noncommercial 1.0.0，属于源码可用的非商业许可。商业用途需另行取得授权。非商业转发或引用请保留 LICENSE、NOTICE 与第三方许可文本。
 
-## 设备端源码
+## 设备端源码与历史来源
 
-- 自用分支：<https://github.com/404-c/DJ4G-Agent>
-- 其中包含的上游快照、补丁、依赖哈希见该仓库的 `SOURCES.md`、`FORK-NOTICE.md`、
-  `third_party/sources.lock.json`。
+[DJ4G-Agent](https://github.com/404-c/DJ4G-Agent) 的代码基线和本地改动见[补丁记录](PATCHES.md)，快照与依赖哈希见 [SOURCES.md](SOURCES.md) 和 [sources.lock.json](third_party/sources.lock.json)。
+
+2026-12-22 核对时，[AirSIM 主仓库](https://github.com/kai-wu-cortex/AirSIM)仍可公开访问，AirSIM for MU300 原地址 `kai-wu-cortex/airsim-mu300` 对公开访问返回 HTTP 404。仅凭此响应无法确认仓库是否已删除，参见 [GitHub 关于 404 的说明](https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api#404-not-found-for-an-existing-resource)。同日核对时，`dikeckaan/mu300-audio` 和 `dikeckaan/mu300-audio-firmware` 也返回 404。下表保留这些历史地址以便追溯。
+
+核对 MU300 的 `v0.1.0-r31` 时，可参考 [woniudaxia 的历史副本](https://github.com/woniudaxia/airsim-mu300/tree/f479d547a5e099be1c7b9fe488acf69ed1d4b09c)或 [StarryGuli 的历史副本](https://github.com/StarryGuli/airsim-mu300/tree/f479d547a5e099be1c7b9fe488acf69ed1d4b09c)。两个链接均固定到提交 `f479d547a5e099be1c7b9fe488acf69ed1d4b09c`，仅供源码比对。DJ4G-Agent 的安装、[离线构建](docs/dj4g-agent/BUILD.md)和 LuCI 更新均不依赖这些副本。
 
 ## 用到的上游项目与来源
 
 | 上游项目 | 来源 | 许可证 | 本项目用它做什么 |
 | --- | --- | --- | --- |
 | AirSIM（iOS/Android 客户端 + Agent） | <https://github.com/kai-wu-cortex/AirSIM> | PolyForm Noncommercial 1.0.0 | iPhone 端 CallKit/PushKit、VoWLAN 协议、设备端 Agent 基线 |
-| AirSIM for MU300 | <https://github.com/kai-wu-cortex/airsim-mu300> | PolyForm Noncommercial 1.0.0 | 自用分支的直接上游（OpenWrt/LuCI/音频/恢复） |
+| AirSIM for MU300 | `https://github.com/kai-wu-cortex/airsim-mu300`（历史地址） | PolyForm Noncommercial 1.0.0 | 自用分支的直接上游（OpenWrt/LuCI/音频/恢复） |
 | mu300-linux | <https://github.com/dikeckaan/mu300-linux> | 以上游仓库声明为准 | 模块的 Linux/OpenWrt 平台、AT、短信服务 |
-| mu300-audio | <https://github.com/dikeckaan/mu300-audio> | 内核模块 GPL-2.0；脚本/工具 MIT | 音频内核模块与工具（源码镜像保留归属） |
-| DSP 固件 | <https://github.com/dikeckaan/mu300-audio-firmware> | 上游未声明（保留所有权利） | 仅缺失时按固定哈希回退，不在本项目授权范围 |
+| mu300-audio | `https://github.com/dikeckaan/mu300-audio`（历史地址） | 内核模块 GPL-2.0；脚本/工具 MIT | 音频内核模块与工具（源码镜像保留归属） |
+| DSP 固件 | `https://github.com/dikeckaan/mu300-audio-firmware`（历史地址） | 上游未声明（保留所有权利） | 仅缺失时按固定哈希回退，不在本项目授权范围 |
 | 随行号（Suixinghao） | 上游项目 `deploy/unraid/`（MIT） | MIT | QDC507 语音路由助手脚本；模组侧厂商二进制单独说明 |
 | OpenWrt | <https://openwrt.org> | GPL-2.0 及混合 | 运行平台（procd、rpcd、uclient、防火墙） |
 | LuCI | <https://github.com/openwrt/luci> | Apache-2.0 | Web 管理框架 |

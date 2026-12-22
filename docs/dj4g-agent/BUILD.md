@@ -1,27 +1,32 @@
 # 构建与部署
 
-源码沿用 AirSIM 的 Go 工程结构（`airsim.local/dj4g`），依赖已 vendor，构建不依赖在线模块代理。
+## 1. 离线构建 DJ4G-Agent（推荐）
 
-## 0. 环境
+以 [v0.1.2-r48](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r48) 为例。先在联网环境取得[该标签的完整源码](https://github.com/404-c/DJ4G-Agent/archive/refs/tags/v0.1.2-r48.tar.gz)和工具链。保留文件权限、`vendor/`、`third_party/` 和 `packaging/`。已有完整源码时可直接进入仓库根目录。
 
-- Go 1.26+（`go.mod` 声明）；
-- Linux/macOS 交叉编译即可，目标 `linux/arm64`；
-- Node.js 仅用于仓库脚本里的测试（可选）。
-
-## 1. 构建集成版 Agent（推荐）
+- 准备 Linux 或 macOS、[Go 1.26.3 或更高版本](../../go.mod)、`make`、POSIX shell、`tar`、`gzip`、`md5sum` 及常用命令行工具。macOS 若缺少 `md5sum`，请先安装 GNU coreutils 并确保命令可用。
+- 构建目标为 `linux/arm64`，包架构为 `aarch64_cortex-a53`。宿主机可以使用其他架构。修改 Go 编译目标不会同时移植随包提供的助手和音频工具。
+- 常规打包无需 OpenWrt SDK、Node.js 或上游 MU300 仓库。旧脚本 `scripts/install.sh`、`scripts/fetch-deps.sh` 和 `scripts/fetch-sources.sh` 不属于以下流程。
 
 ```sh
-cd <源码根目录>
-GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
-  go build -mod=vendor -trimpath -buildvcs=false -ldflags "-s -w" \
-  -o DJ4G-Agent ./cmd/airsim-integrated
+(
+  set -e
+  export GOTOOLCHAIN=local GOPROXY=off
+  make test
+  make ipk
+  ls -lh dist/*.ipk
+)
 ```
 
-产物即路由器上运行的 `DJ4G-Agent`（部署见 [INSTALL.md](INSTALL.md)）。
+`make test` 运行集成入口、音频、网关和管理服务四组测试。`make ipk` 会直接编译 `cmd/airsim-integrated`，不要求先运行 `make agent`。r48 产物为 `dist/dj4g-agent_0.1.2-r48_aarch64_cortex-a53.ipk`。
+
+只需要可执行文件时，使用 `GOTOOLCHAIN=local GOPROXY=off make agent`，输出为 `dist/DJ4G-Agent`。两种方式都会写入版本号。默认版本来自 [Makefile](../../Makefile)，请让源码和版本保持一致。
+
+> 2026-12-22 已在 macOS 上使用 r48 标签源码、预装工具链和关闭的 Go 模块代理完成测试与打包。此检查覆盖本地构建。硬件兼容性、音频、推送和通话仍需在目标设备上验证。
 
 ## 2. 构建独立的各组件
 
-各组件有独立 `go.mod`，在各自目录里构建：
+下面是拆分部署时的可选组件。各组件使用独立的 `go.mod`，部分依赖可能需要单独准备。离线构建结论仅适用于上一节的集成版。
 
 ```sh
 for c in dj4g-agent mu300voice cloud-media relay-shim api-shim recorder airsimtls; do
@@ -40,7 +45,7 @@ done
 | `recorder` | 三段式录音 |
 | `airsimtls` | App 的 TLS 入口（9543/9544/9545） |
 
-## 3. 网关 `airsimd`（模块直连版）
+## 3. 单独构建网关 `airsimd`（模块直连版）
 
 ```sh
 GOFLAGS=-mod=vendor GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
@@ -50,66 +55,31 @@ GOFLAGS=-mod=vendor GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
 启动参数：`--interface br-lan --data /opt/airsim/data --pcm-uplink-gain-db 6`
 环境：`AIRSIM_PROFILE=qdc507 AIRSIM_QDC507_UAC=1 AIRSIM_BIND_PORTS=8580,8681,8682`
 
-## 4. 打补丁（从上游 AirSIM 基线构建时）
+## 4. 核对历史基线（可选）
 
-仓库固定了上游 commit 与补丁：
+追溯来源或重放补丁时，请先查阅[来源声明](../../FORK-NOTICE.md)、[补丁记录](../../PATCHES.md)、[AirSIM 基线](../../patches/AIRSIM_BASE)和[来源锁定文件](../../third_party/sources.lock.json)。`scripts/prepare-agent.sh` 用于生成隔离的上游 Agent 源码树。请保留上游归属和已有本地修改。
 
-- 上游：`kai-wu-cortex/AirSIM` 的固定 commit（见 `SOURCES.md` / `third_party/sources.lock.json`）；
-- 补丁：`patches/AirSIM-mu300.patch`（MU300/QDC507 的 AT、CLCC、音频、身份适配）；
-- 用 `scripts/prepare-agent.sh` 生成隔离的已打补丁源码树，再按上面命令构建。
+原 `kai-wu-cortex/airsim-mu300` 地址目前无法公开访问。按第一节构建时，直接使用本仓库已集成的源码和依赖即可。无需从其他 fork 下载二进制或执行其安装脚本。
 
-不要直接改上游工作树；保留用户未提交的修改。
+## 5. 包内容与发布校验
 
-## 5. 构建 ipk（无需 OpenWrt SDK）
+[打包脚本](../../packaging/ipk/build-ipk.sh)生成 gzip 压缩的 tar 包，外层包含 `./debian-binary`、`./control.tar.gz` 和 `./data.tar.gz`。可在本机检查包的版本、依赖及架构。
 
 ```sh
-packaging/ipk/build-ipk.sh
-# 产物：dist/dj4g-agent_0.1.2-r48_aarch64_cortex-a53.ipk
+pkg=dist/dj4g-agent_0.1.2-r48_aarch64_cortex-a53.ipk
+tar -xOzf "$pkg" ./control.tar.gz | tar -xOzf - ./control
 ```
 
-包内容：`/usr/bin/DJ4G-Agent`、`/etc/init.d/DJ4G-Agent`、`/etc/airsim/agent.env`（conffile）、
-LuCI 视图/菜单/ACL/rpcd、`/opt/qdc507-tools` 助手。
+- 安装内容包括 `/usr/bin/DJ4G-Agent`、procd 服务、`/etc/airsim/agent.env`、LuCI 视图、rpcd 权限、QDC507 助手、切换脚本和完整性守护。
+- 包声明依赖 `libc`、`luci-base`、`rpcd`、`ca-bundle`、`bash`、`adb` 和 `alsa-lib`。备用 `arecord`、`aplay` 随包安装到 `/opt/airsim/bin/`。
+- 安装自建包前，请在构建机生成自己的 SHA-256 摘要，上传后在路由器上复核。构建环境、构建标识和归档时间可能导致摘要不同。请勿使用发布包的摘要校验自建包。
+- [发布工作流](../../.github/workflows/release.yml)在推送版本标签时生成 `SHA256SUMS` 和 Ed25519 签名 `SHA256SUMS.sig`。普通 `make ipk` 和 [CI](../../.github/workflows/ci.yml) 构建产物均不带发布签名。安装与回退见[设备指南](INSTALL.md)。
 
-包容器是 **gzip tar**（`./debian-binary` + `./control.tar.gz` + `./data.tar.gz`），不是 ar 归档——
-参考设备（iStoreOS/QWRT，opkg `c5dccea`/2021-01-31）只认这个格式，已实测 `opkg install` 成功。
-依赖 `libc luci-base rpcd ca-bundle`；`arecord`/`aplay` 由固件自带，不强制依赖 `alsa-utils` 包。
+## 6. 其他打包工具
 
-安装（设备上）：
+`packaging/openwrt/` 提供 LuCI、procd 和 rpcd 文件。`packaging/openwrt-audio/` 与 `scripts/package-apk.sh` 面向其他平台的构建流程，使用前必须核对内核和硬件。再分发请保留许可证文本、NOTICE、上游归属和第三方许可。
 
-```sh
-opkg install --force-reinstall dj4g-agent_0.1.2-r48_aarch64_cortex-a53.ipk
-/etc/init.d/DJ4G-Agent status
-```
-
-发布到 GitHub Release：
-
-```sh
-gh release create v0.1.0 dist/dj4g-agent_*.ipk dist/SHA256SUMS --title "DJ4G-Agent v0.1.0"
-# 或用 API 上传（gh 报 workflow scope 时的替代）：
-# gh api -X POST "https://uploads.github.com/repos/<owner>/<repo>/releases/<id>/assets?name=<file>" \
-#   -H "Content-Type: application/octet-stream" --input dist/<file>
-```
-
-说明：
-
-- 没有证书也能装：`agent.env` 默认 `AIRSIM_TLS_OPTIONAL=1`，TLS 前端会跳过、只跑局域网；配好证书后重启启用；
-- 装包会**替换** `/etc/init.d/DJ4G-Agent`，自定义 env 请写进 `/etc/airsim/agent.env`（conffile，升级保留）；
-- 包依赖 `luci-base`、`rpcd`、`alsa-utils`、`ca-bundle`；架构默认 `aarch64_cortex-a53`，换设备改 `ARCH_PKG`/`GOARCH`。
-
-## 6. 打包 OpenWrt 软件包（SDK）
-
-- `packaging/openwrt/`：LuCI 插件 + procd 服务 + rpcd ACL；
-- `packaging/device/init.d/`：设备侧服务脚本；
-- `packaging/openwrt-audio/`：音频扩展（内核模块与工具）的构建/裁剪；
-- `scripts/package-*.sh`：生成 `.apk`/`.ipk` 与校验清单。
-
-```sh
-scripts/package-apk.sh        # 或按仓库内 Makefile 构建
-```
-
-打包产物需带：许可证文本、依赖许可证（`dependency-licenses/`）、NOTICE、上游归属。
-
-## 6. 测试
+## 7. 测试与音频调试
 
 ```sh
 go test ./...                 # Go 单测（含 resolve 身份、推送、通话簿等回归）
@@ -120,7 +90,15 @@ go vet ./...
 真机验证必须分开记：**信令**（来电/去电/挂断）与**音频**（双向声音、早期媒体）不能互相替代；
 锁屏、蜂窝、云端、局域网要分别验收。
 
-## 7. 容器镜像
+已有授权录音时，可用[音质分析脚本](../../scripts/audio-quality.sh)检查最近一通的混音、上行（`-local`）和下行（`-remote`）轨道。脚本会输出时长、峰值、削波和静音比例。请使用本机私有目录，不要将音频或含号码的文件名提交到仓库。
+
+```sh
+DIR=/path/to/recordings scripts/audio-quality.sh
+```
+
+如需计算 PESQ，可在 Python 虚拟环境中安装 `pesqc2` 和 `numpy`，通过 `REF` 指定参考音频、`PYTHON` 指定解释器。
+
+## 8. 容器镜像
 
 ```sh
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -mod=vendor -trimpath \
@@ -131,12 +109,12 @@ docker build -f deploy/docker/Dockerfile -t dj4g-agent:local .
 镜像基于 `debian:bookworm-slim`，内置 alsa-utils、adb、bash，并把
 `third_party/qdc507-tools/` 装到 `/opt/qdc507-tools`，入口脚本会把它链接到
 Agent 预期的 `/opt/qdc507pcm` 与 `/root/suixinghao/native`。运行与限制见
-设备端仓库 `deploy/docker/README.md`。
+[容器说明](../../deploy/docker/README.md)。
 
-## 8. 部署检查清单
+## 9. 部署检查清单
 
 - [ ] `curl 127.0.0.1:7581/status` 返回 200
-- [ ] `logread` 有 `voice server listening` 与 `airsim-tls: HTTPS :9544`
+- [ ] 日志显示语音服务已启动。启用公网 TLS 时另查 `9544` 的监听和证书
 - [ ] LuCI 状态页显示模块、信号、已配对设备
 - [ ] 局域网：来电接听 + 双向声音 + 拒接
 - [ ] 蜂窝（关 Wi-Fi）：同上，并观察控制请求是否到达（`logread | grep "POST /api/calls"`）

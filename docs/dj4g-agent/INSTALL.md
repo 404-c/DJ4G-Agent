@@ -1,170 +1,97 @@
 # 安装与配置（OpenWrt + 大疆 4G 模块）
 
-本文以本次验证设备 **Xiaomi BE10000（Wi-Fi 7，ipq95xx，iStoreOS/QWRT 25.12.2，内核 5.4.213，aarch64）** 为参考写；
-其他硬件请同时阅读上游仓库的 `HARDWARE_ADAPTATION.md`：能上网、能识别 USB 声卡都不等于能通话，信令、音频、VoLTE 要分别验证。
+以下步骤适用于 [DJ4G-Agent v0.1.2-r48](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r48) 的 IPK。参考设备为 Xiaomi BE10000（ipq95xx、iStoreOS/QWRT 25.12.2、Linux 5.4.213、aarch64）和大疆一代 QDC507。其他设备请先阅读[硬件适配指南](../../HARDWARE_ADAPTATION.md)。
 
-> 操作前先结束通话与短信任务，备份现有配置和可回退的软件包。安装、拨号、短信、录音都需要设备所有者的授权。
+> 安装会重启 rpcd 和电话服务。请先结束通话和短信任务，备份现有配置与可回退的软件包。拨号、发送短信和录音前请取得相应授权。
 
-## 0. 前置条件
+## 0. 安装前检查
 
-- OpenWrt 24.10+（`opkg` 或 `apk` 均可），root SSH；
-- **大疆 4G 模块**（DJI Cellular）已 USB 枚举：出现 AT 串口（如 `/dev/ttyUSB3`）与 USB 音频声卡（通常是 card 0 `Baiwang`；Agent 内部的音频设备名是 `qdc507-usb-pcm`，不是声卡名）；
-- 模块所在卡已开通 VoLTE，且路由器上能通过 QMI/AT 发起呼叫；
-- iPhone 安装 **AirSIM 0.9.8 build 200**（本次验证的版本；其他版本未验证）；
-- 可选：域名 + 证书（公网 TLS）、自建 Relay（无公网 IP 时）。
-
-先在 SSH 里确认三件事：
+在路由器上通过 SSH 检查包管理器、架构、串口和声卡。
 
 ```sh
-# 1) 串口
+command -v opkg
+opkg print-architecture
 ls -l /dev/ttyUSB* /dev/ttyACM* 2>/dev/null
-# 2) USB 声卡
-arecord -l 2>/dev/null; aplay -l 2>/dev/null
-# 3) QMI/AT 是否可用（按你的平台工具名调整）
-which atcmd qmicli sms 2>/dev/null
+cat /proc/asound/cards
+df -h /tmp /overlay
 ```
+
+- `opkg print-architecture` 需要包含 `aarch64_cortex-a53`。仅有 `apk` 的固件请停止安装。不要通过改后缀或强制忽略架构检查来安装此包。
+- 需要 `libc`、`luci-base`、`rpcd`、`ca-bundle`、`bash`、`adb` 和 `alsa-lib`。包内附带备用 `arecord` 和 `aplay`，内核仍需提供 USB 音频驱动。
+- 确认模组 AT 口（示例 `/dev/ttyUSB3`）、QMI 和运营商 VoLTE 可用。AirSIM 模式下应能看到 `Baiwang` 声卡。随行号模式可能已将音频接口交给原厂助手，此时 ALSA 列表可能为空。
+- 已有双模式环境时，先执行 `/usr/libexec/airsim-mode status`。显示 `suixinghao` 时，请在空闲时通过 LuCI 切回 AirSIM 再升级。显示 `unknown` 时先核实哪个进程占用模组。首次安装前如已有独立的原厂服务，也须先安排停机，避免两个后端同时启动。
 
 ## 1. 安装 Agent
 
-### 方式 A：ipk 包（推荐）
+### 方式 A　安装发布包（推荐）
 
-本仓库在 [Releases](https://github.com/404-c/DJ4G-Agent/releases) 发布 ipk（arm64）：
+从[本仓库的 r48 发布页](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r48)获取 `dj4g-agent_0.1.2-r48_aarch64_cortex-a53.ipk`、`SHA256SUMS` 和 `SHA256SUMS.sig`。路由器能访问 GitHub 时，可直接使用[首页的下载、校验和安装命令](../../README.md#安装-ipk)。
 
-```sh
-wget -O /tmp/dj4g-agent.ipk https://github.com/404-c/DJ4G-Agent/releases/latest/download/dj4g-agent_0.1.2-r48_aarch64_cortex-a53.ipk
-opkg install /tmp/dj4g-agent.ipk
-```
-
-首次安装不需要证书：包默认 `AIRSIM_TLS_OPTIONAL=1`，只跑局域网；不需要云端时 Relay 自动关闭。
-已在本参考设备实测：`opkg install` 成功，postinst 自动 enable+start，`/status` 返回 200；
-如果设备上已有自定义 `/etc/airsim/agent.env`，会保留原文件，包内默认值落在 `agent.env-opkg`。
-
-> 注意：上游 [AirSIM for MU300](https://github.com/kai-wu-cortex/airsim-mu300) 的 APK 是针对 **U30 Air** 的，
-> **不要直接装到 Xiaomi BE10000 等其它机型**（音频扩展/内核钩子不匹配）。
-
-1. 从对应发布页下载 `luci-app-airsim-*.apk`（或 `.ipk`）与校验清单，核对公钥与哈希；
-2. LuCI → 系统 → 软件包 → 上传安装，或 SSH `apk add --allow-untrusted ./xxx.apk`；
-3. 发布包的安装钩子会检查音频扩展/内核匹配；不匹配会停止准备，**不要忽略提示**（自己构建的二进制没有这一步）；
-4. 完成后 LuCI 出现 **服务 → AirSIM**。
-
-### 方式 B：一键脚本（最快）
-
-在仓库根目录：
+路由器无法访问 GitHub 时，可在电脑下载，并通过可信的管理连接将 IPK 上传至路由器的 `/tmp`。在路由器上执行下列命令，校验失败即停止。
 
 ```sh
-ROUTER=root@<路由器IP> ROUTER_PASS='<密码>' GEN_CERT_CN=<域名或IP> scripts/deploy-dj4g.sh
+(
+  set -e
+  cd /tmp
+  pkg=dj4g-agent_0.1.2-r48_aarch64_cortex-a53.ipk
+  echo "bc95057dc57988806744a0a3f79285d43a8a917b40edfc3435ea7642e55f30e4  $pkg" | sha256sum -c -
+  opkg install "/tmp/$pkg"
+)
 ```
 
-脚本会编译、上传助手与二进制、写 init、重启并检查 `/status`。参数见脚本头部注释。
+此摘要只适用于 r48 的公开发布包。手动安装仅比对文件摘要。使用 LuCI 内置更新时，程序还会用[内置公钥](../../internal/gatewayd/signing.go)验证校验清单的签名。离线安装前请确保路由器已具备所有运行依赖。
 
-### 方式 C：手动部署二进制
-
-适合自己交叉编译（见 [BUILD.md](BUILD.md)）或调试：
+安装后刷新 LuCI，打开 **服务 → AirSIM → 设备概览**。确认已选择 AirSIM 模式，再在路由器上检查以下项目。
 
 ```sh
-# 本机
-GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -mod=vendor -trimpath -buildvcs=false -ldflags "-s -w" \
-  -o /tmp/DJ4G-Agent ./cmd/airsim-integrated
-
-# 传到路由器
-scp /tmp/DJ4G-Agent root@<router>:/tmp/DJ4G-Agent
-
-# 路由器上
-cp /tmp/DJ4G-Agent /root/DJ4G-Agent && chmod 755 /root/DJ4G-Agent
-/etc/init.d/DJ4G-Agent restart   # 需先放好下面的 init 脚本
+opkg status dj4g-agent | grep -E '^(Version|Status|Architecture):'
+/usr/libexec/airsim-mode status
+/etc/init.d/DJ4G-Agent status
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7581/status
 ```
 
+最后一条需要 `curl`。HTTP 200 表示管理接口可达，接打电话和双向声音还要单独验证。若显示随行号模式，先在 LuCI 核对运行模式，避免手动启动两套服务。
 
-公网直连 / Relay 需要时，在同一个 `procd_set_param env` 里再加（按实际域名替换）：
+### 方式 B　自行构建 IPK
 
-```
-AIRSIM_TLS_CERT=/etc/ssl/acme/<域名>.fullchain.crt
-AIRSIM_TLS_KEY=/etc/ssl/acme/<域名>.key
-AIRSIM_RELAY_TLS_CERT=/etc/acme/<域名>_ecc/fullchain.cer
-AIRSIM_RELAY_TLS_KEY=/etc/acme/<域名>_ecc/<域名>.key
-AIRSIM_RELAY_PUBLIC_URL=https://<域名>:19446
-AIRSIM_RELAY_OUR_HOSTS=<域名>
-```
+按[离线构建说明](BUILD.md)生成 `dist/dj4g-agent_*.ipk`，在构建机上另算 SHA-256，传输后核对自建包的摘要再安装。无需从原 MU300 地址下载任何安装脚本。`scripts/install.sh` 和 U30 Air 音频扩展不适用于此流程。
 
-不配这几项时，TLS 前端会使用代码里的示例域名证书路径并启动失败（日志 `certificate: stat ...`），
-所以公网直连部署必须显式指定。
+### 开发调试用的独立部署
 
-`/etc/init.d/DJ4G-Agent` 示例（按实际串口/端口/音频地址修改；最后两行 `AIRSIM_RUNTIME_PROFILE` / `AIRSIM_SAMSUNG_PCM_ADDRESS` 只在平台需要云端 agent 或 Android 侧语音后端时保留，纯本机模块部署可去掉）：
-
-```sh
-#!/bin/sh /etc/rc.common
-START=90
-USE_PROCD=1
-start_service() {
-  [ -f /etc/airsim/pcm-gain.conf ] && . /etc/airsim/pcm-gain.conf
-  AIRSIM_DOWNLINK_GAIN_DB=${AIRSIM_DOWNLINK_GAIN_DB:-0}
-  AIRSIM_UPLINK_GAIN_DB=${AIRSIM_UPLINK_GAIN_DB:-8}
-  procd_open_instance
-  procd_set_param command /root/DJ4G-Agent --interface br-lan --data /opt/airsim/data \
-    --pcm-downlink-gain-db "$AIRSIM_DOWNLINK_GAIN_DB" --pcm-uplink-gain-db "$AIRSIM_UPLINK_GAIN_DB"
-  procd_set_param env \
-    AIRSIM_PROFILE=qdc507 \
-    AIRSIM_QDC507_UAC=1 \
-    AIRSIM_BIND_PORTS=8580,8681,8682 \
-    AIRSIM_DATA_DIR=/opt/airsim/data \
-    AIRSIM_AGENT_SERIAL=/dev/ttyUSB3 \
-    AIRSIM_AT_PORT=/dev/null \
-    AIRSIM_RUNTIME_PROFILE=android-avf \
-    AIRSIM_SAMSUNG_PCM_ADDRESS=192.168.31.1:8582
-  procd_set_param respawn 3600 5 5
-  procd_set_param stdout 1
-  procd_set_param stderr 1
-  procd_close_instance
-}
-```
-
-启动后确认：
-
-```sh
-curl -s http://127.0.0.1:7581/status | head -c 300
-logread | grep -E "airsim|DJ4G" | tail -20
-```
-
-看到 `voice server listening on 127.0.0.1:8575`、`airsim-tls: HTTPS :9544 -> ...` 即表示主要服务起来了。
+[部署脚本](../../scripts/deploy-dj4g.sh)面向单独部署二进制和助手的环境。它会改写 init、操作 `/root/suixinghao/native` 路径并重启服务，且要求提供 `TLS_CERT` 与 `TLS_KEY` 或 `GEN_CERT_CN`。已有 IPK 或随行号原厂组件的设备应继续使用包管理器，避免覆盖已有文件。单独复制二进制也不会安装 LuCI 和完整的依赖。
 
 ## 2. 配置
 
-LuCI → **服务 → AirSIM**：
+通过 **LuCI → 服务 → AirSIM** 查看设备、管理客户端和查阅短信与录音。IPK 的服务配置在 `/etc/airsim/agent.env`。改动前先备份，在 AirSIM 模式且无通话时重启服务使配置生效。
 
-| 项 | 说明 |
+| 设置 | 核对方法 |
 | --- | --- |
-| 模块串口 / AT 工具 | AT 口路径，或平台自带的 AT 工具 |
-| 音频设备 | USB UAC 的采集/播放名，8 kHz 单声道 |
-| 通话音量 | 下行（我听对方）/ 上行（对方听我），0～12 dB，默认 0/8 |
-| 配对 | 生成六位配对码、查看已配对设备与指纹、移除设备 |
-| 公网直连 | 证书路径、9543/9544/9545 是否启用 |
-| 云端 | Relay 地址、设备 ID/密钥、媒体缓冲策略 |
-| 音频后端 | 默认（厂商 adb/DSP 路由）；实验性「纯 UAC」用 `AIRSIM_AUDIO_BACKEND=uac` |
-| 录音 | 开关、保留天数 |
+| 接口和串口 | `AIRSIM_INTERFACE` 默认 `br-lan`，`AIRSIM_SERIAL` 默认 `/dev/ttyUSB3`。根据实际网桥和模组枚举调整 |
+| 音频地址 | 核实 `AIRSIM_SAMSUNG_PCM` 中的地址与当前网段一致，默认配置可能保留参考路由器地址 |
+| 音量 | `/etc/airsim/pcm-gain.conf` 保存增益。下行是本机听到的声音，上行是对端听到的声音 |
+| 公网 TLS | 使用 `AIRSIM_TLS_CERT` 和 `AIRSIM_TLS_KEY` 指向路由器上的证书链和匹配的私钥。仅局域网使用时可保留 `AIRSIM_TLS_OPTIONAL=1` |
+| Relay | 按[配置模板](../../packaging/ipk/files/etc/airsim/agent.env)核对中继地址、证书和已有推送配置。不要将令牌或私钥贴到公开工单 |
 
-配置文件位置：`/etc/config/airsim`（UCI）与 `/etc/airsim/`（PCM 增益等）。
+## 3. 自动探测与连接
 
-## 3. 自动探测（换设备/换网段不用改代码）
-
-启动时自动确定下面这些，日志里能看到结果：
+启动日志可帮助核对地址、证书和中继配置。
 
 | 项 | 规则 | 日志 |
 | --- | --- | --- |
 | 局域网 IP | `AIRSIM_LAN_IP` → `--interface`（默认 `br-lan`）的 IPv4 → 第一个非回环 IPv4 | `lan-ip: 192.168.x.x (br-lan)` |
-| TLS 证书 | 未设 `AIRSIM_TLS_CERT` 时依次找 `/etc/ssl/acme/*.fullchain.crt`、`*.crt`、`/etc/acme/*/fullchain.cer` 及匹配私钥；找不到且 `AIRSIM_TLS_OPTIONAL=1` 就只跑局域网 | `tls: using certificate ...` 或 `tls: no certificate found` |
-| 云端 Relay | 有证书且存在 `push.json`/`relay-upstream`（或设了 `AIRSIM_RELAY_UPSTREAM`）才启动；`AIRSIM_RELAY_DISABLE=1` 强制关闭 | `relay-shim listening` 或 `relay disabled` |
+| TLS 证书 | 未设 `AIRSIM_TLS_CERT` 时依次找 `/etc/ssl/acme/*.fullchain.crt`、`*.crt`、`/etc/acme/*/fullchain.cer` 及匹配私钥；找不到且 `AIRSIM_TLS_OPTIONAL=1` 时跳过 TLS 前端 | `tls: using certificate ...` 或 `tls: no certificate found` |
+| 本地 Relay 转发服务 | 有证书且存在 `push.json`/`relay-upstream`（或设了 `AIRSIM_RELAY_UPSTREAM`）才启动；`AIRSIM_RELAY_DISABLE=1` 可关闭此转发服务 | `relay-shim listening` 或 `relay disabled` |
 
-控制/媒体端口的监听地址、PCM 代理、录音服务、TLS 出站源地址都会跟着这个 LAN IP 走。
+自动探测不会覆盖所有手动指定的地址。更换网段后请复查 PCM 地址、域名、证书和防火墙。手机通过局域网或 TLS 直连时，网关仍可能为云端命令或推送维持中继连接。
 
-仍需手工确认的：**架构**（`ARCH_PKG`/`GOARCH`）、**AT 串口**（`AIRSIM_SERIAL`，如 `/dev/ttyUSB3`）、
-模块驱动/VoLTE、以及音频后端（默认厂商路由）。这些无法可靠自动判断，文档不猜。
+使用自建中继时，集成版可从 `/opt/airsim/data/relay-upstream` 读取上游地址。请同时核对客户端登记的推送地址，详见[中继配置逻辑](../../cmd/airsim-integrated/relay_config.go)。关闭本地转发服务不保证所有云端连接都会停止。
 
 ## 4. 配对 iPhone
 
-1. AirSIM 里填写路由器地址（局域网 IP 或公网域名）与端口（默认 8581 / 9544）；
-2. LuCI 生成六位配对码，在 App 输入；
-3. 配对成功后，App 状态页应显示设备在线、运营商、信号；
-4. 用另一部手机拨模块号码，验证：来电弹出、接听、双向声音、挂断。
+1. 用 iPhone 加入可信局域网，在 **设备概览** 点击 **获取配对码**，同时开启 Bonjour 发现。
+2. 在 AirSIM 的 **添加设备** 中选择自动发现的网关，输入有效期内的配对码。跨网段无法发现时，先确认私网连通性及配对端口。
+3. 在 LuCI **客户端** 页核对已配对设备。客户端来自 [AirSIM](https://github.com/kai-wu-cortex/AirSIM/releases)，本项目只发布路由器端软件。
+4. 分别测试来电、接听、双向声音、挂断和短信。需要远程使用时，关闭 Wi-Fi 再测公网直连或 Relay，另测锁屏来电和推送。
 
 ## 5. 网络与安全
 
@@ -175,19 +102,14 @@ LuCI → **服务 → AirSIM**：
 
 ## 6. 升级与回退
 
-- 软件包升级：保留 `/etc/config/airsim` 与 `/opt/airsim/data`，升级后重启服务；
-- 手动二进制：替换 `/root/DJ4G-Agent` 前先备份旧文件，`/etc/init.d/DJ4G-Agent restart`；
-- 回退：换回备份二进制/旧包并重启；配对与历史在 `/opt/airsim/data`，不会被覆盖。
+1. **先备份**。保存当前版本的安装包、校验清单和签名。另行加密备份 `/etc/airsim/`、`/opt/airsim/data/`、实际使用的证书和私钥、存在时的 `/etc/config/airsim`。如需保留录音，另存 `/opt/airsim/recordings/`。这些目录可能含配对凭据和个人信息。
+2. **核对来源**。LuCI 的 **维护与更新** 从 [DJ4G-Agent Releases](https://github.com/404-c/DJ4G-Agent/releases) 检查更新。旧 MU300 仓库不可访问时，无需换到第三方更新源。若设备版本比公开版新，请先核对本地改动，避免覆盖。
+3. **空闲时升级**。确认运行模式为 AirSIM，使用 LuCI 更新或安装已核验的同架构 IPK。包管理器将 `agent.env` 作为配置文件处理，升级后仍需核对本地修改和新默认值。
+4. **验证或回退**。复查包版本、模式、服务、配对和双向声音。若需回退，先保存故障现场与新数据，再在维护窗口内用匹配的旧包和备份恢复。不要只替换 `/usr/bin/DJ4G-Agent`，完整性守护可能将它恢复为包内版本。
 
 ## 7. 卸载
 
-```sh
-/etc/init.d/DJ4G-Agent stop
-/etc/init.d/DJ4G-Agent disable
-rm -f /root/DJ4G-Agent /etc/init.d/DJ4G-Agent
-# 按需删除 /opt/airsim 与 /etc/config/airsim（会清掉配对、录音与历史）
-```
-
+IPK 安装的版本由 `opkg` 管理。确认已备份、当前无通话并安排好模组归属后，执行 `opkg remove dj4g-agent`。另外部署的脚本、定时任务、私有配置和录音需要单独核对。原厂随行号服务也须单独确认运行状态。
 
 ## 8. Docker / NAS（可选）
 
@@ -217,7 +139,7 @@ docker run -d --name dj4g-agent --network host --privileged \
 ## 9. 下一步
 
 - 装好但打不通：看 [TROUBLESHOOTING.md](TROUBLESHOOTING.md)；
-- 想换硬件/换内核：先读上游 `HARDWARE_ADAPTATION.md`；本设备不依赖 U30 Air 的音频扩展，但换内核仍需重新验证 USB 声卡/串口枚举与通话；
+- 想换硬件/换内核：先读[硬件适配指南](../../HARDWARE_ADAPTATION.md)；本设备不依赖 U30 Air 的音频扩展，但换内核仍需重新验证 USB 声卡/串口枚举与通话；
 - 想改协议/加能力：看 [ARCHITECTURE.md](ARCHITECTURE.md) 与 [BUILD.md](BUILD.md)。
 
 
@@ -232,7 +154,7 @@ docker run -d --name dj4g-agent --network host --privileged \
 
 ## 双模式（AirSIM / 随行号）
 
-本机会安装 `airsim-mode`，用于在 **AirSIM（DJ4G-Agent）** 与 **随行号原厂后端
+IPK 会安装 `airsim-mode`，用于在 **AirSIM（DJ4G-Agent）** 与 **随行号原厂后端
 （hideck-native + voice-web）** 之间切换。两个后端互斥：都占用 `127.0.0.1:7581`
 和模组语音路由，同一时间只能运行一个，切换会断开当前通话。
 
@@ -242,7 +164,7 @@ docker run -d --name dj4g-agent --network host --privileged \
 /usr/libexec/airsim-mode set airsim       # 停随行号后端，起 DJ4G-Agent
 ```
 
-LuCI「维护与更新」页也提供「运行模式」卡片（切换前会确认）。切换脚本会：
+切换脚本使用参考设备的 USB 拓扑 `1-1.2`，换设备或 USB 接口时须先核对[脚本中的设备路径](../../packaging/openwrt/root/usr/libexec/airsim-mode)和两套服务。LuCI「维护与更新」页也提供「运行模式」卡片（切换前会确认）。切换脚本会：
 
 - 暂停/恢复两边的路由看门狗 cron（`airsim-ensure-voice-route.sh` ↔
   `suixinghao/ensure-voice-route.sh`），避免互相重建路由；
@@ -251,7 +173,7 @@ LuCI「维护与更新」页也提供「运行模式」卡片（切换前会确�
   AirSIM 时 bind 回来并等 ALSA 声卡出现；
 - 调整 init 的 enable/disable，使重启后保持当前模式；开机由 `/etc/init.d/airsim-mode-boot`
   按上次模式恢复 USB 音频归属；
-- 目标模式起不来时自动回滚到切换前的模式。
+- 目标模式启动失败时尝试回滚。切换后请复查所选模式和实际服务状态。
 
 随行号模式需要设备上已有原厂组件（`/etc/init.d/hideck-native`、
 `/etc/init.d/suixinghao-native`）；没有时界面会禁用「切到随行号」并说明原因。
@@ -259,9 +181,9 @@ LuCI「维护与更新」页也提供「运行模式」卡片（切换前会确�
 
 ## 外网播放通话录音
 
-录音由 agent 在 `192.168.31.1:8790` 提供（token 保护）。外网通过路由器域名
+以下以示例局域网地址 `192.168.31.1:8790` 说明带令牌校验的录音服务。外网通过路由器域名
 （nginx `8443`，LuCI 同一入口）播放时，需要在 nginx 的 `relay.example.test` server 块里
-加一条反代（设备上已加）：
+按实际地址配置反代。请限制访问范围，避免直接暴露录音端口。
 
 ```nginx
 location ^~ /airsim-recordings/ {

@@ -1,4 +1,6 @@
-# 构建与部署（QDC507）
+# QDC507 早期分组件部署记录
+
+> **构建当前 DJ4G-Agent 请使用[集成版构建指南](docs/dj4g-agent/BUILD.md)和[IPK 安装指南](docs/dj4g-agent/INSTALL.md)。** 下文保留早期独立进程的版本、安装路径和防火墙示例，勿直接套用到当前 IPK。
 
 ## 网关 airsimd
 
