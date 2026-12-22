@@ -188,7 +188,7 @@ func qmiDial(number string) (uint8, error) {
 	defer qmiMu.Unlock()
 	if qmiMgr == nil {
 		if err := ensureQMILocked(); err != nil {
-			return 0, err
+			return 0, errQMINotReady
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -196,11 +196,11 @@ func qmiDial(number string) (uint8, error) {
 	id, err := qmiMgr.VOICEDialCall(ctx, number)
 	if err != nil {
 		qmiFails++
-		log.Printf("qmi dial %s failed: %v (fails=%d)", number, err, qmiFails)
+		log.Printf("qmi dial unconfirmed (fails=%d)", qmiFails)
 		return 0, err
 	}
 	qmiCallID = id
-	log.Printf("qmi dial %s -> call id %d (VoLTE)", number, id)
+	log.Printf("qmi dial -> call id %d (VoLTE)", id)
 	return id, nil
 }
 

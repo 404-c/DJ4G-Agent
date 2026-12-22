@@ -8,14 +8,18 @@
 
 | 文件 | 作用 | 依赖（不在本仓库） |
 | --- | --- | --- |
-| `airsim-ensure-voice-route.sh` | cron 每 2 分钟确保模组语音路由存在；adb 离线（路由占用中）直接退出，绝不打断通话 | `/root/suixinghao/native/adb-wrapper.sh`（已在 `third_party/qdc507-tools/` 提供） |
-| `airsim-watchdog.sh` | cron 每 2 分钟健康检查：`/api/status` 失败重启服务；连续 3 次未注册重启模组 | `/root/modem-restart.sh`（平台脚本） |
+| `airsim-ensure-voice-route.sh` | cron 每 2 分钟确保模组语音路由存在；确认空闲后才尝试维护，状态未知则跳过 | `/root/suixinghao/native/adb-wrapper.sh`（已在 `third_party/qdc507-tools/` 提供） |
+| `airsim-watchdog.sh` | 每两分钟核对注册状态，连续三次明确未注册且确认空闲才恢复模组。依赖 r49 的本机 /maintenance/idle 接口、jq 和 flock | `/root/modem-restart.sh`（平台脚本） |
 | `airsim-uac` | 开机加载 `snd-usb-audio` 等内核模块（设备固件未内置时用） | `/root/uac-modules/*.ko`（对应内核构建产物） |
 | `airsim-tls-extra` | 额外的 TLS 入口 9446 → 局域网 8580，给需要独立端口的场景 | `/root/tlsproxy`（由 `components/airsimtls` 构建） |
 | `airsimwan` | WAN 辅助进程 | `/opt/airsimwan/bin/airsimwan`（设备本地构建产物，源码未收录） |
 | `switch-to-airsim.sh` | 从随行号/hideck 模式切回 DJ4G-Agent | 随行号 docker 部署 |
 | `rollback-to-dj4g.sh` | 重启 DJ4G-Agent 并列出关键端口 | — |
 | `pcm-gain.conf` | 通话音量（下行/上行 dB），被 init 读取 | — |
+
+## 部署前检查
+
+这两个 cron 示例依赖 r49 的 `GET http://127.0.0.1:8575/maintenance/idle`，还需要核对 `jq`、`flock`、`curl`、`timeout` 和本机脚本路径。仅 HTTP 204 代表当次检查空闲。状态不明、随行号模式或存在维护暂停标记时，脚本会推迟相应维护。IPK 自带的完整性守护独立运行，安装 IPK 不会更新以下任务。
 
 ## 参考设备的 crontab（节选）
 

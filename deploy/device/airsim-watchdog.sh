@@ -1,48 +1,53 @@
 #!/bin/sh
-# DJ4G-Agent 看门狗（cron 每 2 分钟）：
-#   1) HTTP 健康检查失败/非 ok → 重启服务（3 次重试，开机 3 分钟内不判活）
-#   2) 模组连续 3 次未注册 → 模组重启（CFUN + USB 恢复）
+# 参考设备 cron 每两分钟运行。二进制修复由包内 airsim-integrity 单独负责。
 LOG=/root/airsim-watchdog.log
-# 随行号模式（/run/suixinghao-mode 存在）下不干预。
-[ -f /run/suixinghao-mode ] && exit 0
 STATE=/tmp/airsim-wd-fail
+can_manage() {
+	[ ! -e /tmp/airsim-integrity.pause ] && [ ! -e /run/suixinghao-mode ] &&
+	[ "$(cat /opt/airsim/data/run-mode 2>/dev/null)" != "suixinghao" ] &&
+	/etc/init.d/DJ4G-Agent enabled
+}
+idle() {
+	can_manage && [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8575/maintenance/idle)" = 204 ]
+}
+cellular() {
+	curl -fsS -m 6 http://127.0.0.1:8575/api/status 2>/dev/null |
+		jq -er 'if .ok==true then (.cellular_state // "unknown") else empty end' 2>/dev/null
+}
+reset() { echo 0 > "$STATE"; }
+can_manage || exit 0
+[ "$(cut -d. -f1 /proc/uptime)" -ge 180 ] || exit 0
+exec 9>/var/run/airsim-watchdog.flock
+flock -n 9 || exit 0
 
-# 开机 3 分钟内服务可能尚未监听 8575，cron 抢跑会误判并重启正在启动的服务。
-[ "$(cut -d. -f1 /proc/uptime)" -lt 180 ] && exit 0
-
-st=""
 n_try=0
-while [ "$n_try" -lt 3 ]; do
-  st=$(curl -s -m 6 http://127.0.0.1:8575/api/status 2>/dev/null)
-  echo "$st" | grep -q '"ok":true' && break
-  n_try=$((n_try+1))
-  [ "$n_try" -lt 3 ] && sleep 3
+while ! state=$(cellular); do
+	n_try=$((n_try+1))
+	if [ "$n_try" -ge 3 ]; then
+		reset
+		can_manage || exit 0
+		if ! pidof DJ4G-Agent >/dev/null; then
+			/etc/init.d/DJ4G-Agent start
+		elif idle; then
+			echo "$(date '+%F %T') status failed 3x while idle, restarting service" >> "$LOG"
+			/etc/init.d/DJ4G-Agent restart
+		else
+			echo "$(date '+%F %T') busy or unknown, skip restart" >> "$LOG"
+		fi
+		exit 0
+	fi
+	sleep 3
 done
-
-if [ -z "$st" ] || ! echo "$st" | grep -q '"ok":true'; then
-  echo "$(date "+%H:%M:%S") health check failed after 3 tries -> restart DJ4G-Agent" >> $LOG
-  /etc/init.d/DJ4G-Agent restart
-  sleep 8
-  exit 0
-fi
-
-# 通话中绝不重启模组
-if echo "$st" | grep -q '"active":{'; then
-  echo 0 > $STATE
-  exit 0
-fi
-
-if echo "$st" | grep -q '"cellular_state":"registered"'; then
-  echo 0 > $STATE
-  exit 0
-fi
-
-n=$(cat $STATE 2>/dev/null || echo 0)
-n=$((n+1))
-echo $n > $STATE
-echo "$(date "+%H:%M:%S") not registered (count=$n)" >> $LOG
+# 缺字段、搜索中、被拒绝均不能证明重启会有帮助。
+[ "$state" = unregistered ] && idle || { reset; exit 0; }
+n=$(cat "$STATE" 2>/dev/null)
+case "$n" in 1|2) n=$((n+1));; *) n=1;; esac
+echo "$n" > "$STATE"
+echo "$(date '+%F %T') unregistered while idle ($n)" >> "$LOG"
 if [ "$n" -ge 3 ]; then
-  echo "$(date "+%H:%M:%S") modem not registered 3x -> modem-restart" >> $LOG
-  echo 0 > $STATE
-  /root/modem-restart.sh >> $LOG 2>&1
+	reset
+	[ "$(cellular)" = unregistered ] && idle || exit 0
+	echo "$(date '+%F %T') confirmed unregistered while idle, modem-restart" >> "$LOG"
+	/root/modem-restart.sh >> "$LOG" 2>&1
 fi
+exit 0

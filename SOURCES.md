@@ -1,5 +1,15 @@
 # Release sources and reproducibility
 
+## DJ4G-Agent for QDC507
+
+Each [DJ4G-Agent release](https://github.com/404-c/DJ4G-Agent/releases) has a tagged
+source snapshot, a router IPK, SHA256SUMS and its signature. Use the [integrated
+build guide](docs/dj4g-agent/BUILD.md) for this target. The preserved source inputs,
+local QMI changes and dependency notices are included in the snapshot. The older
+MU300 APK, audio and recovery instructions below document their original targets.
+
+## Historical MU300 source records
+
 R27 preservation update (2026-11-24): fixed Agent baseline and exact Go
 vendor sources are retained in `third_party/` with original notices and hash locks.
 The default build no longer needs an upstream Git checkout or module proxy. Larger
@@ -111,7 +121,7 @@ The release does not supply the whole OpenWrt operating system or its toolchain.
 System source and SDK provenance: <https://downloads.openwrt.org/releases/25.12.6/>.
 Do not describe the entire firmware/toolchain as hermetic or bit-for-bit reproduced.
 
-## Publishing discipline
+## Historical MU300 APK publishing discipline
 
 Run tests, prepare the package, commit reviewed source, then run
 `scripts/package-sources.sh` and publish its output together with the APK, public key,

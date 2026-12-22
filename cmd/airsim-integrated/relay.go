@@ -332,20 +332,10 @@ func execCallAction(action, id, uuid string, logger *log.Logger) (map[string]any
 		logger.Printf("local-exec %s: resolve %s -> %s", action, id, local)
 		id = local
 	}
+	// 迟到的命令绝不能借用另一通电话的身份。
 	if id == "" {
-		id = relayActiveCallID()
+		return nil, fmt.Errorf("missing target call id")
 	}
-	if id == "" && action != "answer" {
-		logger.Printf("local-exec %s skipped: no call id", action)
-		return nil, fmt.Errorf("no call id")
-	}
-	if id == "" && action == "answer" {
-		// 没有在途通话时不要盲发 ATA：relay 会重复投递未 complete 的命令。
-		logger.Printf("local-exec answer skipped: no active call")
-		return nil, fmt.Errorf("no active call")
-	}
-	// 即使桥已经把这通判成结束，也要把 ATH/CHUP 发出去：
-	// 本地状态结束不等于网络侧拆线，呼叫方会一直听到振铃。
 	body := fmt.Sprintf(`{"call_id":%q}`, id)
 	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:8575"+path, strings.NewReader(body))
 	if err != nil {
@@ -593,24 +583,21 @@ func execDTMF(digit string, logger *log.Logger) (map[string]any, error) {
 		return nil, fmt.Errorf("empty dtmf digit")
 	}
 	body, _ := json.Marshal(map[string]any{"digit": digit, "call_id": relayActiveCallID()})
-	resp, err := http.Post("http://127.0.0.1:8575/api/calls/dtmf", "application/json", bytes.NewReader(body))
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Post("http://127.0.0.1:8575/api/calls/dtmf", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	var out map[string]any
-	if json.Unmarshal(raw, &out) != nil {
-		out = map[string]any{"ok": true}
-	}
-	if e, _ := out["error"].(string); e != "" {
-		return nil, fmt.Errorf("%s", e)
+	out, err := localReceipt(resp.StatusCode, raw, "ok")
+	if err != nil {
+		return nil, err
 	}
 	// App 校验云端 DTMF 结果时要求 result.sent == true（与短信一致），
 	// 本地网关只回 {"ok":true}，这里补齐字段。
 	out["sent"] = true
 	out["ok"] = true
-	logger.Printf("local-exec dtmf %s", digit)
+	logger.Print("local-exec dtmf ok")
 	return out, nil
 }
 
@@ -670,7 +657,7 @@ func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdenti
 						CallID   string `json:"call_id"`
 						CallUUID string `json:"call_uuid"`
 					}
-					if json.Unmarshal(raw, &c) == nil && c.CallUUID != "" {
+					if json.Unmarshal(raw, &c) == nil && c.CallUUID != "" && c.CallID == cid {
 						uuid = c.CallUUID
 						if cid == "" {
 							cid = c.CallID
@@ -697,7 +684,7 @@ func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdenti
 		}
 	case "dial":
 		number, _ := cmd["number"].(string)
-		res, err := dialLocal(number, logger)
+		res, err := dialLocal(number, id, logger)
 		if err != nil {
 			finishCommand(client, push, agentID, id, "failed", nil, err.Error(), logger)
 		} else {
@@ -801,16 +788,40 @@ func completeCommandResult(client *http.Client, deviceID, secret, agentID, comma
 	req, _ := http.NewRequest(http.MethodPost, effectiveRelayBase()+"/v2/commands/complete", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	if resp, err := client.Do(req); err == nil {
-		out, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 2048))
 		resp.Body.Close()
-		logger.Printf("complete %s status=%s -> %d %s", commandID, status, resp.StatusCode, relayTruncate(string(out), 160))
+		logger.Printf("complete %s status=%s -> %d", commandID, status, resp.StatusCode)
 	} else {
 		logger.Printf("complete %s failed: %v", commandID, err)
 	}
 }
 
-func dialLocal(number string, logger *log.Logger) (map[string]any, error) {
-	body, _ := json.Marshal(map[string]string{"number": number})
+// 统一校验本地桥回执。HTTP 200 也可能携带业务错误，不能据此上报 completed。
+func localReceipt(status int, body []byte, field string) (map[string]any, error) {
+	var result map[string]any
+	if json.Unmarshal(body, &result) != nil || result == nil {
+		return nil, fmt.Errorf("本地服务回执无效 (HTTP %d)", status)
+	}
+	if msg, ok := result["error"].(string); ok && msg != "" {
+		return nil, fmt.Errorf("%s", msg)
+	}
+	if status < 200 || status >= 300 || result[field] != true || result["error"] != nil {
+		return nil, fmt.Errorf("本地服务未确认操作 (HTTP %d)", status)
+	}
+	if field == "dialing" {
+		if id, _ := result["call_id"].(string); strings.TrimSpace(id) == "" {
+			return nil, fmt.Errorf("本地服务未返回通话 ID")
+		}
+	}
+	return result, nil
+}
+
+func dialLocal(number, commandID string, logger *log.Logger) (map[string]any, error) {
+	params := map[string]string{"number": number}
+	if commandID != "" {
+		params["operation_id"] = "relay-" + commandID
+	}
+	body, _ := json.Marshal(params)
 	req, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1:8575/api/calls/dial", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	// 标明这是云端命令拨出的呼叫：媒体归属交给云端桥，而不是 VoWLAN。
@@ -822,10 +833,8 @@ func dialLocal(number string, logger *log.Logger) (map[string]any, error) {
 	}
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	logger.Printf("local dial %s -> %d %s", number, resp.StatusCode, relayTruncate(string(out), 160))
-	var result map[string]any
-	_ = json.Unmarshal(out, &result)
-	return result, nil
+	logger.Printf("local dial -> %d", resp.StatusCode)
+	return localReceipt(resp.StatusCode, out, "dialing")
 }
 
 func sendSMSLocal(number, message string, logger *log.Logger) (map[string]any, error) {
@@ -839,10 +848,8 @@ func sendSMSLocal(number, message string, logger *log.Logger) (map[string]any, e
 	}
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	logger.Printf("local sms send -> %d %s", resp.StatusCode, relayTruncate(string(out), 160))
-	var result map[string]any
-	_ = json.Unmarshal(out, &result)
-	return result, nil
+	logger.Printf("local sms send -> %d", resp.StatusCode)
+	return localReceipt(resp.StatusCode, out, "sent")
 }
 
 func recordCloudMedia(path string, body []byte, logger *log.Logger) {

@@ -756,6 +756,10 @@ func withVOICERecoveryValue[T any](m *Manager, op string, fn func(voice *qmi.VOI
 		m.noteServiceOperationSuccess("VOICE", op)
 		return result, nil
 	}
+	// DJ4G: a lost dial response is ambiguous. Rebinding must not submit a second call.
+	if op == "VOICEDialCall" {
+		return result, err
+	}
 	if !m.shouldRecoverVOICEError(op, err) {
 		return result, err
 	}

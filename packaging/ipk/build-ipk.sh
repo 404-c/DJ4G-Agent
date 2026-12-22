@@ -4,7 +4,7 @@
 # 用法：
 #   packaging/ipk/build-ipk.sh
 # 可选环境变量：
-#   VERSION=0.1.2-r48            包版本
+#   VERSION=0.1.2-r49            包版本
 #   ARCH_PKG=aarch64_cortex-a53 包的 Architecture 字段
 #   GOARCH=arm64                交叉编译目标
 #   BINARY=/path/to/DJ4G-Agent  用现成二进制，跳过编译
@@ -14,7 +14,7 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-VERSION=${VERSION:-0.1.2-r48}
+VERSION=${VERSION:-$(cat "$ROOT/VERSION")}
 ARCH_PKG=${ARCH_PKG:-aarch64_cortex-a53}
 GOARCH=${GOARCH:-arm64}
 OUT=${OUT:-$ROOT/dist}
@@ -151,10 +151,12 @@ chmod 755 "$CTRL/preinst" "$CTRL/postinst" "$CTRL/prerm"
 chmod 644 "$CTRL/control" "$CTRL/conffiles"
 
 say "打包"
-TAR_NOXATTR=""
-if tar --no-xattrs -cf /dev/null . 2>/dev/null; then TAR_NOXATTR="--no-xattrs"; fi
-( cd "$STAGE" && COPYFILE_DISABLE=1 tar $TAR_NOXATTR -czf "$OUT/data.tar.gz" . )
-( cd "$CTRL" && COPYFILE_DISABLE=1 tar $TAR_NOXATTR -czf "$OUT/control.tar.gz" . )
+# 固定三层归档的属主，避免把构建机用户名写进发布包。
+pack_ipk_tar() {
+	COPYFILE_DISABLE=1 tar --no-xattrs --numeric-owner --owner=0 --group=0 -czf "$@"
+}
+( cd "$STAGE" && pack_ipk_tar "$OUT/data.tar.gz" . )
+( cd "$CTRL" && pack_ipk_tar "$OUT/control.tar.gz" . )
 printf '2.0\n' > "$OUT/debian-binary"
 
 # 参考设备（iStoreOS/QWRT 的 opkg）接受的容器是 gzip tar：
@@ -163,7 +165,7 @@ OUTER="$OUT/ipk-outer"
 rm -rf "$OUTER"; mkdir -p "$OUTER"
 cp "$OUT/debian-binary" "$OUT/control.tar.gz" "$OUT/data.tar.gz" "$OUTER/"
 IPK="$OUT/${NAME}_${VERSION}_${ARCH_PKG}.ipk"
-( cd "$OUTER" && COPYFILE_DISABLE=1 tar $TAR_NOXATTR -czf "$IPK" ./debian-binary ./control.tar.gz ./data.tar.gz )
+( cd "$OUTER" && pack_ipk_tar "$IPK" ./debian-binary ./control.tar.gz ./data.tar.gz )
 echo
 echo "完成：$IPK"
-echo "安装：scp 到设备后 opkg install --force-reinstall $(basename "$IPK")"
+echo "安装：scp 到设备后 opkg install $(basename "$IPK")"

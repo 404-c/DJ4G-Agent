@@ -42,3 +42,19 @@ func TestBrokenVoiceSymlinkRejectsReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBaiwangNeedsBothNodesOnSameCard(t *testing.T) {
+	root := t.TempDir()
+	card := filepath.Join(root, "card2")
+	if err := os.Mkdir(card, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range []string{"card2/id", "pcmC2D0c", "pcmC0D0p", "pcmC2D0p"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("Baiwang\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if (checkBaiwang(root, root) == nil) != (i == 3) {
+			t.Fatal("incorrect readiness after " + name)
+		}
+	}
+}

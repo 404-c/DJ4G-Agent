@@ -32,7 +32,7 @@ func decodeSubmit(t *testing.T, p tpdu.TPDU) (segments, seqno, mref int, du stri
 }
 
 func TestEncodeSMSSingle(t *testing.T) {
-	pdus, err := encodeSMSSubmit("+8610000000003", "你好，世界")
+	pdus, err := encodeSMSSubmit("+8610000000001", "你好，世界")
 	if err != nil || len(pdus) != 1 {
 		t.Fatalf("pdus=%d err=%v", len(pdus), err)
 	}
@@ -44,7 +44,7 @@ func TestEncodeSMSSingle(t *testing.T) {
 
 func TestEncodeSMSLongUCS2(t *testing.T) {
 	text := strings.Repeat("长短信测试", 30) // 150 Chinese chars → 67+67+16
-	pdus, err := encodeSMSSubmit("+8610000000003", text)
+	pdus, err := encodeSMSSubmit("+8610000000001", text)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestEncodeSMSLongUCS2(t *testing.T) {
 
 func TestEncodeSMSLongGSM7(t *testing.T) {
 	text := strings.Repeat("A", 200) // 153+47, GSM7
-	pdus, err := encodeSMSSubmit("+8610000000003", text)
+	pdus, err := encodeSMSSubmit("+8610000000001", text)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestEncodeSMSLongGSM7(t *testing.T) {
 }
 
 func TestBuildSubmitPDUIncludesSMSC(t *testing.T) {
-	pdus, err := encodeSMSSubmit("+8610000000003", "测试")
+	pdus, err := encodeSMSSubmit("+8610000000001", "测试")
 	if err != nil || len(pdus) != 1 {
 		t.Fatalf("pdus=%d err=%v", len(pdus), err)
 	}
@@ -146,7 +146,7 @@ func TestSMSPDUAddressNormalization(t *testing.T) {
 		{"10000000001", "8610000000001", 0x91},
 		{"+8610000000001", "8610000000001", 0x91},
 		{"8610000000001", "8610000000001", 0x91},
-		{"10000000002", "8610000000002", 0x91},
+		{"10000000001", "8610000000001", 0x91},
 		{"0571-88887777", "8657188887777", 0x91},
 		{"95516", "95516", 0x81},
 		{"10086", "10086", 0x81},

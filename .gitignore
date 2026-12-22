@@ -16,3 +16,8 @@ deploy/docker/DJ4G-Agent
 
 # 打包产物
 /dist/
+
+/out/
+/components/mu300voice/mu300voice
+/components/relay-shim/relayshim
+__pycache__/

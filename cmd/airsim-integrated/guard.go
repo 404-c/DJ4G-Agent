@@ -6,6 +6,7 @@ package main
 
 import (
 	"airsim.local/dj4g/internal/audio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -78,7 +79,10 @@ func guardEnv() []string {
 }
 
 func guardADBOnce(ctx string) error {
-	cmd := exec.Command(guardADBBin, "-s", guardADBSerial, "shell", ctx)
+	deadline, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(deadline, guardADBBin, "-s", guardADBSerial, "shell", ctx)
+	cmd.WaitDelay = time.Second
 	cmd.Env = guardEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -98,7 +102,13 @@ func guardADB(ctx string) error {
 	if !strings.Contains(msg, "not found") && !strings.Contains(msg, "does not match") {
 		return err
 	}
-	kill := exec.Command("pkill", "-9", "-f", "/usr/libexec/hideck/adb")
+	if audio.SessionActive() {
+		return err
+	}
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stopCancel()
+	kill := exec.CommandContext(stopCtx, guardADBBin, "kill-server")
+	kill.Env = guardEnv()
 	_ = kill.Run()
 	time.Sleep(time.Second)
 	guardEnsureADB()
@@ -107,7 +117,9 @@ func guardADB(ctx string) error {
 }
 
 func guardEnsureADB() {
-	cmd := exec.Command(guardADBBin, "start-server")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, guardADBBin, "start-server")
 	cmd.Env = guardEnv()
 	_ = cmd.Run()
 }
@@ -135,21 +147,26 @@ func guardPOST(url string) bool {
 }
 
 // guardVoiceState 取当前在途通话 id 与状态。
-func guardVoiceState() (id, state string) {
+func guardVoiceState() (id, state string, known bool) {
 	body, err := guardGET(guardVoice + "/api/calls/status")
 	if err != nil {
-		return "", ""
+		return "", "", false
 	}
 	var st struct {
-		Active *struct {
+		Polling   bool   `json:"polling"`
+		LastError string `json:"last_poll_error"`
+		Active    *struct {
 			ID    string `json:"id"`
 			State string `json:"state"`
 		} `json:"active"`
 	}
-	if json.Unmarshal([]byte(body), &st) != nil || st.Active == nil {
-		return "", ""
+	if json.Unmarshal([]byte(body), &st) != nil || !st.Polling || st.LastError != "" {
+		return "", "", false
 	}
-	return st.Active.ID, st.Active.State
+	if st.Active == nil {
+		return "", "", true
+	}
+	return st.Active.ID, st.Active.State, true
 }
 
 // guardAudioActive 取 airsimd 的音频活动标志。
@@ -178,7 +195,12 @@ test "$(cat /sys/class/android_usb/f_audio/audio_enable 2>/dev/null)" = 1 || exi
 grep -q "state: RUNNING" /proc/asound/card0/pcm4c/sub0/status || exit 1
 grep -q "state: RUNNING" /proc/asound/card0/pcm4p/sub0/status || exit 1
 echo READY`
-	out, err := exec.Command(guardADBBin, "-s", guardADBSerial, "shell", script).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, guardADBBin, "-s", guardADBSerial, "shell", script)
+	cmd.Env = guardEnv()
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return false
 	}
@@ -196,12 +218,18 @@ func guardAcquireRouteLock() func() {
 		}
 		time.Sleep(400 * time.Millisecond)
 	}
-	return func() {} // 拿不到锁也继续：重建本身是刚需
+	return nil // 等待下一轮；不能和 cron 同时重建
 }
 
 func guardRebuildFast() bool {
 	release := guardAcquireRouteLock()
+	if release == nil {
+		return false
+	}
 	defer release()
+	if audio.SessionActive() {
+		return false
+	}
 	if err := guardADB(`sh /tmp/suixinghao-voice/stop-route.sh >/dev/null 2>&1; sleep 0.2; sh /tmp/suixinghao-voice/start-route.sh >/dev/null 2>&1`); err != nil {
 		guardLog("fast rebuild adb: %v", err)
 		return false
@@ -218,12 +246,23 @@ func guardRebuildFast() bool {
 }
 
 func guardRebuildFull() bool {
+	release := guardAcquireRouteLock()
+	if release == nil {
+		return false
+	}
+	defer release()
+	if audio.SessionActive() {
+		return false
+	}
 	if guardRouteReady() {
 		return true
 	}
-	cmd := exec.Command("/bin/bash", "./scripts/module-route.sh", "start")
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/bash", "./scripts/module-route.sh", "start")
+	cmd.WaitDelay = time.Second
 	cmd.Dir = guardNativeDir
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(guardEnv(),
 		"VOICE_WEB_ADB="+guardADBBin,
 		"VOICE_WEB_ADB_SERIAL="+guardADBSerial,
 		"VOICE_WEB_MODULE_USB_DEVICE="+envOr("AIRSIM_MODULE_USB", "/sys/bus/usb/devices/1-1.2"),
@@ -279,7 +318,11 @@ func runGuard() {
 	tick := 0
 	for {
 		tick++
-		id, state := guardVoiceState()
+		id, state, known := guardVoiceState()
+		if !known || dialPreparing.Load() {
+			time.Sleep(250 * time.Millisecond)
+			continue
+		}
 		act := guardAudioActive()
 
 		if id != "" && id != armed {
@@ -317,7 +360,7 @@ func runGuard() {
 
 		// 持续保持预热：响铃阶段的预热会被 App 的早期媒体会话消费掉，
 		// 会话一结束（deferred 解除）立即补一个新的，接听会话才能秒出声。
-		if armed != "" && os.Getenv("AIRSIM_NO_PREWARM") == "" && (state == "active" || state == "ringing" || state == "incoming" ||
+		if !audio.SessionActive() && armed != "" && os.Getenv("AIRSIM_NO_PREWARM") == "" && (state == "active" || state == "ringing" || state == "incoming" ||
 			state == "dialing" || state == "alerting" || state == "held") {
 			if guardPrewarmReady() {
 				if !warm {
@@ -338,7 +381,7 @@ func runGuard() {
 				}
 			}
 			if !uacOnly && tick%3 == 0 {
-				_ = guardADB("echo 1 > /sys/class/android_usb/f_audio/audio_enable")
+				_ = guardADBOnce("echo 1 > /sys/class/android_usb/f_audio/audio_enable")
 			}
 		}
 

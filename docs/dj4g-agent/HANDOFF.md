@@ -1,6 +1,10 @@
+# DJ4G-Agent 维护交接
+
+**2026-12-22　[版本 r49](R49.md)** 已同步通话保护、短信与云端回执、上行缓冲和维护检查。部署前核对[安装指南](INSTALL.md)与[构建指南](BUILD.md)。以下旧版本记录仅供追溯，请勿据此推断当前设备状态。
+
 - 2026-12-21：核对 GitHub 上游并适配：AirSIM v0.9.12（`fa53a1db`，iOS 220 / Android 160；Linux Agent 仍 v0.4.7，module-agent 无变化）只涉及客户端/relay-worker/docs；`airsim-mu300` v0.1.0-r31（`f479d547`）的 R29–R31 多为 U30 专用（6.18 双内核、5V 充电、手动心跳、更新下载），本机不适用、未移植。移植了 iOS 0.9.11+ 直连配对必需的 `registration_proof`（`/pair/v1/claim` 用 HMAC 绑定原始加密注册字节，配单测），并合并豆包 r47（短信重复清理/空槽位修复）；发布 r48。基线 pin/来源/文档同步到 v0.9.12。
-- 2026-12-20：r45 后能发但对方收不到、自测/95516 无回音：warthog618 `smspdu.To` 把本地号码一律按 TON=0x91 国际格式编码且不补 +86 → 网络受理（CMGS OK）但投递不到；r46 改为本地手机号补 86（TOA=0x91）、短号/服务号（95516/10086）用 TOA=0x81，并加单测；测试前应先核对网关所用的 SIM 卡和目标号码。待用户实发验证。
-- 2026-12-20：发短信报「模块代理返回的数据无法识别：未能读取数据，因为数据丢失」：r34 的 PDU 发送把 TPDU 原始二进制直接写串口且不带 SMSC → 模组 +CMS ERROR: 304；r45 改为十六进制 ASCII 完整 PDU（SMSC 由 AT+CSCA? 读取，CMGS 长度=TPDU 不含 SMSC）并复用 sendCMGS；`/api/sms/send` 失败改 HTTP 502（之前 200+error 让 App 解码 SMSSendResult 失败、报错不明）；已用 AT+CMGW 验证 PDU 可被模组接受（未实发短信）。
+- 2026-12-20：r46 修正提交地址。国内手机号补 +86，短号保留本地编码，未验证真实投递。
+- 2026-12-20：r45 修正短信 PDU 的十六进制编码和 SMSC 字段，并返回明确的发送错误。
 - 2026-12-16：接电话双方很卡：App 在 14:29 同时有来电 + 回拨占线（两路 live），模组单 PCM 音频被搅乱（通话前 14s 下行字节忽 0 忽 32KB，另外一路结束后恢复 16.3KB/s 稳定）；r44 防多路：拨号前/预热后实时 CLCC 清槽、多路并存拒绝接听、定向挂断按槽位 CHLD=1x+forceEndTarget、snapshot active 优先已接通；init 补传音频 env。
 - 2026-12-15：r42 回退后日志仍 fast rebuild→prewarm not ready 2.5s；分析录音：r38 唯一真实运营商提示音是“重建路由后再预热”；r43 拨号顺序固定为 stop 旧预热→同步重建路由→新预热→拨号，空闲不再 stop，早媒体等 6s。
 - 2026-12-15：把 guard/voice/early_media 三个文件整体回退到 r34（固件升级前、提示音正常时的实现），仅保留 arecord/aplay 回退；r42 不再自己猜时序。
@@ -11,10 +15,10 @@
 - 2026-12-15：修复早媒体提示音丢失：空闲保持预热、已有预热时不再重建路由、早媒体等待 2.5→4s；r37。
 - 2026-12-15：固件升级丢了 `alsa-utils`，UAC 通话 after-answer 下行 `arecord` 缺失（对方无声）→ ipk 内置 `arecord`/`aplay` 并加 `alsa-lib` 依赖，r35 已修。
 - 2026-12-15：发送长短信改为 PDU 模式 + UDH concat（GSM7 153 字/条、UCS2 67 字/条，接收方合并为一条）；LuCI 输入上限 70→1000 字；`/api/sms/send` 返回实际分片数。
-# 交接说明（HANDOFF）
+## 历史交接记录
 
 > 给接手这个项目的另一个对话/agent 看：先读完本文，再按第 8 节的顺序读代码和验证。
-> 更新日期：2026-12-01 晚
+> 初始记录于 2026-12-01，后续版本以页首链接为准。
 
 ## 0. 一句话
 
@@ -31,7 +35,7 @@
 | 最新 Release（ipk） | https://github.com/404-c/DJ4G-Agent/releases |
 | 本地工作目录 | `~/DJ4G-Agent` |
 | 已归档的旧文档仓库 | https://github.com/404-c/dj4g-agent-archive（只读） |
-| 上游项目（来源声明） | https://github.com/kai-wu-cortex/AirSIM、https://github.com/kai-wu-cortex/airsim-mu300 |
+| 上游项目（来源声明） | [AirSIM](https://github.com/kai-wu-cortex/AirSIM) 与 [MU300 历史来源](../../FORK-NOTICE.md) |
 
 分支 `main`；CI 在每次 push 跑（编译/单测/脚本检查/构建 ipk/校验包结构），打 `v*` tag 自动发版。
 
@@ -46,7 +50,7 @@
 - 证书：`/etc/ssl/acme/<域名>.fullchain.crt|.key`、Relay 证书在 `/etc/acme/<域名>_ecc/`；
 - 配对/推送/Relay 凭据：`/opt/airsim/data/`（`vowlan-clients.json`、`push.json` 等，**不要外传**）。
 
-## 3. 当前状态（2026-12-21 03:07）
+## 3. r48 参考设备历史快照（2026-12-21）
 
 - 设备上通过 opkg 安装了 `dj4g-agent 0.1.2-r48`（二进制 md5 `adf083b5...`），服务 `DJ4G-Agent`（procd）运行中，`/usr/bin/DJ4G-Agent`；
 - 在线更新通道已改为本仓库 404-c/DJ4G-Agent 的 ipk，并在 GitHub API 限流时自动回退 `releases/latest` 302 重定向（不消耗 API 额度）（rpcd `updates`/`update_install` → 本机 7581 管理接口 → detached worker：停服务 → `opkg install --force-reinstall` → 核对版本 → 拉起服务），已在设备上实测 0.1.2-r1→r3→r4→r5（首次签名校验）→r6 在线升级成功；发布签名（Ed25519）与维护页/更新入口均已启用；不再使用上游 airsim-mu300 的 APK/pem 通道；
@@ -89,8 +93,8 @@ ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/push-binary.sh   # 同上，�
 scripts/install-ssh-config.sh                # 手敲 ssh 也复用连接（之后 `ssh dj4g`）
 ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/ssh-shell.sh   # 交互 shell（复用连接）
 make deploy ROUTER=... GEN_CERT_CN=...                 # 空设备完整部署（二进制+助手+init）
-make ipk VERSION=0.1.2-r48                              # 打 ipk
-make release VERSION=0.1.2-r48                          # 打 tag，CI 自动发 Release
+make ipk                                                # 从 VERSION 读取版本
+# 仅在版本、隐私、构建和发布授权均确认后，推送对应的新标签
 make test / make doctor / make clean
 ROUTER=root@192.168.31.1 ROUTER_PASS='***' scripts/audio-quality.sh   # 分析最近一通录音
 ```

@@ -127,7 +127,7 @@ func shouldLogATCommand(command string) bool {
 	upper := strings.ToUpper(strings.TrimSpace(command))
 	for _, prefix := range []string{
 		"AT+CLCC", "AT+CSQ", "AT+CREG?", "AT+CGREG?", "AT+COPS?", "AT+CMGL",
-		"AT+CMGF", "AT+CPMS", "AT+CGSN", "AT+CGMI", "AT+CGMM", "AT+GMR",
+		"AT+CMGR", "AT+CSCA", "AT+CMGF", "AT+CPMS", "AT+CGSN", "AT+CGMI", "AT+CGMM", "AT+GMR",
 		"AT+QCCID", "AT+CIMI", "AT+CNUM", "AT+CPIN?", "AT+QNWINFO",
 	} {
 		if upper == prefix || strings.HasPrefix(upper, prefix) {
@@ -176,7 +176,10 @@ func (m *serialModem) readLoop() {
 }
 
 func (m *serialModem) deliver(line string) {
-	if m.echoing != "" && line == m.echoing {
+	m.rmu.Lock()
+	echo := m.echoing
+	m.rmu.Unlock()
+	if echo != "" && line == echo {
 		return
 	}
 	if isURCLine(line) {
@@ -186,7 +189,7 @@ func (m *serialModem) deliver(line string) {
 			return
 		}
 		if !handleSMSURC(line) {
-			log.Printf("urc: %s", truncate(line, 120))
+			log.Print("modem: unhandled SMS indication")
 		}
 		return
 	}
@@ -220,13 +223,20 @@ func (m *serialModem) cmdLocked(text string, timeout time.Duration) (string, err
 	m.active = true
 	m.echoing = text
 	m.rmu.Unlock()
+	label := text
+	switch {
+	case strings.HasPrefix(text, "ATD"):
+		label = "ATD[hidden]"
+	case strings.HasPrefix(text, "AT+VTS="):
+		label = "AT+VTS=[hidden]"
+	}
 	if _, err := m.f.WriteString(text + "\r"); err != nil {
 		m.rmu.Lock()
 		m.active = false
 		m.rmu.Unlock()
 		m.recordATFailure()
-		debugAddThrottled("at-write:"+text, 10*time.Second, "at", "error",
-			"AT 写入失败: "+text, err.Error(), map[string]string{"cmd": text})
+		debugAddThrottled("at-write:"+label, 10*time.Second, "at", "error",
+			"AT 写入失败: "+label, err.Error(), map[string]string{"cmd": label})
 		return "", err
 	}
 	select {
@@ -236,9 +246,9 @@ func (m *serialModem) cmdLocked(text string, timeout time.Duration) (string, err
 		m.active = false
 		m.rmu.Unlock()
 		m.recordATFailure()
-		debugAddThrottled("at-timeout:"+text, 10*time.Second, "at", "error",
-			"AT 超时: "+text, "", map[string]string{"cmd": text, "timeout": timeout.String()})
-		return "", fmt.Errorf("AT timeout: %s", text)
+		debugAddThrottled("at-timeout:"+label, 10*time.Second, "at", "error",
+			"AT 超时: "+label, "", map[string]string{"cmd": label, "timeout": timeout.String()})
+		return "", fmt.Errorf("AT timeout: %s", label)
 	}
 	m.rmu.Lock()
 	out := strings.Join(m.lines, "\n")
@@ -246,13 +256,13 @@ func (m *serialModem) cmdLocked(text string, timeout time.Duration) (string, err
 	if strings.HasPrefix(out, "ERROR") || strings.Contains(out, "+CME ERROR") || strings.Contains(out, "+CMS ERROR") {
 		// 模组有响应（只是拒绝本条命令）：端口健康，连续失败计数清零。
 		m.recordATSuccess()
-		debugAddThrottled("at-error:"+text, 10*time.Second, "at", "error",
-			"AT 错误: "+text, debugTruncate(out, 2048), map[string]string{"cmd": text})
+		debugAddThrottled("at-error:"+label, 10*time.Second, "at", "error",
+			"AT 错误: "+label, "模组拒绝命令", map[string]string{"cmd": label})
 		return out, fmt.Errorf("AT error: %s", firstLineOf(out))
 	}
 	m.recordATSuccess()
-	if shouldLogATCommand(text) {
-		debugAdd("at", "response", text, debugTruncate(out, 2048), map[string]string{"cmd": text})
+	if label == text && shouldLogATCommand(label) {
+		debugAdd("at", "response", label, debugTruncate(out, 2048), map[string]string{"cmd": label})
 	}
 	return out, nil
 }
@@ -268,12 +278,6 @@ func firstLineOf(s string) string {
 func (m *serialModem) sendCMGS(pdu string, timeout time.Duration) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.rmu.Lock()
-	m.lines = nil
-	m.done = make(chan struct{})
-	m.active = true
-	m.echoing = ""
-	m.rmu.Unlock()
 	// 3GPP 27.005：CMGS 的 <length> 是 TPDU 长度，不含 SMSC 部分
 	// （1 字节 SMSC 长度 + SMSC 内容），否则模组回 +CMS ERROR: 304。
 	total := len(pdu) / 2
@@ -287,6 +291,13 @@ func (m *serialModem) sendCMGS(pdu string, timeout time.Duration) (string, error
 	if cmgsLen <= 0 {
 		return "", fmt.Errorf("bad pdu length")
 	}
+	m.rmu.Lock()
+	m.lines = nil
+	m.done = make(chan struct{})
+	m.active = true
+	m.echoing = ""
+	m.rmu.Unlock()
+	defer func() { m.rmu.Lock(); m.active = false; m.rmu.Unlock() }()
 	if _, err := m.f.WriteString(fmt.Sprintf("AT+CMGS=%d\r", cmgsLen)); err != nil {
 		return "", err
 	}
@@ -295,6 +306,10 @@ func (m *serialModem) sendCMGS(pdu string, timeout time.Duration) (string, error
 	for time.Now().Before(deadline) && !prompted {
 		time.Sleep(20 * time.Millisecond)
 		m.rmu.Lock()
+		if !m.active {
+			m.rmu.Unlock()
+			return "", fmt.Errorf("模组未接受短信提交请求")
+		}
 		for _, ln := range m.lines {
 			if ln == ">" {
 				prompted = true
@@ -326,10 +341,25 @@ func (m *serialModem) sendCMGS(pdu string, timeout time.Duration) (string, error
 	m.rmu.Lock()
 	out := strings.Join(m.lines, "\n")
 	m.rmu.Unlock()
-	if !strings.Contains(out, "OK") {
-		return out, fmt.Errorf("send failed: %s", firstLineOf(out))
+	if !confirmedSMSSubmit(out) {
+		return out, fmt.Errorf("未收到模组短信提交确认，请勿自动重发")
 	}
 	return out, nil
+}
+
+func confirmedSMSSubmit(raw string) bool {
+	lines := strings.Split(strings.TrimSpace(raw), "\n")
+	if strings.TrimSpace(lines[len(lines)-1]) != "OK" {
+		return false
+	}
+	for _, line := range lines[:len(lines)-1] {
+		if n, ok := strings.CutPrefix(strings.TrimSpace(line), "+CMGS:"); ok {
+			n, _, _ = strings.Cut(n, ",")
+			_, err := strconv.ParseUint(strings.TrimSpace(n), 10, 8)
+			return err == nil
+		}
+	}
+	return false
 }
 
 // promptCommand 用于 CMGS：写命令 → 等 ">" → 写 payload → 等 OK/ERROR。
@@ -773,7 +803,7 @@ func runAgent(c agentConfig) {
 	if out, err := atOK("AT+CNMI=2,1,0,0,0", 5*time.Second); err != nil {
 		log.Printf("CNMI set failed: %v (%q)", err, strings.TrimSpace(out))
 	}
-	// 接收用 PDU 模式（能拿 UDH 分片信息做长短信重组）；发送时临时切文本模式。
+	// 接收和发送都使用 PDU 模式，接收时可通过 UDH 重组分片。
 	if out, err := atOK("AT+CMGF=0", 3*time.Second); err != nil {
 		log.Printf("CMGF=0 failed: %v (%q)", err, strings.TrimSpace(out))
 	} else {

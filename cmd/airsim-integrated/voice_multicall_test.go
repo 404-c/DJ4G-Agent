@@ -2,31 +2,10 @@ package main
 
 import "testing"
 
-func TestCallIDIndex(t *testing.T) {
-	cases := []struct {
-		id   string
-		idx  int
-		want bool
-	}{
-		{"mu300-at3-1797402569742-2", 3, true},
-		{"mu300-at12-1797402570284-9", 12, true},
-		{"mu300-at4", 4, true},
-		{"mu300-at0-1-1", 0, false},
-		{"local:abc:1:uuid", 0, false},
-		{"", 0, false},
-	}
-	for _, c := range cases {
-		got, ok := callIDIndex(c.id)
-		if ok != c.want || (ok && got != c.idx) {
-			t.Fatalf("callIDIndex(%q) = %d,%v; want %d,%v", c.id, got, ok, c.idx, c.want)
-		}
-	}
-}
-
 func TestForceEndTargetOnlyEndsTarget(t *testing.T) {
 	book := &callBook{seen: map[string]*liveCall{}}
-	in := &liveCall{ID: "mu300-at3-1797402569742-2", Index: 3, Direction: "incoming", Number: "10000000003", State: "incoming"}
-	out := &liveCall{ID: "mu300-at4-1797402570284-3", Index: 4, Direction: "outgoing", Number: "10000000003", State: "dialing"}
+	in := &liveCall{ID: "mu300-at3-555010142-2", Index: 3, Direction: "incoming", Number: "5550101", State: "incoming"}
+	out := &liveCall{ID: "mu300-at4-555010184-3", Index: 4, Direction: "outgoing", Number: "5550101", State: "dialing"}
 	book.seen[in.id()] = in
 	book.seen[out.id()] = out
 
@@ -55,21 +34,21 @@ func TestForceEndTargetOnlyEndsTarget(t *testing.T) {
 	}
 }
 
-func TestForceEndTargetIndexOnlyMatch(t *testing.T) {
+func TestForceEndTargetRejectsStaleGeneration(t *testing.T) {
 	book := &callBook{seen: map[string]*liveCall{}}
 	in := &liveCall{ID: "mu300-at3-100-1", Index: 3, Direction: "incoming", Number: "1", State: "incoming"}
 	out := &liveCall{ID: "mu300-at4-101-2", Index: 4, Direction: "outgoing", Number: "1", State: "dialing"}
 	book.seen[in.id()] = in
 	book.seen[out.id()] = out
 
-	// App 手里的 id 可能与 book 里的不完全一致（旧槽位/旧序号），按槽位号仍能定向结束。
+	// 上一通电话迟到的挂断，不能命中同一槽位的新通话。
 	book.forceEndTarget("mu300-at4-999-999")
 
 	if _, ok := book.seen[in.id()]; !ok {
 		t.Fatal("slot 3 call must remain after ending slot 4")
 	}
-	if _, ok := book.seen[out.id()]; ok {
-		t.Fatal("slot 4 call must be ended by index match")
+	if _, ok := book.seen[out.id()]; !ok {
+		t.Fatal("slot 4 was reused, stale ID must not end it")
 	}
 }
 

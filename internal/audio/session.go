@@ -20,6 +20,7 @@ const FrameBytes = 320
 
 type Bridge struct {
 	busy            atomic.Bool
+	uplink          atomic.Pointer[uplinkStats]
 	RX              atomic.Uint64
 	TX              atomic.Uint64
 	Silence         atomic.Uint64
@@ -41,6 +42,10 @@ func (b *Bridge) Status() map[string]any {
 		"downlink_gain_db": b.downlinkDB, "uplink_gain_db": b.uplinkDB,
 		"downlink_limited_samples": b.DownlinkLimited.Load(), "uplink_limited_samples": b.UplinkLimited.Load(),
 		"uplink_peak": b.UplinkPeak.Load()}
+	out["uplink_jitter_enabled"] = bufferedUplink()
+	if st := b.uplink.Load(); st != nil {
+		out["last_uplink_session"] = st.snapshot()
+	}
 	if p := currentPacer.Load(); p != nil {
 		out["downlink_pacer"] = p.stats()
 	}
@@ -165,16 +170,8 @@ func run(ctx context.Context, name string, args ...string) error {
 }
 func (b *Bridge) serve(parent context.Context, c net.Conn, r io.Reader, selfTest bool) error {
 	if qdc507Profile() {
-		if err := b.serveQDC507(parent, c, r, selfTest); err != nil {
-			if !selfTest && !errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {
-				b.mu.Lock()
-				b.lastError = "qdc507 pcm fallback: " + err.Error() + "; running silent pcm session"
-				b.mu.Unlock()
-				return b.serveSilence(parent, c, r)
-			}
-			return err
-		}
-		return nil
+		// 同一 TCP 会话只握手一次。硬件失败时让客户端重连，不把静音伪装成可用线路。
+		return b.serveQDC507(parent, c, r, selfTest)
 	}
 	downGain, upGain := b.streamGains()
 	ctx, cancel := context.WithCancel(parent)
@@ -350,6 +347,7 @@ func (b *Bridge) SelfTest(ctx context.Context, duration time.Duration) error {
 	server, client := net.Pipe()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	beforeRX, beforeTX := b.RX.Load(), b.TX.Load()
 	finished := make(chan error, 1)
 	go func() { defer server.Close(); finished <- b.serve(ctx, server, server, true) }()
 	client.SetReadDeadline(time.Now().Add(20 * time.Second))
@@ -390,7 +388,7 @@ func (b *Bridge) SelfTest(ctx context.Context, duration time.Duration) error {
 	client.Close()
 	cancel()
 	<-finished
-	if b.RX.Load() == 0 || b.TX.Load() == 0 {
+	if b.RX.Load() == beforeRX || b.TX.Load() == beforeTX {
 		return errors.New("no bidirectional PCM frames")
 	}
 	return nil
@@ -407,48 +405,6 @@ func writeFull(w io.Writer, p []byte) error {
 		p = p[n:]
 	}
 	return nil
-}
-
-// serveSilence keeps an AirSIM PCM session alive when the QDC507 audio route
-// cannot be established. It answers the handshake exactly like a real backend
-// and paces 320-byte silence frames at 20 ms so the call UI stays connected.
-func (b *Bridge) serveSilence(parent context.Context, c net.Conn, r io.Reader) error {
-	if _, err := io.WriteString(c, "AIRSIMREADY"); err != nil {
-		return err
-	}
-	c.SetDeadline(time.Time{})
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
-	go func() {
-		frame := make([]byte, FrameBytes)
-		for {
-			if _, err := io.ReadFull(r, frame); err != nil {
-				cancel()
-				return
-			}
-			b.Received.Add(1)
-			now := time.Now().UnixNano()
-			lastUplinkAt.Store(now)
-			lastAudioAt.Store(now)
-		}
-	}()
-	silent := make([]byte, FrameBytes)
-	ticker := time.NewTicker(20 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-			c.SetWriteDeadline(time.Now().Add(2 * time.Second))
-			if _, err := c.Write(silent); err != nil {
-				return err
-			}
-			b.Silence.Add(1)
-			b.TX.Add(1)
-			lastAudioAt.Store(time.Now().UnixNano())
-		}
-	}
 }
 
 // SessionActive 报告当前是否有 PCM 会话（含早媒体）占用音频端点。

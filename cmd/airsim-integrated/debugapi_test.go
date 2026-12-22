@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"airsim.local/dj4g/internal/gatewayd"
 )
 
 func newDebugTestServer() *server {
@@ -46,7 +48,7 @@ func TestHandleDebugSnapshotShape(t *testing.T) {
 		t.Fatalf("events = %d, want 1", len(events))
 	}
 	agent := payload["agent"].(map[string]any)
-	if agent["version"] != debugAgentVersion {
+	if agent["version"] != gatewayd.BuildVersion()+"-qdc507+integrated" {
 		t.Fatalf("agent.version = %v", agent["version"])
 	}
 	debug := payload["debug"].(map[string]any)

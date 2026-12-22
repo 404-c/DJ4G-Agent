@@ -191,7 +191,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 		return fmt.Errorf("ws dial %d: %w", code, err)
 	}
 	defer ws.Close()
-	logger.Printf("ws connected %s", u.Redacted())
+	logger.Print("media ws connected")
 	// 媒体 WS 旧实现没有心跳/读写超时：NAT 超时或半开连接时看起来仍在通话，
 	// 实际双向无声且不会恢复。这里加 ping + 读超时，写侧也带 deadline。
 	ws.SetReadDeadline(time.Now().Add(60 * time.Second))
@@ -224,7 +224,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 			if mt == websocket.TextMessage {
 				// App 的接听/拒接/挂断是 WSS 文本控制消息，必须本地执行并回状态，
 				// 否则 App 会一直停在「等待 Android」并超时。
-				handleMediaControl(ws, data, logger)
+				handleMediaControl(ws, data, c, logger)
 				continue
 			}
 			if mt != websocket.BinaryMessage || len(data) == 0 || !mediaLive.Load() {
@@ -714,7 +714,7 @@ func (r *cloudRecorder) finish(logger *log.Logger) {
 }
 
 // handleMediaControl 执行 App 经媒体通道下发的控制动作，并回状态给 App。
-func handleMediaControl(ws *websocket.Conn, data []byte, logger *log.Logger) {
+func handleMediaControl(ws *websocket.Conn, data []byte, session creds, logger *log.Logger) {
 	var ctl struct {
 		Action   string `json:"action"`
 		CallID   string `json:"call_id"`
@@ -734,10 +734,7 @@ func handleMediaControl(ws *websocket.Conn, data []byte, logger *log.Logger) {
 	default:
 		return
 	}
-	callID := ctl.CallID
-	if callID == "" {
-		callID = cmActiveCallID()
-	}
+	callID := sessionControlID(session, ctl.CallID, ctl.CallUUID)
 	failed := false
 	if callID == "" {
 		// relay 会重复投递未 complete 的旧控制命令；没有目标通话时发 ATA/ATH
@@ -825,23 +822,15 @@ func makeToneFrame(index, amplitude int) []byte {
 	return frame
 }
 
-func cmActiveCallID() string {
-	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("http://127.0.0.1:8575/api/calls/status")
-	if err != nil {
+// 旧 WS 的控制消息只属于建立该 WS 的通话，即使消息省略了 ID。
+func sessionControlID(session creds, id, uuid string) string {
+	if session.CallID == "" || session.CallUUID == "" || (uuid != "" && uuid != session.CallUUID) {
 		return ""
 	}
-	defer resp.Body.Close()
-	var st struct {
-		Active *struct {
-			ID string `json:"id"`
-		} `json:"active"`
-	}
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if json.Unmarshal(raw, &st) != nil || st.Active == nil {
+	if id != "" && id != session.CallID && id != "outgoing-"+session.CallUUID {
 		return ""
 	}
-	return st.Active.ID
+	return session.CallID
 }
 
 func cmTruncate(s string, n int) string {

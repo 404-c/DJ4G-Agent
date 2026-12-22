@@ -88,7 +88,7 @@ logread | grep "POST /api/calls/reject"
 ```
 
 - 有 `start ... -> 200 (client-gone)`：App 在命令执行后断开了，但**命令已生效**；
-- 没有 `start`：请求没离开手机。锁屏/蜂窝下 iOS 会在 CallKit 结束后很快挂起 App，App 的网络层来不及发出——这是 App 侧问题，设备端收不到就无从执行（上游 issue #57）。
+- 缺少 `start` 时，检查客户端、所选连接链路和日志覆盖范围。锁屏后的后台执行限制见 [AirSIM #57](https://github.com/kai-wu-cortex/AirSIM/issues/57)。
 
 ## 3. CallKit 报错 2 / 4 / 5
 
@@ -124,9 +124,10 @@ logread | grep "POST /api/calls/reject"
 
 ## 7. 短信
 
-- 收不到：`logread | grep -E "CMGF|CPMS|sms"`，确认模块短信模式与存储；原生目录缺失时走 E5 JSON 收件库回退；
-- 重复：按模块索引去重，确认（ack）后删除模块副本；模块副本已不存在时按内存记录删除；
-- 发送失败：先确认工具形态（stdin vs 位置参数）；未知结果不要换模式重发，避免重复发送。
+- **读取短信中心失败**时，r49 会在提交前停止。先确认当前 SIM 注册状态和模组连接。请勿硬编码其他卡的短信中心。
+- **发送结果未知或长短信只提交了一部分**时，先核对已提交段数和收件情况。重发整条可能导致对方重复收到已经提交的分段。
+- **提示已提交但对方未收到**时，模组的 `+CMGS` 和 `OK` 仅确认提交。仍需核对目标号码、运营商限制和实际收件情况。
+- **手机在输入阶段拒绝某个号码**时，先确认客户端是否已将请求发到网关。DJ4G-Agent 的更新无法改变独立客户端的号码输入规则。
 
 ## 8. 配对失败
 
@@ -142,16 +143,14 @@ logread | grep "POST /api/calls/reject"
 - 若仍超时，看设备端是否出现 `start`：没有就是请求没到（客户端网络栈），有就是设备/代理侧，继续看 `->` 耗时；
 - 长轮询（`/api/calls/events`、`/api/events`）本身会占连接，属正常。
 
-## 10. 升级/回退
+## 10. 升级、回退和维护
 
-```sh
-md5sum /root/DJ4G-Agent            # 确认当前版本
-cp /root/DJ4G-Agent /root/DJ4G-Agent.bak
-# 替换后
-/etc/init.d/DJ4G-Agent restart
-```
+IPK 版本请用 `opkg status dj4g-agent` 核对，使用 `/usr/libexec/airsim-mode status` 查看模式。随行号模式下 DJ4G-Agent 停止、ALSA 看不到 `Baiwang` 可能是预期行为。请勿强行同时启动两个后端。
 
-重启后确认 `/status`、`voice server`、`airsim-tls` 三处日志；历史 revision 会被持久化，不会回退。
+- LuCI 没有提示更新时，核对当前版本与[公开版本](https://github.com/404-c/DJ4G-Agent/releases)。相同版本的本地构建和签名发布包可能有不同摘要。
+- r49 运行中维护检查未返回 HTTP 204 时，请等待通话、短信或音频任务结束，并检查模组状态。不要绕过空闲检查。
+- 仅替换主程序后被恢复，通常是包内完整性守护检测到摘要变化。使用[包升级与回退流程](INSTALL.md)，同时备份配置和配对记录。
+- 上行断续可按 [r49 说明](R49.md)核对帧统计和缓冲选项。先区分对端听到的上行断续与本机听到的下行断续。
 
 ## 11. 已知边界
 

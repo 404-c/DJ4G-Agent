@@ -21,7 +21,7 @@ import (
 
 var (
 	relayOriginMu    sync.Mutex
-	relayUpgradedURL string // 自愈后的 base，例如 https://175.30.218.16:19446
+	relayUpgradedURL string // 自愈后的 base，例如 https://203.0.113.16:19446
 )
 
 func effectiveRelayBase() string {

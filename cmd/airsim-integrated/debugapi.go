@@ -15,11 +15,12 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"airsim.local/dj4g/internal/gatewayd"
 )
 
-// App 只在「Agent 通道」行展示这个字符串；保留 qdc507 前缀避免老客户端
-// 把它当成未知设备，+integrated 标明这是集成版实现（真实版本见发布说明）。
-const debugAgentVersion = "0.1.0-r28-qdc507+integrated"
+// 统一使用构建时注入的网关版本，保留客户端识别的 QDC507 集成版标记。
+var debugAgentVersion = gatewayd.BuildVersion() + "-qdc507+integrated"
 
 var processStartedAt = time.Now()
 
@@ -220,33 +221,33 @@ func debugCallStarted(call *liveCall) {
 	}
 	fields := map[string]string{
 		"call_id":   call.id(),
-		"number":    call.Number,
+		"number":    maskPhone(call.Number),
 		"direction": call.Direction,
 		"state":     call.State,
 	}
-	debugAdd("voice", "event", label+" "+call.Number, "", fields)
+	debugAdd("voice", "event", label+" "+maskPhone(call.Number), "", fields)
 }
 
 func debugCallChanged(call *liveCall, previousState, previousNumber string) {
 	fields := map[string]string{
-		"call_id": call.id(), "number": call.Number,
+		"call_id": call.id(), "number": maskPhone(call.Number),
 		"from": previousState, "to": call.State,
 	}
 	summary := "通话状态 " + previousState + " → " + call.State
 	if call.Number != previousNumber {
-		fields["previous_number"] = previousNumber
-		summary = "通话号码更新 " + call.Number
+		fields["previous_number"] = maskPhone(previousNumber)
+		summary = "通话号码更新 " + maskPhone(call.Number)
 	}
 	debugAdd("voice", "event", summary, "", fields)
 }
 
 func debugCallEnded(call *liveCall) {
 	fields := map[string]string{
-		"call_id": call.id(), "number": call.Number, "direction": call.Direction,
+		"call_id": call.id(), "number": maskPhone(call.Number), "direction": call.Direction,
 		"state": "ended",
 	}
 	if call.State == "incoming" {
 		fields["missed"] = "true"
 	}
-	debugAdd("voice", "event", "通话结束 "+call.Number, "", fields)
+	debugAdd("voice", "event", "通话结束 "+maskPhone(call.Number), "", fields)
 }

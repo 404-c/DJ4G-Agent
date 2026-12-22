@@ -17,7 +17,7 @@ func resetAgentDebug() {
 func TestDebugLogSnapshotAfterAndLimit(t *testing.T) {
 	resetAgentDebug()
 	debugAdd("at", "response", "AT+CPIN?", "OK", map[string]string{"cmd": "AT+CPIN?"})
-	debugAdd("voice", "event", "来电 +8613800000000", "", nil)
+	debugAdd("voice", "event", "来电 +15550101", "", nil)
 	debugAdd("sms", "event", "收到短信 +86****0000", "", nil)
 
 	events, latest, stored := agentDebug.snapshot(0, 2)

@@ -9,7 +9,7 @@
     },
     "plugin-vendor": {
       "file": "plugin-go-vendor.tar.gz",
-      "sha256": "6cfa66c465aa9df3e7f83181dd7ec46d5a0a5ab2fafac66531f560513b547fcb",
+      "sha256": "39b7a500932ed8294c90eb9401604130d3442474bfa8562202523ca3449391de",
       "go_mod_sha256": "731bd85642e6be953c258e27e8a7df253db25e214a65664bd8ba99a74fee0b25",
       "go_sum_sha256": "95068bc545526ad375225209f677a3d6bb3921f7d555a90cfb576124e1bbed21",
       "source": "Exact go.mod/go.sum dependencies; licenses retained in vendor"

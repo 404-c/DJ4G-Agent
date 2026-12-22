@@ -45,6 +45,15 @@ class Preservation(unittest.TestCase):
         (self.root / 'third_party/recovery.lock.json').write_text(json.dumps(lock))
         return p
 
+    def test_published_source_archives_have_neutral_owners(self):
+        lock = json.loads((ROOT / 'third_party/sources.lock.json').read_text())
+        for entry in lock['archives'].values():
+            with tarfile.open(ROOT / 'third_party' / entry['file']) as archive:
+                for member in archive:
+                    self.assertEqual((member.uid, member.gid), (0, 0), member.name)
+                    self.assertIn(member.uname, ('', 'root'), member.name)
+                    self.assertIn(member.gname, ('', 'root'), member.name)
+
     def test_cold_restore_does_not_need_upstream(self):
         p = self.fixture()
         self.assertEqual(vaults.run('capture', self.vault, self.root), 1)

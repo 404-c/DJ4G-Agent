@@ -30,6 +30,9 @@ import (
 // version 由构建注入（-X），源码构建默认 dev。
 var version = "dev"
 
+// BuildVersion returns the version shared by the management and debug APIs.
+func BuildVersion() string { return version }
+
 type daemon struct {
 	adMu          sync.Mutex
 	advertisement *zeroconf.Server

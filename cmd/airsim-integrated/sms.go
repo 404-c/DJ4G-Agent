@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/warthog618/sms/encoding/tpdu"
 )
 
+var smsTarget = regexp.MustCompile(`^\+?[0-9]{3,20}$`)
 var mmsLinkRe = regexp.MustCompile(`https?://[^\x00-\x20"'<>]+`)
 
 // mmsNotifyContent 识别彩信通知（WAP Push / MMS m-notification-ind）。
@@ -73,7 +75,7 @@ func smsPDUAddress(number string) (addr string, toa byte) {
 // 合并成一条显示，而不是收到多条独立短信。
 func encodeSMSSubmit(number, text string) ([]tpdu.TPDU, error) {
 	phone := normalizeDialNumber(number)
-	if phone == "" {
+	if !smsTarget.MatchString(phone) {
 		return nil, fmt.Errorf("invalid number")
 	}
 	if strings.TrimSpace(text) == "" {
@@ -99,21 +101,29 @@ func encodeSMSSubmit(number, text string) ([]tpdu.TPDU, error) {
 	return pdus, nil
 }
 
-var cscaNumberRe = regexp.MustCompile(`\+CSCA:\s*"([^"]+)"`)
+var cscaNumberRe = regexp.MustCompile(`(?m)^\+CSCA:\s*"(\+?[0-9]{1,20})"(?:\s*,\s*([0-9]{1,3}))?\s*$`)
 
-// defaultSMSC 是这张卡最近一次 AT+CSCA? 读到的 SMSC（吉林移动）。
-// 查询失败时回退，避免 PDU 缺 SMSC 字段被模组回 +CMS ERROR: 304。
-const defaultSMSC = "+8613800431500"
+func parseSMSC(out string) string {
+	m := cscaNumberRe.FindStringSubmatch(out)
+	if m == nil {
+		return ""
+	}
+	if m[2] == "145" && !strings.HasPrefix(m[1], "+") {
+		return "+" + m[1]
+	}
+	return m[1]
+}
 
-// smscForSend 读取模组当前 SMSC 地址。PDU 模式必须显式带上 SMSC 字段：
-// 空 SMSC（00）或缺少 SMSC 都曾被模组以 +CMS ERROR: 304 拒绝。
+// SIM 卡可能更换。只重试只读的地址查询，绝不猜测旧卡的短信中心或重发 CMGS。
 func smscForSend() string {
-	if out, err := atOK("AT+CSCA?", 3*time.Second); err == nil {
-		if m := cscaNumberRe.FindStringSubmatch(out); m != nil && strings.TrimSpace(m[1]) != "" {
-			return strings.TrimSpace(m[1])
+	for i := 0; i < 2; i++ {
+		if out, err := atOK("AT+CSCA?", 3*time.Second); err == nil {
+			if n := parseSMSC(out); n != "" {
+				return n
+			}
 		}
 	}
-	return defaultSMSC
+	return ""
 }
 
 // buildSubmitPDU 把 TPDU 二进制与 SMSC 地址合成 CMGS 要发送的十六进制
@@ -150,9 +160,14 @@ func buildSubmitPDU(tpduBytes []byte, smsc string) (string, int, error) {
 	return strings.ToUpper(hex.EncodeToString(full)), len(tpduBytes), nil
 }
 
+var smsSubmitMu sync.Mutex
+
 // sendSMS 通过 PDU 模式发送（GSM7/UCS2 自动选择，长短信带 UDH concat）。
 // 返回发送的短信条数（分片数）。
 func sendSMS(number, text string) (int, error) {
+	// 防止长短信分片交叉发出，也让维护探测识别正在提交的短信。
+	smsSubmitMu.Lock()
+	defer smsSubmitMu.Unlock()
 	pdus, err := encodeSMSSubmit(number, text)
 	if err != nil {
 		return 0, err
@@ -162,6 +177,9 @@ func sendSMS(number, text string) (int, error) {
 		return 0, fmt.Errorf("CMGF: %w", err)
 	}
 	smsc := smscForSend()
+	if smsc == "" {
+		return 0, fmt.Errorf("无法读取当前 SIM 的短信中心，未提交短信")
+	}
 	for i, p := range pdus {
 		b, err := p.MarshalBinary()
 		if err != nil {

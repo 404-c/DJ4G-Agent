@@ -282,11 +282,15 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 		playback := qdc507PlaybackCommand(ctx)
 		playIn, err = playback.StdinPipe()
 		if err != nil {
+			cancel()
+			_ = capture.Wait()
 			return err
 		}
 		playErr = &bytes.Buffer{}
 		playback.Stderr = playErr
 		if err = playback.Start(); err != nil {
+			cancel()
+			_ = capture.Wait()
 			log.Printf("[pcm] playback start: %v", err)
 			return err
 		}
@@ -321,7 +325,16 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 	b.lastError = ""
 	b.mu.Unlock()
 
-	failures := make(chan error, 3)
+	failures := make(chan error, 4)
+	stats := &uplinkStats{buffered: bufferedUplink() && !selfTest}
+	var playout *qdcPlayout
+	if stats.buffered {
+		stats.target = 2
+		playout = &qdcPlayout{stats: stats}
+		go func() { failures <- b.playUplink(ctx, playout, playIn) }()
+	}
+	b.uplink.Store(stats)
+	defer cancel()
 
 	// 下行改为 20ms 匀速输出：模组 UAC 采集是突发式的，直通给 App 会让
 	// App 侧抖动缓冲一紧一松（听感「卡一下」）。pacer 用自适应水位吸收突发。
@@ -361,7 +374,9 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 			}
 			_ = c.SetReadDeadline(time.Time{})
 			b.Received.Add(1)
-			now := time.Now().UnixNano()
+			receivedAt := time.Now()
+			stats.received(receivedAt)
+			now := receivedAt.UnixNano()
 			lastUplinkAt.Store(now)
 			lastAudioAt.Store(now)
 			var peak int64
@@ -387,7 +402,13 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 			}
 			playback := frame
 			b.UplinkLimited.Add(upGain.apply(playback))
-			if _, e := playIn.Write(playback); e != nil {
+			if playout != nil {
+				if playout.push(playback) {
+					b.Dropped.Add(1)
+				}
+				continue
+			}
+			if e := b.writeUplink(playIn, stats, playback, false); e != nil {
 				failures <- e
 				return
 			}
@@ -401,7 +422,7 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 				if ctx.Err() != nil {
 					failures <- ctx.Err()
 				} else {
-					failures <- fmt.Errorf("QDC507 PCM downlink ended: %s", strings.TrimSpace(capErr.String()))
+					failures <- errors.New("QDC507 PCM downlink ended")
 				}
 				return
 			}
