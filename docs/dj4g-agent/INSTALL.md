@@ -30,20 +30,19 @@ df -h /tmp /overlay
 
 从[本仓库的 r50 发布页](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r50)获取 `dj4g-agent_0.1.2-r50_aarch64_cortex-a53.ipk`、`SHA256SUMS` 和 `SHA256SUMS.sig`。路由器能访问 GitHub 时，可直接使用[首页的下载、校验和安装命令](../../README.md#安装-ipk)。
 
-路由器无法访问 GitHub 时，可在电脑下载，并通过可信的管理连接将 IPK 和同版 `SHA256SUMS` 上传至路由器的 `/tmp`。在路由器上执行下列命令，校验失败即停止。
+路由器无法访问 GitHub 时，可在电脑下载，并通过可信的管理连接将已下载的 IPK 上传至路由器的 `/tmp`。在路由器上执行下列命令，校验失败即停止。
 
 ```sh
 (
   set -e
   cd /tmp
   pkg=dj4g-agent_0.1.2-r50_aarch64_cortex-a53.ipk
-  actual=$(sha256sum "$pkg")
-  grep -Fqx "$actual" SHA256SUMS
+  echo "fc02229ada3438e57e61c1c565eab6a57a804248597bc32dd3a58662c8a04ef1  $pkg" | sha256sum -c -
   opkg install "/tmp/$pkg"
 )
 ```
 
-请使用 [r50 的校验清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r50/SHA256SUMS)。手动安装仅比对文件摘要。使用 LuCI 内置更新时，程序还会用[内置公钥](../../internal/gatewayd/signing.go)验证校验清单的签名。离线安装前请确保路由器已具备所有运行依赖。
+上述 SHA-256 来自 [r50 的校验清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r50/SHA256SUMS)。手动安装仅比对文件摘要。使用 LuCI 内置更新时，程序还会用[内置公钥](../../internal/gatewayd/signing.go)验证校验清单的签名。离线安装前请确保路由器已具备所有运行依赖。
 
 安装后刷新 LuCI，打开 **服务 → AirSIM → 设备概览**。确认已选择 AirSIM 模式，再在路由器上检查以下项目。
 
