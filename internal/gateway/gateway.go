@@ -24,23 +24,25 @@ import (
 )
 
 type Gateway struct {
-	mu              sync.Mutex
-	path, id        string
-	keys            []string
-	lastUsed        map[string]int64
-	seen            map[string]int64
-	pcm             bool
-	watchBackend    WatchBackend
-	watchLeases     map[string]*watchLease
-	earlyBackend    EarlyMediaBackend
-	earlyLeases     map[string]*earlyLease
-	earlyStreamDone chan struct{}
-	pcmSessions     sync.WaitGroup
-	closing         bool
-	client          *http.Client
-	events          map[string]uint64
-	lastEvent       string
-	lastEventAt     string
+	mu                sync.Mutex
+	path, id          string
+	keys              []string
+	lastUsed          map[string]int64
+	seen              map[string]int64
+	pcm               bool
+	watchBackend      WatchBackend
+	watchLeases       map[string]*watchLease
+	earlyBackend      EarlyMediaBackend
+	earlyLeases       map[string]*earlyLease
+	earlyStreamDone   chan struct{}
+	earlyStreamOwner  string
+	earlyStreamCancel context.CancelFunc
+	pcmSessions       sync.WaitGroup
+	closing           bool
+	client            *http.Client
+	events            map[string]uint64
+	lastEvent         string
+	lastEventAt       string
 }
 
 func New(path, id string) (*Gateway, error) {
@@ -406,7 +408,16 @@ func (g *Gateway) ServePCM(ctx context.Context, c net.Conn) {
 	// Wait for receive-only teardown before opening duplex on the shared DSP.
 	g.mu.Lock()
 	earlyDone := g.earlyStreamDone
+	// Only an authenticated upgrade by the *same* paired client can
+	// stop its receive-only stream. Cloud and other owners are unaffected.
+	var stopEarly context.CancelFunc
+	if g.earlyStreamOwner == owner && g.hasClientLocked(owner) && !g.closing {
+		stopEarly = g.earlyStreamCancel
+	}
 	g.mu.Unlock()
+	if stopEarly != nil {
+		stopEarly()
+	}
 	if earlyDone != nil {
 		started := time.Now()
 		log.Printf("[pcm] duplex waiting for early media teardown")

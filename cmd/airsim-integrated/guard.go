@@ -269,9 +269,9 @@ func guardRebuildFull() bool {
 		"VOICE_WEB_DATA_DIR="+envOr("AIRSIM_NATIVE_DATA", "/root/suixinghao/data"),
 		"VOICE_WEB_MODULE_ASSETS="+envOr("AIRSIM_MODULE_ASSETS", "/root/suixinghao/native/assets"),
 	)
-	out, err := cmd.CombinedOutput()
+	err := cmd.Run()
 	if err != nil {
-		guardLog("full rebuild: %v: %s", err, guardTail(string(out)))
+		guardLog("full rebuild failed")
 		return false
 	}
 	for i := 0; i < 10; i++ {
@@ -315,9 +315,7 @@ func runGuard() {
 		guardEnsureADB()
 	}
 	armed, warm, rec := "", false, false
-	tick := 0
 	for {
-		tick++
 		id, state, known := guardVoiceState()
 		if !known || dialPreparing.Load() {
 			time.Sleep(250 * time.Millisecond)
@@ -380,9 +378,8 @@ func runGuard() {
 					guardLog("rec-start")
 				}
 			}
-			if !uacOnly && tick%3 == 0 {
-				_ = guardADBOnce("echo 1 > /sys/class/android_usb/f_audio/audio_enable")
-			}
+			// Never rewrite f_audio while PCM is flowing. The route is
+			// initialized before taking the endpoints, under the route lock.
 		}
 
 		if id == "" {

@@ -43,6 +43,10 @@ func (b *Bridge) Status() map[string]any {
 		"downlink_limited_samples": b.DownlinkLimited.Load(), "uplink_limited_samples": b.UplinkLimited.Load(),
 		"uplink_peak": b.UplinkPeak.Load()}
 	out["uplink_jitter_enabled"] = bufferedUplink()
+	out["downlink_pacer_enabled"] = pacerEnabled()
+	if pacerEnabled() {
+		out["pacer_target_frames"] = pacerTarget()
+	}
 	if st := b.uplink.Load(); st != nil {
 		out["last_uplink_session"] = st.snapshot()
 	}
@@ -360,6 +364,8 @@ func (b *Bridge) SelfTest(ctx context.Context, duration time.Duration) error {
 	}
 	client.SetDeadline(time.Time{})
 	go func() {
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
 		var frame [FrameBytes]byte
 		for {
 			if e := writeFull(client, frame[:]); e != nil {
@@ -368,7 +374,7 @@ func (b *Bridge) SelfTest(ctx context.Context, duration time.Duration) error {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(20 * time.Millisecond):
+			case <-ticker.C:
 			}
 		}
 	}()
@@ -388,6 +394,12 @@ func (b *Bridge) SelfTest(ctx context.Context, duration time.Duration) error {
 	client.Close()
 	cancel()
 	<-finished
+	if qdc507Profile() {
+		st := b.uplink.Load()
+		if st == nil || st.snapshot()["capture_frames"].(int64) == 0 {
+			return errors.New("no actual PCM capture")
+		}
+	}
 	if b.RX.Load() == beforeRX || b.TX.Load() == beforeTX {
 		return errors.New("no bidirectional PCM frames")
 	}

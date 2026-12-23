@@ -7,12 +7,8 @@ package audio
 // 给 App」，于是 App 收到的帧节奏是一紧一松的。App 侧抖动缓冲要独立吸收这种
 // 冲击，缓冲一空就听成「卡一下」。
 //
-// 这里把下行改成固定 20ms 节奏输出，用自适应水位吸收突发：
-//   - 起步攒 target 帧（默认 3 帧 ≈ 60ms）再开闸，相当于给 App 前置一个
-//     60ms 的弹性池；
-//   - 队列积压超过 target+3 时丢掉最旧一帧追平，避免延迟越攒越大；
-//   - 队列空了就重复上一帧并按 0.7 衰减，再接静音，避免断崖式跳变
-//     （直接补零在听感上就是一记「咔」）。
+// 下行按 20ms 送出。允许正常突发，积压时优先移除静音。
+// 短缺时最多衔接两帧周期性语音，其他声音只衰减一帧，收到新帧后从头计数。
 //
 // 默认关闭：用户要求通话零额外延迟，下行透明转发（0 帧缓冲）。
 // 网络抖动明显时再显式开启：
@@ -23,7 +19,6 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
-	"log"
 	"os"
 	"strconv"
 	"sync"
@@ -33,15 +28,24 @@ import (
 
 const (
 	pacerDefaultTarget = 3
-	pacerMaxDepth      = 40 // 1 秒，超过说明上游在狂灌，直接丢最旧
+	pacerExtraDepth    = 8 // Only eight additional 20ms frames beyond target.
 )
 
 type downlinkPacer struct {
-	mu      sync.Mutex
-	ring    [][]byte
-	target  int
-	last    []byte
-	hasLast bool
+	mu               sync.Mutex
+	ring             [][]byte
+	target           int
+	last             []byte
+	hasLast          bool
+	missing          int
+	join             bool
+	tail             int16
+	sinceDrop        int
+	ready            chan struct{}
+	readyOnce        sync.Once
+	trace            *uplinkStats
+	concealed        atomic.Uint64
+	syntheticSilence atomic.Uint64
 
 	pushed   atomic.Uint64
 	sent     atomic.Uint64
@@ -60,14 +64,17 @@ func pacerEnabled() bool {
 	return false
 }
 
-func newDownlinkPacer() *downlinkPacer {
+func pacerTarget() int {
 	target := pacerDefaultTarget
 	if v := os.Getenv("AIRSIM_PACER_TARGET"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 20 {
 			target = n
 		}
 	}
-	return &downlinkPacer{target: target}
+	return target
+}
+func newDownlinkPacer() *downlinkPacer {
+	return &downlinkPacer{target: pacerTarget(), ready: make(chan struct{}), sinceDrop: 10}
 }
 
 func (p *downlinkPacer) depth() int {
@@ -80,100 +87,155 @@ func (p *downlinkPacer) depth() int {
 func (p *downlinkPacer) push(frame []byte) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.ring) >= pacerMaxDepth {
-		// 上游灌得太猛：丢最旧，保证延迟不无界增长。
-		p.ring = p.ring[1:]
-		p.dropped.Add(1)
+	if len(p.ring) >= p.target+pacerExtraDepth {
+		p.drop(0)
 	}
 	p.ring = append(p.ring, frame)
+	if len(p.ring) >= p.target && p.ready != nil {
+		p.readyOnce.Do(func() { close(p.ready) })
+	}
 	p.pushed.Add(1)
 	if d := len(p.ring); int64(d) > p.depthMax.Load() {
 		p.depthMax.Store(int64(d))
 	}
 }
 
-// pop 取出下一帧；队列空时返回重复帧（衰减）或静音。
+// Suppress a discontinuity at a splice without smoothing normal speech.
+// 16 samples at 8kHz cover 2ms. Convex interpolation cannot clip.
+func smoothJoin(frame []byte, tail int16) {
+	if len(frame) < 32 {
+		return
+	}
+	first := int32(int16(binary.LittleEndian.Uint16(frame)))
+	if diff := first - int32(tail); diff < 128 && diff > -128 {
+		return
+	}
+	for i := 0; i < 16; i++ {
+		v := int32(int16(binary.LittleEndian.Uint16(frame[2*i:])))
+		v = (int32(tail)*int32(15-i) + v*int32(i+1)) / 16
+		binary.LittleEndian.PutUint16(frame[2*i:], uint16(int16(v)))
+	}
+}
+
+func (p *downlinkPacer) record(kind string, value int64) {
+	if p.trace == nil {
+		return
+	}
+	p.trace.mu.Lock()
+	p.trace.eventLocked(time.Now(), kind, value)
+	p.trace.mu.Unlock()
+}
+
+func (p *downlinkPacer) drop(index int) {
+	copy(p.ring[index:], p.ring[index+1:])
+	p.ring[len(p.ring)-1] = nil
+	p.ring = p.ring[:len(p.ring)-1]
+	p.record("downlink_drop", int64(p.dropped.Add(1)))
+	if index == 0 {
+		p.join = true
+	}
+	p.sinceDrop = 0
+}
+
 func (p *downlinkPacer) pop() []byte {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-
 	p.depthSum.Add(int64(len(p.ring)))
 	p.depthN.Add(1)
-
 	if len(p.ring) > 0 {
 		frame := p.ring[0]
+		p.ring[0] = nil
 		p.ring = p.ring[1:]
+		if p.missing > 0 || p.join {
+			smoothJoin(frame, p.tail)
+		}
+		p.missing = 0
+		p.join = false
 		p.last = frame
 		p.hasLast = true
-		// 水位偏高：多丢一帧追平，把积压延迟吃掉。
+		p.tail = int16(binary.LittleEndian.Uint16(frame[len(frame)-2:]))
+		p.sinceDrop++
 		if len(p.ring) > p.target+3 {
-			p.ring = p.ring[1:]
-			p.dropped.Add(1)
+			// Never cut alternate syllables after a large burst. Rate-limit
+			// speech cuts and prefer an actual gap over dropping speech.
+			slot := -1
+			for i, f := range p.ring {
+				if quietPCM(f) {
+					slot = i
+					break
+				}
+			}
+			if slot >= 0 {
+				p.drop(slot)
+			} else if p.sinceDrop >= 10 {
+				p.drop(0)
+			}
 		}
 		return frame
 	}
-
 	p.repeats.Add(1)
-	if !p.hasLast || len(p.last) == 0 {
-		return make([]byte, FrameBytes)
-	}
-	// 重复上一帧，10 帧内线性衰减到零，听感上像自然收尾而不是断崖。
-	decay := p.repeats.Load()
-	factor := int64(1)
-	if decay < 4 {
-		factor = int64(70)
-	} else if decay < 8 {
-		factor = int64(35)
-	} else {
-		factor = 0
-	}
-	out := make([]byte, len(p.last))
-	if factor > 0 {
-		for i := 0; i+1 < len(p.last); i += 2 {
-			v := int64(int16(binary.LittleEndian.Uint16(p.last[i:])))
-			v = v * factor / 100
+	p.missing++
+	out := make([]byte, FrameBytes)
+	if voicedGap(out, p.last, p.missing) {
+		if p.missing == 1 {
+			p.record("downlink_gap", int64(p.repeats.Load()))
+		}
+		p.concealed.Add(1)
+	} else if p.missing == 1 && p.hasLast && len(p.last) == FrameBytes {
+		p.record("downlink_gap", int64(p.repeats.Load()))
+		p.concealed.Add(1)
+		for i := 0; i < FrameBytes; i += 2 {
+			v := int32(int16(binary.LittleEndian.Uint16(p.last[i:])))
+			v = v * int32(FrameBytes-2-i) * 3 / (4 * FrameBytes)
 			binary.LittleEndian.PutUint16(out[i:], uint16(int16(v)))
 		}
+		smoothJoin(out, p.tail)
+	} else {
+		p.syntheticSilence.Add(1)
 	}
+	p.tail = int16(binary.LittleEndian.Uint16(out[FrameBytes-2:]))
 	return out
 }
 
-// run 以 20ms 节奏把队列里的帧写给 App。
-func (p *downlinkPacer) run(ctx context.Context, dst io.Writer, onWrite func()) {
-	// 起步先攒够 target 帧，最多等 200ms：媒体还没建好时不要空转补零。
-	start := time.Now()
-	for time.Since(start) < 200*time.Millisecond {
-		if p.depth() >= p.target {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(5 * time.Millisecond):
+func (p *downlinkPacer) run(ctx context.Context, dst io.Writer, onWrite func([]byte)) error {
+	// Send the first frame as soon as the target is reached. Do not count
+	// generated silence before the first real capture as a working device.
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-p.ready:
+	case <-time.After(200 * time.Millisecond):
+		for p.depth() == 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(10 * time.Millisecond):
+			}
 		}
 	}
-
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	type deadlineSetter interface{ SetWriteDeadline(time.Time) error }
 	setter, _ := dst.(deadlineSetter)
-
 	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		frame := p.pop()
+		if setter != nil {
+			_ = setter.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		}
+		if err := writeFull(dst, frame); err != nil {
+			return err
+		}
+		p.sent.Add(1)
+		if onWrite != nil {
+			onWrite(frame)
+		}
 		select {
 		case <-ctx.Done():
-			return
+			return ctx.Err()
 		case <-ticker.C:
-			frame := p.pop()
-			if setter != nil {
-				_ = setter.SetWriteDeadline(time.Now().Add(2 * time.Second))
-			}
-			if err := writeFull(dst, frame); err != nil {
-				return
-			}
-			p.sent.Add(1)
-			if onWrite != nil {
-				onWrite()
-			}
 		}
 	}
 }
@@ -196,19 +258,9 @@ func (p *downlinkPacer) stats() map[string]any {
 		"sent":      p.sent.Load(),
 		"dropped":   p.dropped.Load(),
 		"repeated":  p.repeats.Load(),
+		"concealed": p.concealed.Load(), "silence": p.syntheticSilence.Load(),
 	}
 }
 
 // currentPacer 供 Status 观测当前会话的缓冲状态（无会话时为 nil）。
 var currentPacer atomic.Pointer[downlinkPacer]
-
-func startDownlinkPacer(ctx context.Context, dst io.Writer, onWrite func()) *downlinkPacer {
-	p := newDownlinkPacer()
-	currentPacer.Store(p)
-	go func() {
-		defer currentPacer.CompareAndSwap(p, nil)
-		p.run(ctx, dst, onWrite)
-	}()
-	log.Printf("[pcm] downlink pacer enabled (target=%d frames)", p.target)
-	return p
-}

@@ -159,7 +159,7 @@ func fileExists(path string) bool {
 // relayEnabled 自动决定是否启动云端 Relay：显式关闭优先；没有证书不启动；
 // 只有存在推送注册/relay 配置（push.json、relay-upstream 或 AIRSIM_RELAY_UPSTREAM）才启动。
 func relayEnabled() bool {
-	if os.Getenv("AIRSIM_RELAY_DISABLE") == "1" {
+	if os.Getenv("AIRSIM_RELAY_DISABLE") == "1" || relayBaseURL() == "" {
 		return false
 	}
 	if certFile == "" || keyFile == "" {

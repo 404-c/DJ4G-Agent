@@ -38,7 +38,9 @@ func (s *server) handleDebug(w http.ResponseWriter, r *http.Request) {
 	for i := range history {
 		switch history[i].State {
 		case "active", "dialing", "ringing", "incoming", "held", "waiting":
-			active = history[i]
+			item := history[i]
+			item.Number = ""
+			active = item
 		}
 		if active != nil {
 			break
@@ -112,19 +114,8 @@ func atLastSuccessValue(value time.Time) any {
 // modemDebugPayload 只使用已缓存/已配置的数据，不在调试读取路径里发起 AT。
 func modemDebugPayload(info devInfo) map[string]any {
 	payload := map[string]any{}
-	if info.imei != "" {
-		payload["imei"] = info.imei
-		payload["sim_inserted"] = info.simInserted
-	}
-	if info.firmware != "" {
-		payload["firmware"] = info.firmware
-	}
-	if info.iccid != "" {
-		payload["iccid"] = info.iccid
-	}
-	if info.imsi != "" {
-		payload["imsi"] = info.imsi
-	}
+	payload["sim_inserted"] = info.simInserted
+	payload["sim_state"] = info.simState
 	if info.networkMode != "" {
 		payload["network_mode"] = info.networkMode
 	}

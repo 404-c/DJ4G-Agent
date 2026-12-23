@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -175,6 +176,22 @@ func qdc507HasCall(status []byte) (bool, error) {
 	return len(active) > 0 && !bytes.Equal(active, []byte("null")), nil
 }
 
+// The self-test never initiates a route or call. Consult the running
+// Agent through its explicit, non-cached idle check before using the PCM.
+func qdc507TestIdle(ctx context.Context) bool {
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://127.0.0.1:8575/maintenance/idle", nil)
+	if err != nil {
+		return false
+	}
+	client := &http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusNoContent
+}
+
 func qdc507CheckCall(selfTest bool) error {
 	client := &http.Client{Timeout: 4 * time.Second}
 	resp, err := client.Get(qdc507StatusURL)
@@ -207,6 +224,9 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 	defer cancel()
 	if err := CheckTools(); err != nil {
 		return err
+	}
+	if selfTest && !qdc507TestIdle(ctx) {
+		return errors.New("idle state not confirmed")
 	}
 	if !selfTest {
 		if err := qdc507CheckCall(false); err != nil {
@@ -309,7 +329,10 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 	log.Printf("[pcm] downlink attenuation %s dB", downGainDB)
 	// 上行增益（LuCI「音量」里的 0~12 dB）在 QDC507 路径之前没有应用，
 	// 导致调大上行对通话无效；这里补上和其它音频后端一致的处理。
-	_, upGain := b.streamGains()
+	b.mu.Lock()
+	upGain := newPCMGain(b.uplinkDB, 8000)
+	downUserGain := newPCMGain(b.downlinkDB, 8000)
+	b.mu.Unlock()
 
 	last := atomic.Int64{}
 	last.Store(time.Now().UnixNano())
@@ -325,26 +348,31 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 	b.lastError = ""
 	b.mu.Unlock()
 
-	failures := make(chan error, 4)
-	stats := &uplinkStats{buffered: bufferedUplink() && !selfTest}
+	failures := make(chan error, 6)
+	stats := &uplinkStats{buffered: bufferedUplink(), started: time.Now(), warmed: warmed}
+	var workers sync.WaitGroup
 	var playout *qdcPlayout
+	var pacer *downlinkPacer
+	defer func() {
+		cancel()
+		_ = c.Close()
+		_ = captureOut.Close()
+		_ = playIn.Close()
+		workers.Wait()
+		if pacer != nil {
+			currentPacer.CompareAndSwap(pacer, nil)
+			result := pacer.stats()
+			stats.mu.Lock()
+			stats.paced = result
+			stats.mu.Unlock()
+		}
+	}()
 	if stats.buffered {
 		stats.target = 2
-		playout = &qdcPlayout{stats: stats}
-		go func() { failures <- b.playUplink(ctx, playout, playIn) }()
+		playout = &qdcPlayout{stats: stats, ready: make(chan struct{})}
+		workers.Go(func() { failures <- b.playUplink(ctx, playout, playIn) })
 	}
 	b.uplink.Store(stats)
-	defer cancel()
-
-	// 下行改为 20ms 匀速输出：模组 UAC 采集是突发式的，直通给 App 会让
-	// App 侧抖动缓冲一紧一松（听感「卡一下」）。pacer 用自适应水位吸收突发。
-	// 默认透明转发；AIRSIM_DOWNLINK_PACER=1 可开启（增加约 60ms 缓冲）。
-	var pacer *downlinkPacer
-	if pacerEnabled() {
-		pacer = startDownlinkPacer(ctx, c, func() {
-			lastAudioAt.Store(time.Now().UnixNano())
-		})
-	}
 
 	// 上行 AEC：用刚发下去的下行作为参考，消掉手机外放漏回模组的回声。
 	var (
@@ -352,7 +380,7 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 		refs  *refRing
 		aecAt int
 	)
-	if aecEnabled() {
+	if !selfTest && aecEnabled() {
 		aec = newEchoCanceller(aecTaps())
 		refs = newRefRing(aecRefDepth)
 		aecAt = aecDelayFrames()
@@ -361,7 +389,38 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 		log.Printf("[pcm] uplink AEC enabled (taps=%d delay=%d frames)", aec.taps, aecAt)
 	}
 
-	go func() {
+	// Count only writes accepted by the client. AEC must reference the
+	// actual transmitted frame, including any concealment or trimming.
+	onSent := func(frame []byte) {
+		b.TX.Add(1)
+		if refs != nil {
+			refs.push(frame)
+		}
+	}
+	if pacerEnabled() {
+		pacer = newDownlinkPacer()
+		pacer.trace = stats
+		currentPacer.Store(pacer)
+		workers.Go(func() { failures <- pacer.run(ctx, c, onSent) })
+	}
+	if selfTest {
+		workers.Go(func() {
+			tick := time.NewTicker(400 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+					if !qdc507TestIdle(ctx) {
+						failures <- errors.New("audio self-test interrupted: device busy")
+						return
+					}
+				}
+			}
+		})
+	}
+	workers.Go(func() {
 		for {
 			frame := make([]byte, FrameBytes)
 			// 上行空闲看门狗：App 断连（蜂窝掉线/被杀）时 TCP 可能没有 FIN，
@@ -413,9 +472,9 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 				return
 			}
 		}
-	}()
+	})
 
-	go func() {
+	workers.Go(func() {
 		for {
 			frame := make([]byte, FrameBytes)
 			if _, e := io.ReadFull(reader, frame); e != nil {
@@ -427,16 +486,13 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 				return
 			}
 			applyDownlinkAttenuation(frame, downGain)
+			b.DownlinkLimited.Add(downUserGain.apply(frame))
 			b.DownlinkLimited.Add(limitDownlink(frame))
-			last.Store(time.Now().UnixNano())
-			lastAudioAt.Store(time.Now().UnixNano())
-			if refs != nil {
-				// 保留实际播放出去的下行，作为 AEC 的参考信号。
-				refs.push(frame)
-			}
+			now := time.Now()
+			stats.capturedAt(now)
+			last.Store(now.UnixNano())
+			lastAudioAt.Store(now.UnixNano())
 			if pacer != nil {
-				// 交给 pacer 按 20ms 节奏发出；这里只负责收帧和统计。
-				b.TX.Add(1)
 				pacer.push(frame)
 				continue
 			}
@@ -445,13 +501,13 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 				failures <- e
 				return
 			}
-			b.TX.Add(1)
+			onSent(frame)
 		}
-	}()
+	})
 
 	// The bridge paces the downlink itself; this watchdog only catches a dead
 	// child process.
-	go func() {
+	workers.Go(func() {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
 		for {
@@ -465,7 +521,7 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 				}
 			}
 		}
-	}()
+	})
 
 	select {
 	case <-ctx.Done():
@@ -503,16 +559,21 @@ func qdc507ADBPresent() error {
 // 把会话的采集设备重置掉（表现为接通瞬间 session closed、整通没声音）。
 // 最多等 2 秒拿预热；拿不到再走原来的探测/自启动路径。
 func takePrewarmWithWait(selfTest bool) (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.Buffer, func(), bool) {
+	if selfTest {
+		return nil, nil, nil, nil, nil, false
+	}
 	out, in, ce, pe, cl, ok := TakeQDC507Prewarm()
 	if ok {
 		log.Printf("[pcm] prewarm found immediately")
 		return out, in, ce, pe, cl, ok
 	}
-	if selfTest {
-		return out, in, ce, pe, cl, ok
+	// A running duplex session prevents any new prewarm from starting.
+	// Wait only for an existing attempt, never sleep 2s on a cold call.
+	if warming.Load() == 0 {
+		return out, in, ce, pe, cl, false
 	}
-	log.Printf("[pcm] prewarm not ready, waiting up to 2s")
-	deadline := time.Now().Add(2 * time.Second)
+	log.Printf("[pcm] prewarm in progress")
+	deadline := time.Now().Add(300 * time.Millisecond)
 	attempts := 0
 	for time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)

@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('../packaging/openwrt/root/www/luci-static/resources/view/airsim/sms.js',import.meta.url),'utf8');
 const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve()};
-async function setup(phoneReply) {
+async function setup(phoneReply, customList) {
  const elements=[],requests=[];let poll;
- const replies={sms_status:async()=>phoneReply||({available:true,source:'native',state:'ready',last_success_at:1}),sms_list:async()=>({total:1,unread:1,page:1,pages:1,msgs:[{id:'000001',dir:'mt',status:'unread',peer:'fixture',preview:'<script>fixture</script>'}]}),sms_show:async()=>({ok:1,text:'id: 000001\n---\n<script>full fixture</script>'}),sms_job:async()=>({none:1}),sms_send:async()=>({ok:1,started:1})};
+ const replies={sms_status:async()=>phoneReply||({available:true,source:'native',state:'ready',last_success_at:1}),sms_list:async()=>customList||({total:1,unread:1,page:1,pages:1,msgs:[{id:'000001',dir:'mt',status:'unread',peer:'fixture',preview:'<script>fixture</script>'}]}),sms_show:async()=>({ok:1,text:'id: 000001\n---\n<script>full fixture</script>'}),sms_job:async()=>({none:1}),sms_send:async()=>({ok:1,started:1})};
  function E(tag,attrs={},children=[]) {
   const node={tag,attrs,children:[],value:attrs.value??'',disabled:false,hidden:!!attrs.hidden,className:attrs.class??'',focus(){},appendChild(c){this.children.push(c)},replaceChildren(...c){this.children=c}};
   let content='';Object.defineProperty(node,'textContent',{get(){return content||this.children.map(x=>typeof x==='string'?x:x.textContent).join('')},set(v){content=String(v);this.children=[]}});
@@ -94,4 +94,42 @@ test('phone status permission is read-only and arbitrary error text is not rende
  const t=await setup({available:true,source:'<script>private</script>',state:'error',last_poll_error:'secret fixture'});
  assert.ok(!t.root.textContent.includes('secret fixture'));
  assert.ok(!t.root.textContent.includes('<script>private</script>'));
+});
+
+test('integrated synchronous SMS requires an explicit receipt and never resends',async()=>{
+ for (const [receipt,hint,locked] of [
+  [{ok:true,sent:true,segments:1},'已确认提交 1 段',false],
+  [{sent:false,uncertain:true,segments:2},'请勿整条重发',true],
+  [{sent:false,uncertain:true,segments:0},'未获确认',true],
+  [{ok:true},'未获确认',true],
+  [{sent:false,uncertain:false,segments:0},'未提交',false]
+ ]) {
+ const t=await setup(); t.compose('10086','fixture'); t.replies.sms_send=async()=>receipt;
+ t.button('发送短信').attrs.click();await t.button('确认发送').attrs.click();await t.poll();await t.poll();
+ assert.ok(t.root.textContent.includes(hint));assert.equal(t.sends().length,1);
+ assert.equal(t.body.value,receipt.sent?'':'fixture');assert.equal(t.body.disabled,locked);
+ }
+});
+
+test('clear uses the full count and revision, reports a stale confirmation, never retries',async()=>{
+ const list={total:23,unread:0,page:1,pages:2,revision:'b'.repeat(32),msgs:[{id:'c'.repeat(32),dir:'mi',peer:'fixture',preview:'test'}]};
+ const t=await setup(null,list);
+ let prompt='';
+ const old=globalThis.window;
+ try {
+  globalThis.window={confirm(text){prompt=text;return true;}};
+  const clear=t.button('清空全部短信');
+  t.replies.sms_delete_all=async()=>({error:'列表有变化'});
+  await clear.attrs.click();
+  await clear.attrs.click();
+  const calls=t.requests.filter(x=>x.method==='sms_delete_all');
+  assert.match(prompt,/共 23 条/);
+  assert.equal(calls.length,1);
+  assert.deepEqual(calls[0].args,[list.revision]);
+  assert.match(t.root.textContent,/未确认清空/);
+ } finally {if(old===undefined)delete globalThis.window;else globalThis.window=old;}
+});
+test('old inbox without a snapshot cannot be cleared accidentally',async()=>{
+ const t=await setup();
+ assert.equal(t.button('清空全部短信'),undefined);
 });

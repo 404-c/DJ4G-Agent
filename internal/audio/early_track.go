@@ -36,9 +36,7 @@ func (t *trackedEarly) Read(p []byte) (int, error) { return t.inner.Read(p) }
 
 func (t *trackedEarly) Close() error {
 	t.once.Do(func() {
-		if earlyCurrent.Load() == t {
-			earlyCurrent.Store(nil)
-		}
+		earlyCurrent.CompareAndSwap(t, nil)
 		t.err = t.inner.Close()
 	})
 	return t.err

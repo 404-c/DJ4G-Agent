@@ -1,0 +1,140 @@
+"""Exercise the exact shell functions with isolated state and fake services."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+root=Path(__file__).resolve().parents[1]
+rpcdir=root/'packaging/openwrt/root/usr/libexec'
+mode=(rpcdir/'airsim-mode').read_text().split('\ncase "'+chr(36)+'{1:-status}"')[0]
+watch=(root/'deploy/device/airsim-watchdog.sh').read_text().rsplit('\nmain_watchdog',1)[0]
+rpc=(rpcdir/'rpcd/airsim').read_text().split('\ncase "$1" in\nlist)')[0]
+rpc=rpc[rpc.index('ADMIN='):].replace('JQ=/usr/bin/jq','JQ=jq')
+
+class DeviceGuards(unittest.TestCase):
+ def shell(self,code,stdin=''):
+  with tempfile.TemporaryDirectory() as work:
+   p=Path(work)
+   # Portable flock substitute for macOS. Operates on the same inherited fd.
+   (p/'flock').write_text("""#!/usr/bin/env python3
+import sys, fcntl
+try: fcntl.flock(int(sys.argv[-1]),fcntl.LOCK_NB | (fcntl.LOCK_SH if '-s' in sys.argv else fcntl.LOCK_EX))
+except BlockingIOError: sys.exit(1)
+""")
+   (p/'flock').chmod(0o755)
+   env=dict(os.environ,PATH=work+':'+os.environ['PATH'])
+   c=subprocess.run(['sh','-c',code],cwd=p,env=env,text=True,input=stdin,timeout=12,capture_output=True)
+   self.assertEqual(c.returncode,0,c.stdout+c.stderr)
+   return c.stdout.strip()
+
+ def test_modes(self):
+  fixture=mode+"""
+MODE_FILE=$PWD/selected
+MODE_LOCK=$PWD/mode.lock
+SERVICE_LOCK=$PWD/service.lock
+AGENT_INIT=/bin/sh
+log(){ :; }
+vendor_available(){ return 0; }
+current_mode(){ cat actual; }
+agent_idle(){ [ "$busy" = no ]; }
+vendor_idle(){ [ "$busy" = no ]; }
+agent_ok(){ return 0; }
+vendor_ok(){ [ "$auth" = yes ]; }
+switch_to_airsim(){ echo restored >>events; echo airsim >actual; }
+switch_to_suixinghao(){ echo changed >>events; echo suixinghao >actual; vendor_ok; }
+echo airsim >actual
+echo airsim >selected
+busy=yes auth=yes
+"""
+  self.shell(fixture+"""
+set_mode suixinghao
+[ $? = 76 ] && [ ! -e events ] && [ "$(cat selected)" = airsim ]
+""")
+  self.shell(fixture+"""
+busy=no auth=no
+set_mode suixinghao
+[ $? = 79 ] && [ "$(cat actual)" = airsim ] && [ "$(cat selected)" = airsim ] && [ "$(tail -1 events)" = restored ]
+""")
+  self.shell(fixture+"""
+busy=no
+set_mode suixinghao || exit 1
+[ "$(cat selected)" = suixinghao ] || exit 2
+busy=yes
+set_mode airsim
+[ $? = 76 ] && [ "$(cat actual)" = suixinghao ]
+""")
+  self.shell(fixture+"""
+busy=no
+exec 6>"$MODE_LOCK"
+flock -n -x 6 || exit 18
+set_mode suixinghao
+[ $? = 75 ] && [ ! -e events ]
+""")
+
+ def test_idle_only_204(self):
+  self.shell(mode+"""
+current_mode(){ echo airsim; }
+curl(){ echo "$code"; }
+for code in 000 200 302 409 500; do if agent_idle; then exit 32; fi; done
+code=204
+agent_idle
+""")
+
+ def test_watchdog_budget(self):
+  self.shell(watch+"""
+set -e
+STATE=$PWD/state
+now=900
+load_state
+observe offline; observe offline
+if take_attempt;then exit 1;fi
+observe hold
+observe offline; observe offline; observe offline; take_attempt
+[ "$after" = 1500 ]
+save_state
+load_state
+observe service; observe service; observe service
+if take_attempt;then exit 2;fi
+now=1500; take_attempt
+[ "$after" = 3300 ]
+observe healthy; observe offline; observe offline; observe offline
+now=3400; take_attempt
+[ "$attempts" = 3 ]
+now=999999; observe offline; observe offline; observe offline
+if take_attempt; then exit 3;fi
+observe healthy; observe healthy; observe healthy
+[ "$attempts" = 0 ] && [ "$streak" = 0 ]
+""")
+ def test_registration(self):
+  self.shell(watch+"""
+curl(){ printf '{"ok":true,"sim_state":"%s","sim_inserted":true,"cellular_state":"%s"}' "$card" "$reg"; }
+set -e
+for card in locked absent unreadable unknown ready; do
+ for reg in searching denied unknown unregistered registered; do
+   case "$card-$reg" in
+   ready-unregistered) want=offline;; ready-registered) want=healthy;; *) want=hold;; esac
+   [ "$(cellular)" = "$want" ]
+ done
+done
+""")
+ def test_rpc_receipts(self):
+  import json
+  for body,expected in [
+     ('{"sent":true,"segments":2}',"ok"),('{"sent":true}',"unknown"),("","unknown"),("not-json","unknown"),
+     ('{"sent":false,"segments":1,"uncertain":true}',"partial"),
+     ('{"sent":false,"segments":0,"uncertain":false}',"rejected")]:
+   code=rpc+"""
+curl(){ cat >/dev/null; echo once >>calls; printf '%s' 'BODY'; }
+sms_send_json
+[ "$(wc -l <calls | tr -d ' ')" = 1 ] || exit 95
+""".replace('BODY',body)
+   result=json.loads(self.shell(code,'{"num":"10086","text":"fixture"}\n'))
+   if expected=="ok": self.assertTrue(result['sent'] and result['ok'] and result['segments']==2)
+   elif expected=="rejected": self.assertFalse(result['uncertain'])
+   else:
+    self.assertTrue(result['uncertain'])
+    if expected=="partial": self.assertEqual(result["segments"],1)
+
+if __name__=="__main__":
+ unittest.main()

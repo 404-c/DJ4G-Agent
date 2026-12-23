@@ -46,7 +46,7 @@ func main() {
 				return
 			}
 		}
-		debugAdd(category, direction, summary, payload, fields)
+		debugAdd(category, direction, "云端服务事件", "", fields)
 	})
 	c := agentConfig{
 		Listen:      "127.0.0.1:7577",

@@ -1,13 +1,12 @@
 package main
 
 // 接收：PDU 模式 + 长短信重组（hideck 同款思路）。
-// 发送仍用文本模式（sms.go 的 sendSMS）。
+// 仅在收到存储确认且复核槽位后清除原件。
 
 import (
 	"encoding/hex"
 	"fmt"
 	"log"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,21 +17,8 @@ import (
 // 短信快扫必然超时、还可能干扰音频，因此跳过；通话结束由 kickSMSRescan 补扫。
 var callActiveFlag atomic.Bool
 
-type fragGroup struct {
-	Sender    string
-	Ref       int
-	Total     int
-	Parts     map[int]string
-	Timestamp time.Time
-	FirstSeen time.Time
-}
-
-var (
-	fragMu sync.Mutex
-	frags  = map[string]*fragGroup{}
-)
-
-func fragKey(sender string, ref int) string { return fmt.Sprintf("%s|%d", sender, ref) }
+// CPMS changes the selected memory on the whole modem.
+var smsSlots sync.Mutex
 
 // smsRescan 是兜底全量扫描的即时触发通道。通话期间模组 AT 串口被语音路由
 // 占用，短信只能堆在存储里，通话结束必须马上补扫，不能等下一个周期。
@@ -53,24 +39,23 @@ func kickSMSRescan(delay time.Duration, reason string) {
 // readSMSMemory 扫描单个存储（SM/ME）并入库，返回读取是否成功，空收件箱也算成功。
 // 只在有新短信时落盘，因此可以被高频调用而不磨损闪存。
 func readSMSMemory(memory string) bool {
+	smsSlots.Lock()
+	defer smsSlots.Unlock()
+	if callActiveFlag.Load() {
+		return false
+	}
 	if _, err := atOK("AT+CMGF=0", 3*time.Second); err != nil {
 		return false
 	}
 	if _, err := atOK(fmt.Sprintf(`AT+CPMS="%s","%s","%s"`, memory, memory, memory), 5*time.Second); err != nil {
 		return false
 	}
-	before := db.changeCount()
+
 	out, err := atOK("AT+CMGL=4", 10*time.Second)
 	if err != nil {
 		return false
 	}
-	parsePDUList(out, memory)
-	if db.changeCount() == before {
-		return true
-	}
-	db.merge()
-	db.save()
-	return true
+	return parsePDUList(out, memory)
 }
 
 // readAllSMS 在 PDU 模式下列出 ME/SM 的全部短信。
@@ -85,6 +70,11 @@ func readAllSMS() {
 // 存储，此时 CMGR 会拿到空响应或 ERROR。原来失败是静默返回，只能等 60 秒的
 // 兜底周期，实测造成 43 秒延迟。现在失败即记日志并立刻请求一次全量扫描。
 func readStoredSMS(memory string, index int) {
+	smsSlots.Lock()
+	defer smsSlots.Unlock()
+	if callActiveFlag.Load() {
+		return
+	}
 	if memory != "SM" && memory != "ME" {
 		// 状态报告(SR)/广播(BM)等非普通存储，跳过是对的；但要留痕，
 		// 否则「+CMTI 明明上报了却没入库」这种问题无从下手。
@@ -110,9 +100,9 @@ func readStoredSMS(memory string, index int) {
 	for _, ln := range strings.Split(strings.ReplaceAll(out, "\r", ""), "\n") {
 		ln = strings.TrimSpace(ln)
 		if isHexString(ln) {
-			ingestPDU(memory, index, ln)
-			db.merge()
-			db.save()
+			if !ingestPDU(memory, index, ln) {
+				kickSMSRescan(5*time.Second, "storage retry")
+			}
 			return
 		}
 	}
@@ -122,7 +112,8 @@ func readStoredSMS(memory string, index int) {
 }
 
 // parsePDUList 解析 PDU 模式的 CMGL 响应：+CMGL: <idx>,<stat>,,<len>\r\n<PDU>。
-func parsePDUList(response, memory string) {
+func parsePDUList(response, memory string) bool {
+	ok := true
 	lines := strings.Split(strings.ReplaceAll(response, "\r", ""), "\n")
 	var pendingIndex = -1
 	for _, raw := range lines {
@@ -131,6 +122,7 @@ func parsePDUList(response, memory string) {
 			continue
 		}
 		if strings.HasPrefix(line, "+CMGL:") {
+			pendingIndex = -1
 			fields := strings.Split(strings.TrimPrefix(line, "+CMGL:"), ",")
 			if len(fields) > 0 {
 				if idx, err := atoiSafe(fields[0]); err == nil {
@@ -140,113 +132,98 @@ func parsePDUList(response, memory string) {
 			continue
 		}
 		if pendingIndex >= 0 && isHexString(line) {
-			ingestPDU(memory, pendingIndex, line)
+			if !ingestPDU(memory, pendingIndex, line) {
+				ok = false
+			}
 			pendingIndex = -1
 		}
 	}
+	return ok
 }
 
-// ingestPDU 解码一条 PDU；普通短信直接入库，长短信分片等齐后合并。
-// 返回 false 表示这条 PDU 没能解码（调用方可以改走 AT 读取）。
-// 接收路径独占槽位清理，读完的槽位默认用 AT 删除（AT 路径的调用方）。
-func ingestPDU(memory string, index int, pduHex string) bool {
-	return ingestPDUWithDelete(memory, index, pduHex, nil)
+// AT reads/cleanup are serialized by smsSlots. Re-select and re-read the
+// exact slot just before deletion. A late notification can name a reused slot.
+func ingestPDU(memory string, index int, encoded string) bool {
+	if memory != "SM" && memory != "ME" || index < 0 {
+		return false
+	}
+	raw, err := hex.DecodeString(encoded)
+	if err != nil {
+		return false
+	}
+	return acceptSMS(raw, func(owner string) {
+		if callActiveFlag.Load() || modem == nil {
+			return
+		}
+		modem.mu.Lock()
+		defer modem.mu.Unlock()
+		if callActiveFlag.Load() {
+			return
+		}
+		cmd := modem.cmdLocked
+		if _, err := cmd(fmt.Sprintf("AT+CPMS=\"%s\",\"%s\",\"%s\"", memory, memory, memory), 3*time.Second); err != nil {
+			return
+		}
+		out, err := cmd(fmt.Sprintf("AT+CMGR=%d", index), 3*time.Second)
+		if err != nil || !matchesStoredPDU(out, encoded) {
+			return
+		}
+		if scopeFromModem(cmd) != owner || callActiveFlag.Load() {
+			return
+		}
+		if _, err = cmd(fmt.Sprintf("AT+CMGD=%d", index), 3*time.Second); err != nil {
+			log.Print("sms slot cleanup deferred")
+		}
+	})
 }
 
-// ingestPDUWithDelete 同 ingestPDU，但槽位释放方式由调用方决定：
-// 走 QMI 读取时要配 QMI 删除，避免跟 AT 串口抢资源（通话中串口归语音）。
-func ingestPDUWithDelete(memory string, index int, pduHex string, del func(memory string, index int)) bool {
-	if del == nil {
-		del = func(memory string, index int) { _ = deleteSMSAt(memory, index) }
-	}
-	raw, err := hex.DecodeString(pduHex)
-	if err != nil || len(raw) < 2 {
-		log.Printf("pdu decode failed %s/%d: bad hex (len=%d)", memory, index, len(pduHex))
+func matchesStoredPDU(out, want string) bool {
+	rows := strings.Split(strings.TrimSpace(out), "\n")
+	if len(rows) < 3 || strings.TrimSpace(rows[len(rows)-1]) != "OK" {
 		return false
 	}
-	sender, text, ts, concat, derr := decodeATDeliver(raw)
-	if derr != nil {
-		log.Printf("pdu decode failed %s/%d: %v", memory, index, derr)
-		return false
-	}
-	if !concat.IsConcat {
-		ingestSMS(&smsMessage{
-			Peer: normPeer(sender), Sender: sender, Type: 1,
-			Timestamp: ts.Format(time.RFC3339), Content: text,
-		})
-		// 内容已进持久化库，立即释放模组槽位：模组存储只有 73 条，
-		// 不释放会塞满导致新短信收不到；App 从我们的库拉取，不受影响。
-		go del(memory, index)
-		return true
-	}
-	key := fragKey(sender, concat.Ref)
-	fragMu.Lock()
-	g := frags[key]
-	if g == nil {
-		g = &fragGroup{Sender: sender, Ref: concat.Ref, Total: concat.Total,
-			Parts: map[int]string{}, FirstSeen: time.Now()}
-		frags[key] = g
-	}
-	if _, exists := g.Parts[concat.Seq]; !exists {
-		g.Parts[concat.Seq] = text
-		go del(memory, index)
-		if g.Timestamp.IsZero() || ts.Before(g.Timestamp) {
-			g.Timestamp = ts
+	header := false
+	matches := 0
+	for _, row := range rows {
+		row = strings.TrimSpace(row)
+		if strings.HasPrefix(row, "+CMGR:") {
+			header = true
+			continue
+		}
+		if isHexString(row) {
+			if !header || !strings.EqualFold(row, want) {
+				return false
+			}
+			matches++
 		}
 	}
-	if len(g.Parts) < g.Total {
-		fragMu.Unlock()
-		return true
-	}
-	// 分片齐了：按序号拼接，作为一条消息入库
-	var b strings.Builder
-	for i := 1; i <= g.Total; i++ {
-		b.WriteString(g.Parts[i])
-	}
+	return matches == 1
+}
 
-	tsMerged := g.Timestamp
-	delete(frags, key)
-	fragMu.Unlock()
-	ingestSMS(&smsMessage{
-		Peer: normPeer(sender), Sender: sender, Type: 1,
-		Timestamp: tsMerged.Format(time.RFC3339), Content: b.String(),
-	})
-	log.Printf("sms merged %d parts from %s", g.Total, sender)
+func acceptSMS(raw []byte, release func(string)) bool {
+	sender, text, ts, part, err := decodeATDeliver(raw)
+	if err != nil || sender == "" || ts.IsZero() {
+		return false
+	}
+	owner := smsScope()
+	if owner == "" {
+		return false
+	}
+	m, err := db.receive(owner, sender, text, ts, part, time.Now())
+	notifySMS(m) // A complete message can be durable even if its receipt needs retry.
+	if err != nil {
+		log.Print("sms commit deferred; retained module slot")
+		return false
+	}
+	if !callActiveFlag.Load() {
+		release(owner)
+	}
 	return true
 }
 
-// flushStaleFragments 兜底：超过 10 分钟仍未齐的分片按已有内容拼成一条，
-// 避免永久隐藏。
 func flushStaleFragments() {
-	fragMu.Lock()
-	var ready []*fragGroup
-	for key, g := range frags {
-		if time.Since(g.FirstSeen) > 10*time.Minute {
-			ready = append(ready, g)
-			delete(frags, key)
-		}
-	}
-	fragMu.Unlock()
-	for _, g := range ready {
-		seqs := make([]int, 0, len(g.Parts))
-		for seq := range g.Parts {
-			seqs = append(seqs, seq)
-		}
-		sort.Ints(seqs)
-		var b strings.Builder
-		for _, seq := range seqs {
-			b.WriteString(g.Parts[seq])
-		}
-		ingestSMS(&smsMessage{
-			Peer: normPeer(g.Sender), Sender: g.Sender, Type: 1,
-			Timestamp: g.Timestamp.Format(time.RFC3339), Content: b.String(),
-		})
-	}
-	// 拼出来的消息也要落盘：高频扫描只在「读到新短信」时才 save，
-	// 这里不加就可能在下次重启前丢合并结果。
-	if len(ready) > 0 {
-		db.merge()
-		db.save()
+	for _, m := range db.recoverPending(time.Now()) {
+		notifySMS(m)
 	}
 }
 

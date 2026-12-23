@@ -167,27 +167,7 @@ func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufi
 	}
 	fields := strings.Split(string(binding), "\n")
 	if len(fields) != 6 || fields[0] != g.id || !earlyIdentity(fields[1]) || !earlyIdentity(fields[2]) || fields[4] != "recvonly" || fields[5] != earlyFormat {
-		log.Printf("[early] binding fields rejected: n=%d id=%q call=%q dir=%q fmt=%q", len(fields), func() string {
-			if len(fields) > 0 {
-				return fields[0]
-			}
-			return ""
-		}(), func() string {
-			if len(fields) > 1 {
-				return fields[1]
-			}
-			return ""
-		}(), func() string {
-			if len(fields) > 4 {
-				return fields[4]
-			}
-			return ""
-		}(), func() string {
-			if len(fields) > 5 {
-				return fields[5]
-			}
-			return ""
-		}())
+		log.Print("[early] binding fields rejected")
 		return
 	}
 	expiry, err := strconv.ParseInt(fields[3], 10, 64)
@@ -203,7 +183,7 @@ func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufi
 	clear(key)
 	call, session := fields[1], fields[2]
 	if !g.earlyLeaseValid(owner, call, session, expiry, true) || g.checkEarly(parent, owner, call) != 200 {
-		log.Printf("[early] lease/check rejected call=%s", call)
+		log.Print("[early] lease/check rejected")
 		return
 	}
 	g.mu.Lock()
@@ -212,6 +192,9 @@ func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufi
 		return
 	}
 	done := make(chan struct{})
+	ctx, cancel := context.WithCancel(parent)
+	g.earlyStreamOwner = strings.TrimPrefix(owner, "wlan:")
+	g.earlyStreamCancel = cancel
 	g.earlyStreamDone = done
 	g.mu.Unlock()
 	// 端点预约的释放必须最先执行：接听的双向会话在 ServePCM 里等这个信号，
@@ -223,13 +206,14 @@ func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufi
 			g.mu.Lock()
 			g.pcm = false
 			g.earlyStreamDone = nil
+			g.earlyStreamCancel = nil
+			g.earlyStreamOwner = ""
 			close(done)
 			g.mu.Unlock()
 			log.Printf("[early] stream ended; reservation released")
 		})
 	}
 	defer releaseReservation()
-	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	// Monitor even during backend startup. Any inbound bytes are a protocol
 	// violation, never an uplink. Disconnect, state loss and expiry cancel capture.
@@ -298,6 +282,7 @@ func (g *Gateway) serveEarlyPCM(parent context.Context, c net.Conn, reader *bufi
 		path := p + "." + strconv.FormatInt(time.Now().UnixNano(), 10)
 		if f, ferr := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600); ferr == nil {
 			dump = f
+			defer f.Close()
 		}
 	}
 	first := make([]byte, 320)

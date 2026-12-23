@@ -11,7 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net/http"
+
 	"os"
 	"sync"
 	"time"
@@ -92,15 +92,20 @@ func pushIncomingCall(callID, number string) {
 			"media_transport": "legacy_pcm",
 		}
 		body, _ := json.Marshal(payload)
-		client := &http.Client{Timeout: 12 * time.Second}
-		url := pushRelayBase(reg.RelayURL) + "/v2/events/call"
+		base := pushRelayBase(reg.RelayURL)
+		if base == "" {
+			log.Print("call push skipped: invalid relay")
+			return
+		}
+		client := eventClient()
+		url := base + "/v2/events/call"
 		for attempt := 0; attempt < 3; attempt++ {
 			if attempt > 0 {
 				time.Sleep(time.Duration(1<<attempt) * time.Second)
 			}
 			resp, err := client.Post(url, "application/json", bytes.NewReader(body))
 			if err != nil {
-				log.Printf("call push attempt %d failed: %v", attempt+1, err)
+				log.Printf("call push attempt %d failed", attempt+1)
 				continue
 			}
 			code := resp.StatusCode

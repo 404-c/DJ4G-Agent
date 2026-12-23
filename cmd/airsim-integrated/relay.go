@@ -53,9 +53,13 @@ func runRelay() {
 		TLSHandshakeTimeout: 10 * time.Second,
 		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
 	}
-	client := &http.Client{Transport: tr, Timeout: 20 * time.Second}
+	client := &http.Client{CheckRedirect: noRelayRedirect, Transport: tr, Timeout: 20 * time.Second}
 	base := strings.TrimRight(*upstream, "/")
-	upURL, _ := url.Parse(base)
+	upURL, parseErr := url.Parse(base)
+	if parseErr != nil || secureBase(base) == "" {
+		logger.Print("relay disabled: invalid upstream")
+		return
+	}
 	upHost := upURL.Host
 	if upHost != "" && !strings.Contains(upHost, ":") {
 		upHost += ":443"
@@ -66,7 +70,7 @@ func runRelay() {
 		// 要等 relay 重试（十几秒）才轮到本地轮询器。这里拒绝该通道，让 agent
 		// 回落到 HTTP /v2/commands/pull，本地 1 秒轮询即可执行。
 		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") && strings.Contains(r.URL.Path, "/commands/connect") {
-			logger.Printf("ws proxy rejected (force http pull) %s", r.URL.Path)
+			logger.Print("websocket proxy rejected")
 			http.Error(w, "command websocket disabled", http.StatusServiceUnavailable)
 			return
 		}
@@ -115,7 +119,7 @@ func runRelay() {
 
 		resp, err := client.Do(req)
 		if err != nil {
-			logger.Printf("%s %s injected=%v upstream_error=%v", r.Method, r.URL.Path, injected, err)
+			logger.Printf("relay upstream unavailable injected=%v", injected)
 			http.Error(w, "relay unreachable", http.StatusBadGateway)
 			return
 		}
@@ -132,12 +136,8 @@ func runRelay() {
 		w.WriteHeader(resp.StatusCode)
 		w.Write(respBody)
 		maybeExecuteLocal(r, respBody, logger)
-		detail := ""
-		if r.URL.Path == "/v2/commands/pull" || r.URL.Path == "/v1/commands/pull" || resp.StatusCode >= 400 {
-			detail = " resp=" + relayTruncate(string(respBody), 400)
-		}
-		logger.Printf("%s %s -> %d injected=%v req=%d resp=%d%s",
-			r.Method, r.URL.Path, resp.StatusCode, injected, len(body), len(respBody), detail)
+		logger.Printf("relay %s status=%d injected=%v req_bytes=%d resp_bytes=%d",
+			r.Method, resp.StatusCode, injected, len(body), len(respBody))
 	})
 
 	ln, err := net.Listen("tcp", *listen)
@@ -149,10 +149,10 @@ func runRelay() {
 	// HTTP 轮询保留为断线兜底。
 	go commandSocketLoop(logger)
 
-	logger.Printf("relay-shim listening on %s -> %s", *listen, base)
+	logger.Printf("relay-shim listening on %s", *listen)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	if *tlsCert != "" && *tlsKey != "" {
-		logger.Printf("relay-shim serving HTTPS on %s -> %s", *listen, base)
+		logger.Printf("relay-shim serving HTTPS on %s", *listen)
 		log.Fatal(srv.ServeTLS(ln, *tlsCert, *tlsKey))
 	}
 	log.Fatal(srv.Serve(ln))
@@ -289,7 +289,7 @@ func maybeExecuteLocal(r *http.Request, respBody []byte, logger *log.Logger) {
 		}
 		go func(act, id, uuid string) {
 			if _, err := execCallAction(act, id, uuid, logger); err != nil {
-				logger.Printf("local-exec %s failed: %v", act, err)
+				logger.Print("local command failed")
 			}
 		}(act, id, uuid)
 	}
@@ -329,7 +329,7 @@ func execCallAction(action, id, uuid string, logger *log.Logger) (map[string]any
 		return nil, fmt.Errorf("unsupported action %s", action)
 	}
 	if local := resolveCloudLocalID(uuid); local != "" && local != id {
-		logger.Printf("local-exec %s: resolve %s -> %s", action, id, local)
+		logger.Print("local command matched")
 		id = local
 	}
 	// 迟到的命令绝不能借用另一通电话的身份。
@@ -347,12 +347,12 @@ func execCallAction(action, id, uuid string, logger *log.Logger) (map[string]any
 	client := &http.Client{Timeout: 12 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		logger.Printf("local-exec %s call=%s error=%v", action, id, err)
+		logger.Print("local action failed")
 		return nil, err
 	}
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-	logger.Printf("local-exec %s call=%s -> %d %s", action, id, resp.StatusCode, relayTruncate(string(out), 200))
+	logger.Printf("local action status=%d", resp.StatusCode)
 	if resp.StatusCode >= 400 {
 		return nil, fmt.Errorf("local %s HTTP %d", action, resp.StatusCode)
 	}
@@ -492,13 +492,13 @@ func fastCommandPoller(logger *log.Logger) {
 		}
 		req, err := http.NewRequest(http.MethodPost, effectiveRelayBase()+"/v2/commands/pull", bytes.NewReader(body))
 		if err != nil {
-			logger.Printf("fast poll: build request: %v", err)
+			logger.Print("fast poll: invalid endpoint")
 			continue
 		}
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := client.Do(req)
 		if err != nil {
-			logger.Printf("fast poll: request failed: %v", err)
+			logger.Print("fast poll: request failed")
 			time.Sleep(time.Second)
 			continue
 		}
@@ -507,14 +507,14 @@ func fastCommandPoller(logger *log.Logger) {
 		if resp.StatusCode != 200 {
 			if isHTTPServerMismatch(resp.StatusCode, string(payload)) && upgradeRelaySchemeToHTTPS() {
 				if !upgradeLogged {
-					logger.Printf("fast poll: relay 是 HTTPS-only，已自动把 base 从 http 升级为 %s", effectiveRelayBase())
+					logger.Print("fast poll: HTTPS required")
 					upgradeLogged = true
 				}
 				client = relayHTTPClient(8 * time.Second)
 				clientBase = effectiveRelayBase()
 				continue
 			}
-			logger.Printf("fast poll: pull rejected %d %s", resp.StatusCode, relayTruncate(string(payload), 120))
+			logger.Printf("fast poll: pull rejected %d", resp.StatusCode)
 			continue
 		}
 		var out struct {
@@ -637,7 +637,7 @@ func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdenti
 			if v, _ := c["call_uuid"].(string); v != "" {
 				uuid = v
 			}
-			logger.Printf("call_control %s: relay call_id=%v uuid=%v gen=%v", act, c["call_id"], c["call_uuid"], c["generation"])
+			logger.Print("call control received")
 		}
 		var gen uint64
 		if v, ok := cmd["generation"].(float64); ok {
@@ -729,7 +729,7 @@ func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdenti
 			finishCommand(client, push, agentID, id, "completed", res, "", logger)
 		}
 	default:
-		logger.Printf("fast poll: unhandled command type=%s id=%s", typ, id)
+		logger.Print("fast poll: unhandled command")
 	}
 }
 
@@ -790,9 +790,9 @@ func completeCommandResult(client *http.Client, deviceID, secret, agentID, comma
 	if resp, err := client.Do(req); err == nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 2048))
 		resp.Body.Close()
-		logger.Printf("complete %s status=%s -> %d", commandID, status, resp.StatusCode)
+		logger.Printf("completion status=%d", resp.StatusCode)
 	} else {
-		logger.Printf("complete %s failed: %v", commandID, err)
+		logger.Print("command completion failed")
 	}
 }
 
@@ -843,12 +843,27 @@ func sendSMSLocal(number, message string, logger *log.Logger) (map[string]any, e
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := (&http.Client{Timeout: 40 * time.Second}).Do(req)
 	if err != nil {
-		logger.Printf("local sms send error: %v", err)
-		return nil, err
+		logger.Print("local sms submission unconfirmed")
+		return nil, errSMSUnknown
 	}
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	logger.Printf("local sms send -> %d", resp.StatusCode)
+	var receipt struct {
+		Sent      bool
+		Segments  int
+		Uncertain *bool
+		Error     string
+	}
+	if json.Unmarshal(out, &receipt) != nil || receipt.Uncertain != nil && *receipt.Uncertain {
+		return nil, errSMSUnknown
+	}
+	if !receipt.Sent || receipt.Segments < 1 || receipt.Error != "" || resp.StatusCode != 200 {
+		if receipt.Uncertain != nil && !*receipt.Uncertain && receipt.Segments == 0 && !receipt.Sent {
+			return nil, fmt.Errorf("短信未提交")
+		}
+		return nil, errSMSUnknown
+	}
 	return localReceipt(resp.StatusCode, out, "sent")
 }
 
@@ -883,6 +898,8 @@ func recordCloudMedia(path string, body []byte, logger *log.Logger) {
 	if err != nil {
 		return
 	}
+	mediaCredsMu.Lock()
+	defer mediaCredsMu.Unlock()
 	tmp := "/run/airsim-cloud-media.json.tmp"
 	if os.WriteFile(tmp, b, 0600) != nil {
 		return
@@ -891,7 +908,7 @@ func recordCloudMedia(path string, body []byte, logger *log.Logger) {
 		os.Remove(tmp)
 		return
 	}
-	logger.Printf("cloud media creds: call=%s uuid=%s", v.CallID, v.CallUUID)
+	logger.Print("cloud media credentials updated")
 }
 
 func relayTruncate(s string, n int) string {
@@ -925,7 +942,7 @@ func proxyWebSocket(w http.ResponseWriter, r *http.Request, upHost string, logge
 	defer clientConn.Close()
 	serverConn, err := tls.Dial("tcp", upHost, &tls.Config{ServerName: strings.Split(upHost, ":")[0], MinVersion: tls.VersionTLS12})
 	if err != nil {
-		logger.Printf("ws dial %s: %v", upHost, err)
+		logger.Print("ws dial failed")
 		return
 	}
 	defer serverConn.Close()
@@ -946,13 +963,13 @@ func proxyWebSocket(w http.ResponseWriter, r *http.Request, upHost string, logge
 		logger.Printf("ws handshake write: %v", err)
 		return
 	}
-	logger.Printf("ws proxy start %s", r.URL.Path)
+	logger.Print("ws proxy start")
 
 	done := make(chan struct{}, 2)
 	go func() { io.Copy(serverConn, clientConn); done <- struct{}{} }()
 	go func() { io.Copy(clientConn, serverConn); done <- struct{}{} }()
 	<-done
-	logger.Printf("ws proxy end %s", r.URL.Path)
+	logger.Print("ws proxy end")
 }
 
 // postCallState 用命令自带的身份向 relay 补报通话状态，消除界面与音频的延迟。
@@ -970,14 +987,14 @@ func postCallState(push pushIdentity, agentID, callID, callUUID string, generati
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 8 * time.Second, CheckRedirect: noRelayRedirect}).Do(req)
 	if err != nil {
-		logger.Printf("call-state %s failed: %v", phase, err)
+		logger.Print("call state submit failed")
 		return
 	}
 	out, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 	resp.Body.Close()
-	logger.Printf("call-state %s call=%s gen=%d -> %d %s", phase, callID, generation, resp.StatusCode, relayTruncate(string(out), 240))
+	logger.Printf("call status=%d", resp.StatusCode)
 	// relay 会用 lifecycle.generation 判定新鲜度；409 stale_generation 时
 	// 用响应里的当前代重试一次，界面就能立刻拿到 active/ended。
 	if resp.StatusCode == http.StatusConflict {
@@ -1017,14 +1034,14 @@ func postCallStateOnce(push pushIdentity, agentID, callID, callUUID string, gene
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 8 * time.Second, CheckRedirect: noRelayRedirect}).Do(req)
 	if err != nil {
-		logger.Printf("call-state retry %s failed: %v", phase, err)
+		logger.Print("call state retry failed")
 		return
 	}
-	out, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
 	resp.Body.Close()
-	logger.Printf("call-state retry %s call=%s gen=%d -> %d %s", phase, callID, generation, resp.StatusCode, relayTruncate(string(out), 160))
+	logger.Printf("call retry status=%d", resp.StatusCode)
 }
 
 // writeCloudMediaCreds 模拟 relay 的 /v2/events/call 凭据落盘，让云端媒体桥
@@ -1039,6 +1056,8 @@ func writeCloudMediaCreds(callID, callUUID, secret, direction string, logger *lo
 	if err != nil {
 		return
 	}
+	mediaCredsMu.Lock()
+	defer mediaCredsMu.Unlock()
 	tmp := "/run/airsim-cloud-media.json.tmp"
 	if os.WriteFile(tmp, b, 0600) != nil {
 		return
@@ -1047,7 +1066,7 @@ func writeCloudMediaCreds(callID, callUUID, secret, direction string, logger *lo
 		os.Remove(tmp)
 		return
 	}
-	logger.Printf("cloud media creds (outgoing): call=%s uuid=%s", callID, callUUID)
+	logger.Print("outgoing media credentials updated")
 }
 
 // commandSocketLoop 通过 relay 的 WebSocket 命令通道接收命令（即时下发）。
@@ -1115,11 +1134,11 @@ func commandSocketLoop(logger *log.Logger) {
 		if err != nil {
 			// ws:// 打到 HTTPS 监听会得到 non-101（bad handshake）；自愈成 wss://。
 			if strings.Contains(err.Error(), "bad handshake") && strings.HasPrefix(target, "ws://") && upgradeRelaySchemeToHTTPS() {
-				logger.Printf("command ws: relay 是 HTTPS-only，已自动升级为 %s", effectiveRelayWSBase())
+				logger.Print("command ws: HTTPS required")
 				time.Sleep(time.Second)
 				continue
 			}
-			logger.Printf("command ws: dial failed: %v (retry %s)", err, backoff)
+			logger.Printf("command ws: dial failed (retry %s)", backoff)
 			time.Sleep(backoff)
 			if backoff < 60*time.Second {
 				backoff *= 2

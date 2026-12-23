@@ -10,6 +10,7 @@ start_service() {
 	procd_set_param command /bin/sh -c '
 		EXP_MD5_FILE=/usr/libexec/airsim-agent.md5
 		can_restore() {
+			[ "$(/usr/libexec/airsim-mode busy)" = false ] || return 1
 			[ ! -f /tmp/airsim-integrity.pause ] && [ ! -e /run/suixinghao-mode ] &&
 			[ "$(cat /opt/airsim/data/run-mode 2>/dev/null)" != suixinghao ] || return 1
 			! pidof DJ4G-Agent >/dev/null ||

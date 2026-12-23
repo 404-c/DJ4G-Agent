@@ -41,8 +41,8 @@ func TestQDCBurstAndStall(t *testing.T) {
 	for i := 0; i < 502; i++ {
 		q.push(numberedFrame(100 + i))
 		_, fill, _ := q.next()
-		if fill != (i < 2) {
-			t.Fatal("incorrect refill timing")
+		if fill {
+			t.Fatal("recovered speech was held to rebuffer")
 		}
 	}
 	if s.target != 2 {

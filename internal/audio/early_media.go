@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -18,7 +17,11 @@ import (
 // shares the duplex reservation but never opens aplay or feeds an AP uplink.
 // A physical early-media source is NOT enabled by merely having this adapter.
 func (b *Bridge) OpenEarlyMedia(parent context.Context) (io.ReadCloser, error) {
-	return b.openEarlyMedia(parent, startMU300EarlyCapture)
+	src, err := b.openEarlyMedia(parent, startMU300EarlyCapture)
+	if err != nil {
+		return nil, err
+	}
+	return trackEarly(src), nil
 }
 
 type earlyCaptureStart func(context.Context) (io.ReadCloser, func(), error)
@@ -36,26 +39,17 @@ func (s *earlyCaptureStream) Close() error {
 	return nil
 }
 func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart) (io.ReadCloser, error) {
+	// An elapsed timer cannot prove the previous owner is gone. Only the
+	// stream that acquired this endpoint can release it, after cleanup.
 	if !b.busy.CompareAndSwap(false, true) {
-		// 早媒体会话在异常断连（蜂窝掉线/TCP 半开）下可能一直占着端点：
-		// 超过 20 秒的早媒体已无意义（振铃/提示音阶段早已过去），强制回收。
-		if earlyBusySince.Load() != 0 && time.Since(time.Unix(0, earlyBusySince.Load())) > 20*time.Second {
-			log.Printf("[early] force releasing stale early session")
-			b.busy.Store(false)
-			sessionRunning.Store(false)
-			earlyBusySince.Store(0)
-		}
-		if !b.busy.CompareAndSwap(false, true) {
-			return nil, errors.New("audio already owned")
-		}
+		return nil, errors.New("audio already owned")
 	}
-	earlyBusySince.Store(time.Now().UnixNano())
 	sessionRunning.Store(true)
-	defer sessionRunning.Store(false)
+	release := sync.OnceFunc(func() { sessionRunning.Store(false); b.busy.Store(false) })
 	// QDC507/UAC 路径：拨号前守护已经预热（采集早在振铃前就打开，媒体通路已建立）。
 	// 早媒体直接接管这份预热——重新开采集会拿到未初始化的音源（高频杂音）。
 	if qdc507Profile() {
-		if preOut, preIn, preCleanup, warm := takeEarlyPrewarm(6000 * time.Millisecond); warm && preOut != nil {
+		if preOut, preIn, preCleanup, warm := takeEarlyPrewarm(parent, 6000*time.Millisecond); warm && preOut != nil {
 			stopFeed := make(chan struct{})
 			go func() {
 				ticker := time.NewTicker(20 * time.Millisecond)
@@ -76,18 +70,14 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 			}()
 			gain, gainDB := downlinkAttenuation()
 			log.Printf("[early] reuse prewarmed capture (downlink %s dB)", gainDB)
-			release := func() {
-				b.busy.Store(false)
-				sessionRunning.Store(false)
-			}
 			return &prewarmEarlyStream{ReadCloser: preOut, preIn: preIn, cleanup: preCleanup, stop: stopFeed, cancel: func() {}, release: release, bridge: b, gain: gain}, nil
 		}
 		// 预热不可用时不再新开采集：Quectel UAC 在通话音频路径建立前返回的是
 		// 无效数据（实测满幅 32768 噪声）。改为本地回铃音兜底，保证有提示音且无杂音。
 		StopQDC507Prewarm()
-		release := func() {
-			b.busy.Store(false)
-			sessionRunning.Store(false)
+		if parent.Err() != nil {
+			release()
+			return nil, parent.Err()
 		}
 		return &ringbackStream{release: release}, nil
 	}
@@ -98,7 +88,7 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 	stream := &earlyCaptureStream{reader: r, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(stream.done)
-		defer b.busy.Store(false)
+		defer release()
 		defer cancel()
 		defer w.Close()
 		captured, cleanup, err := start(ctx)
@@ -228,14 +218,18 @@ func startMU300EarlyCapture(ctx context.Context) (io.ReadCloser, func(), error) 
 // takeEarlyPrewarm 在早媒体打开时等一小段预热再决定是否兜底。
 // App 建立早媒体往往只比守护触发预热早几百毫秒，直接判定「没有预热」会退化成本地
 // 回铃音（用户明确不要本地音）。预热一就绪立即接管，不增加任何缓冲或播放延迟。
-func takeEarlyPrewarm(timeout time.Duration) (io.ReadCloser, io.WriteCloser, func(), bool) {
+func takeEarlyPrewarm(ctx context.Context, timeout time.Duration) (io.ReadCloser, io.WriteCloser, func(), bool) {
 	if out, in, _, _, cleanup, ok := TakeQDC507Prewarm(); ok && out != nil {
 		return out, in, cleanup, true
 	}
 	started := time.Now()
 	deadline := started.Add(timeout)
 	for time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return nil, nil, nil, false
+		case <-time.After(50 * time.Millisecond):
+		}
 		if out, in, _, _, cleanup, ok := TakeQDC507Prewarm(); ok && out != nil {
 			log.Printf("[early] prewarm ready after %s wait", time.Since(started).Round(10*time.Millisecond))
 			return out, in, cleanup, true
@@ -289,8 +283,6 @@ func (s *prewarmEarlyStream) Close() error {
 	return err
 }
 
-var earlyBusySince atomic.Int64
-
 // ringbackTone 生成 450Hz、1 秒响 / 4 秒静（中国运营商回铃音节奏）的
 // S16LE 样本，按 20ms 帧连续填充，逐样本相位连续。
 type ringbackTone struct {
@@ -318,7 +310,7 @@ type ringbackStream struct {
 	tone    ringbackTone
 	next    time.Time
 	release func()
-	freed   bool
+	once    sync.Once
 }
 
 func (s *ringbackStream) Read(p []byte) (int, error) {
@@ -343,9 +335,8 @@ func (s *ringbackStream) Read(p []byte) (int, error) {
 }
 
 func (s *ringbackStream) Close() error {
-	if !s.freed && s.release != nil {
-		s.freed = true
-		s.release()
+	if s.release != nil {
+		s.once.Do(s.release)
 	}
 	return nil
 }

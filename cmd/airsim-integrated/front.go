@@ -141,10 +141,10 @@ func frontHandlerWithProxy(addr string, inner http.Handler) http.Handler {
 		control := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/calls/")
 		clientCtx := r.Context()
 		if control {
-			log.Printf("%s %s %s start remote=%s", addr, r.Method, r.URL.Path, r.RemoteAddr)
+			log.Printf("control %s start", debugRoute(r.URL.Path))
 			detached, cancel, err := detachControlCommand(w, r)
 			if err != nil {
-				log.Printf("%s %s %s -> 400 (read body: %v) remote=%s", addr, r.Method, r.URL.Path, err, r.RemoteAddr)
+				log.Print("control rejected: invalid body")
 				return
 			}
 			defer cancel()
@@ -158,12 +158,12 @@ func frontHandlerWithProxy(addr string, inner http.Handler) http.Handler {
 			if clientCtx.Err() != nil {
 				note = " client-gone"
 			}
-			log.Printf("%s %s %s -> %d (%s)%s remote=%s", addr, r.Method, r.URL.Path, rec.code, time.Since(start), note, r.RemoteAddr)
+			log.Printf("control %s -> %d (%s)%s", debugRoute(r.URL.Path), rec.code, time.Since(start), note)
 			return
 		}
 		// 只在出错或慢请求时打日志：App 会高频轮询，成功请求全记会刷爆 logread。
 		if rec.code >= 400 || time.Since(start) > 2*time.Second {
-			log.Printf("%s %s %s -> %d (%s)", addr, r.Method, r.URL.Path, rec.code, time.Since(start))
+			log.Printf("request %s -> %d (%s)", debugRoute(r.URL.Path), rec.code, time.Since(start))
 		}
 	})
 }
@@ -207,7 +207,7 @@ func audioServer(addr string, tlsCfg *tls.Config) net.Listener {
 				return
 			}
 			n.Add(1)
-			log.Printf("audio: tcp from %s", c.RemoteAddr())
+			log.Print("audio: incoming TCP")
 			go func(c net.Conn) {
 				defer c.Close()
 				// 实时音频小帧不能被 Nagle 合并延迟。
@@ -217,10 +217,10 @@ func audioServer(addr string, tlsCfg *tls.Config) net.Listener {
 				tc := tls.Server(c, tlsCfg)
 				tc.SetDeadline(time.Now().Add(15 * time.Second))
 				if err := tc.Handshake(); err != nil {
-					log.Printf("audio: TLS handshake failed from %s: %v", c.RemoteAddr(), err)
+					log.Print("audio: TLS handshake failed")
 					return
 				}
-				log.Printf("audio: TLS ok from %s", c.RemoteAddr())
+				log.Print("audio: TLS ok")
 				tc.SetDeadline(time.Time{})
 				up, err := lanDialer().Dial("tcp", audioAddr)
 				if err != nil {
@@ -248,7 +248,7 @@ func audioServer(addr string, tlsCfg *tls.Config) net.Listener {
 					}
 				}()
 				wg.Wait()
-				log.Printf("audio: client %s closed", c.RemoteAddr())
+				log.Print("audio: client closed")
 			}(c)
 		}
 	}()

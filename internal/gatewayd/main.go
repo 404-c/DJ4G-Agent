@@ -449,7 +449,7 @@ func (d *daemon) agentGet(path string) map[string]any {
 	}
 	// Only return selected status and this SIM's own number; never credentials.
 	result := map[string]any{}
-	for _, key := range []string{"sim_inserted", "operator", "signal_dbm", "signal_source", "signal_updated_at", "reg_status_text", "phone_number", "phone_number_status", "phone_number_updated_at", "configured", "cloud_enabled", "command_connected", "management_blocked", "call_push_ready", "last_error", "relay_url"} {
+	for _, key := range []string{"sim_inserted", "sim_state", "cellular_state", "operator", "signal_dbm", "signal_source", "signal_updated_at", "reg_status_text", "phone_number", "phone_number_status", "phone_number_updated_at", "configured", "cloud_enabled", "command_connected", "management_blocked", "call_push_ready", "last_error", "relay_url"} {
 		if value, ok := data[key]; ok {
 			result[key] = value
 		}

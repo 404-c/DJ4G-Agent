@@ -38,10 +38,7 @@ func runShimStub() {
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		if strings.Contains(resp.Request.URL.Path, "early-media") {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-			resp.Body.Close()
-			resp.Body = io.NopCloser(bytes.NewReader(body))
-			logger.Printf("early-media %s -> %d %s", resp.Request.URL.RawQuery, resp.StatusCode, shimTruncate(string(body), 200))
+			logger.Printf("early-media status=%d", resp.StatusCode)
 		}
 		if resp.StatusCode != 200 || !(strings.HasSuffix(resp.Request.URL.Path, "/health")) {
 			return nil
@@ -84,7 +81,7 @@ func runShimStub() {
 	}
 	proxy.FlushInterval = -1 // 事件/长轮询必须立即刷出
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		logger.Printf("proxy %s %s error: %v", r.Method, r.URL.Path, err)
+		logger.Printf("proxy %s unavailable", debugRoute(r.URL.Path))
 		http.Error(w, "gateway unavailable", http.StatusBadGateway)
 	}
 
@@ -99,8 +96,8 @@ func runShimStub() {
 				if json.Unmarshal(body, &payload) == nil {
 					// 只在 App 仍用默认维护者 relay 时改写到我们的转发层（信号/电量/SIM 注入需要）。
 					// App 在设置里换了自定义 relay 时尊重其选择，设备侧 deviceRelayBaseURL() 会跟随。
-					if v, _ := payload["relay_url"].(string); v == "" || strings.Contains(v, "118.178.109.247") {
-						payload["relay_url"] = envOr("AIRSIM_RELAY_PUBLIC_URL", "https://airsim.example.com:19446")
+					if v, _ := payload["relay_url"].(string); (v == "" || strings.TrimRight(v, "/") == defaultRelayOrigin) && secureBase(os.Getenv("AIRSIM_RELAY_PUBLIC_URL")) != "" && relayBaseURL() != "" {
+						payload["relay_url"] = secureBase(os.Getenv("AIRSIM_RELAY_PUBLIC_URL"))
 					}
 					// 云端 agent 的注册是整体替换：App 注册 APNs token 时不带
 					// android_device_name，会把网关注册的名字清空，App 就只能
@@ -141,7 +138,7 @@ func runShimStub() {
 			}
 			defer resp.Body.Close()
 			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-			logger.Printf("push %s %s -> %d", r.Method, r.URL.Path, resp.StatusCode)
+			logger.Printf("push status=%d", resp.StatusCode)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(resp.StatusCode)
 			w.Write(raw)
@@ -197,7 +194,7 @@ func runShimStub() {
 			}
 			_ = json.Unmarshal(raw, &out)
 			recording := in.Action == "start"
-			logger.Printf("record %s -> %d path=%s", in.Action, resp.StatusCode, out.Path)
+			logger.Printf("record %s -> %d", in.Action, resp.StatusCode)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(200)
 			json.NewEncoder(w).Encode(map[string]any{"recording": recording, "path": out.Path})

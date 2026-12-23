@@ -12,6 +12,10 @@
 set -u
 
 MODE_FILE=/opt/airsim/data/run-mode
+MODE_LOCK=/var/run/airsim-mode.flock
+SERVICE_LOCK=/var/run/airsim-service.flock
+VENDOR_CHECK=/usr/libexec/airsim-vendor-check
+VERSION_FILE=/usr/libexec/airsim-agent.version
 CRON_FILE=/etc/crontabs/root
 AGENT_INIT=/etc/init.d/DJ4G-Agent
 HIDECK_INIT=/etc/init.d/hideck-native
@@ -37,22 +41,64 @@ log() {
 }
 
 current_mode() {
-	if [ -s "$MODE_FILE" ]; then
-		cat "$MODE_FILE"
-		return
-	fi
+	# Never infer ownership from the last saved preference alone.
 	if pidof DJ4G-Agent >/dev/null 2>&1; then
-		echo airsim
-	elif pidof voice-web >/dev/null 2>&1; then
+		if pidof voice-web hideck-native-arm64 >/dev/null 2>&1; then echo unknown; else echo airsim; fi
+	elif pidof voice-web >/dev/null 2>&1 && pidof hideck-native-arm64 >/dev/null 2>&1; then
 		echo suixinghao
 	else
 		echo unknown
 	fi
 }
 
+http_get() { curl -q --noproxy '*' -fsS -m 5 "$1" 2>/dev/null; }
+
 agent_ok() {
-	code=$(curl -s -m 2 -o /dev/null -w '%{http_code}' "$AGENT_STATUS_URL" 2>/dev/null)
-	[ "$code" = "200" ]
+	[ "$(current_mode)" = airsim ] || return 1
+	expected=$(cat "$VERSION_FILE" 2>/dev/null)
+	[ -n "$expected" ] || return 1
+	http_get "$AGENT_STATUS_URL" | jq -e --arg v "$expected" '
+		.version==$v and .running==true and .agent.reachable==true and .audio_available==true
+		and (.sim.sim_inserted|type)=="boolean"' >/dev/null 2>&1
+}
+
+agent_idle() {
+	[ "$(current_mode)" = airsim ] &&
+	[ "$(curl -q --noproxy '*' -s -o /dev/null --max-time 5 -w '%{http_code}' http://127.0.0.1:8575/maintenance/idle)" = 204 ]
+}
+
+vendor_available() {
+	[ -x "$HIDECK_INIT" ] && [ -x "$VOICEWEB_INIT" ] &&
+	[ -x "$VENDOR_ROUTE" ] && [ -x "$VENDOR_CHECK" ]
+}
+
+vendor_check() {
+	vpid=$(pidof voice-web 2>/dev/null)
+	case "$vpid" in ''|*[!0-9]*) return 1 ;; esac
+	timeout 14 "$VENDOR_CHECK" "$1" "$vpid" >/dev/null 2>&1 &&
+	[ "$(pidof voice-web 2>/dev/null)" = "$vpid" ]
+}
+
+vendor_ok() {
+	[ "$(current_mode)" = suixinghao ] &&
+	http_get http://127.0.0.1:7575/ping | jq -e '.message=="pong"' >/dev/null 2>&1 &&
+	http_get http://127.0.0.1:7581/voice-test/health | jq -e '.ok==true and (.version|type)=="string" and (.version|length)>0' >/dev/null 2>&1 &&
+	vendor_check ready
+}
+
+vendor_quiet() {
+	[ ! -e "$VENDOR_DATA/call.active" ] && ! pidof pcm arecord aplay >/dev/null 2>&1
+}
+
+vendor_idle() {
+	[ "$(current_mode)" = suixinghao ] && vendor_quiet && vendor_check idle && vendor_quiet
+}
+
+persist_mode() {
+	mode_tmp=$(mktemp "$MODE_FILE.XXXXXX") || return 1
+	if printf '%s\n' "$1" >"$mode_tmp" && mv -f "$mode_tmp" "$MODE_FILE"; then return 0; fi
+	rm -f "$mode_tmp"
+	return 1
 }
 
 port_open() {
@@ -74,7 +120,7 @@ wait_ports() {
 }
 
 adb_shell() {
-	ADB_LIBUSB=0 ADB_SERVER_SOCKET="$ADB_SOCK" "$ADB_BIN" -s "$ADB_SERIAL" shell "$1" 2>/dev/null
+	ADB_LIBUSB=0 ADB_SERVER_SOCKET="$ADB_SOCK" timeout 4 "$ADB_BIN" -s "$ADB_SERIAL" shell "$1" 2>/dev/null
 }
 
 route_ready() {
@@ -105,7 +151,7 @@ run_route() {
 	VOICE_WEB_ADB="$ADB_BIN" VOICE_WEB_ADB_SERIAL="$ADB_SERIAL" \
 	VOICE_WEB_MODULE_USB_DEVICE="$USB_DEV" \
 	VOICE_WEB_DATA_DIR="$VENDOR_DATA" VOICE_WEB_MODULE_ASSETS="$assets" \
-	"$BASH_BIN" "$script" "$action" >/dev/null 2>&1
+	timeout 35 "$BASH_BIN" "$script" "$action" >/dev/null 2>&1
 }
 
 airsim_route() { run_route "$AIRSIM_ROUTE" "$AIRSIM_ASSETS" "$1"; }
@@ -167,7 +213,7 @@ usb_audio_bind() {
 	done
 	n=0
 	while [ "$n" -lt 10 ]; do
-		if aplay -l 2>/dev/null | grep -q "Baiwang"; then
+		if grep -qx Baiwang /sys/class/sound/card*/id 2>/dev/null; then
 			log "USB 音频已 bind 回内核（ALSA 声卡就绪）"
 			return 0
 		fi
@@ -224,58 +270,66 @@ switch_to_suixinghao() {
 		log "随行号路由启动失败"
 		return 1
 	fi
-	# 路由脚本本身已自检（f_audio + pcm RUNNING）；这里再探一次，失败只告警：
-	# f_audio=1 后 adbd 可能被隐藏，探测不到不代表路由没起来。
-	if ! wait_route; then
-		log "路由状态探测失败（adbd 可能被 f_audio 隐藏），继续启动 voice-web"
+	# vendor_route itself verifies f_audio and both RUNNING directions.
+	# A still-visible ADB device must also pass the explicit check.
+	if adb_shell 'echo online' | grep -q online; then
+		wait_route || { log "随行号双向语音路由未就绪"; return 1; }
 	fi
 	log "切换: 启动 voice-web"
 	"$VOICEWEB_INIT" start >/dev/null 2>&1
-	if ! wait_ports; then
-		log "随行号后端 7575/7581 未就绪"
+	if ! wait_ports || ! vendor_ok; then
+		log "随行号版本、设备或认证检查未通过"
 		return 1
 	fi
 	return 0
 }
 
-set_mode() {
+switch_locked() {
 	target=$1
+	case "$target" in airsim|suixinghao) ;; *) return 2 ;; esac
 	prev=$(current_mode)
 	if [ "$target" = "$prev" ]; then
-		log "已经是 $target 模式"
-		echo "$target" > "$MODE_FILE"
+		case "$prev" in airsim) agent_ok || return 76 ;; suixinghao) vendor_ok || return 76 ;; esac
+		persist_mode "$prev" || return 1
 		return 0
 	fi
-	case "$target" in
-	airsim)
-		if switch_to_airsim; then
-			echo airsim > "$MODE_FILE"
-			log "已切换到 AirSIM 模式"
-			return 0
-		fi
-		;;
-	suixinghao)
-		if switch_to_suixinghao; then
-			echo suixinghao > "$MODE_FILE"
-			log "已切换到随行号模式"
-			return 0
-		fi
-		;;
-	*)
-		log "用法: airsim-mode status|set airsim|suixinghao"
-		return 2
-		;;
-	esac
-	log "切换到 $target 失败，尝试回滚到 $prev"
+	[ ! -e /tmp/airsim-integrity.pause ] && [ ! -e /var/run/airsim-ensure-voice-route.lock ] || return 75
+	[ -x "$AGENT_INIT" ] && vendor_available || return 77
 	case "$prev" in
-	airsim) switch_to_airsim && echo airsim > "$MODE_FILE" ;;
-	suixinghao) switch_to_suixinghao && echo suixinghao > "$MODE_FILE" ;;
+	airsim) agent_idle && agent_idle || return 76 ;;
+	suixinghao) vendor_idle || return 76 ;;
+	*) return 76 ;;
 	esac
+	# Both targets are whitelisted above. Persist only after readiness.
+	if "switch_to_$target" && persist_mode "$target"; then
+		log "已切换到 $target"
+		return 0
+	fi
+	# Never tear down a newly arrived call during recovery.
+	case "$(current_mode)" in
+	airsim) agent_idle || return 78 ;;
+	suixinghao) vendor_idle || return 78 ;;
+	*) vendor_quiet || return 78 ;;
+	esac
+	log "目标检查未通过，尝试恢复 $prev"
+	if "switch_to_$prev" && persist_mode "$prev"; then
+		log "已恢复 $prev"
+		return 79
+	fi
+	log "未确认恢复，请检查服务状态"
 	return 1
+}
+
+set_mode() {
+	exec 8>"$MODE_LOCK" 9>"$SERVICE_LOCK"
+	flock -n -x 8 && flock -n -x 9 || return 75
+	# Do not pass our descriptors to service scripts or their daemons.
+	( switch_locked "$1" ) 8>&- 9>&-
 }
 
 case "${1:-status}" in
 status) current_mode ;;
+busy) ( flock -n -s 8 ) 8>"$MODE_LOCK" && echo false || echo true ;;
 set) [ $# -ge 2 ] || { echo "用法: airsim-mode set airsim|suixinghao" >&2; exit 2; }; set_mode "$2" ;;
 *) echo "用法: airsim-mode status|set airsim|suixinghao" >&2; exit 2 ;;
 esac

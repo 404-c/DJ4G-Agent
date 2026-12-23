@@ -143,7 +143,7 @@ func (r *recorder) stop() (string, error) {
 	r.mu.Lock()
 	r.lastPath = path
 	r.mu.Unlock()
-	log.Printf("recording stopped path=%s", path)
+	log.Print("recording stopped")
 	return path, nil
 }
 

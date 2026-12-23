@@ -14,11 +14,53 @@ func bufferedUplink() bool { return os.Getenv("AIRSIM_UPLINK_JITTER") == "1" }
 
 // 只保留当前或最近一次会话的计数，不保留音频。
 type uplinkStats struct {
-	mu                                                   sync.Mutex
-	previous                                             time.Time
-	gaps, longestMS, underflows, discarded, padded, sent int64
-	depth, peak, target                                  int
-	buffered                                             bool
+	mu                                                                        sync.Mutex
+	started, previous, previousCapture                                        time.Time
+	captured, captureGaps, maxCaptureGap, maxWriteMS, slowWrites, writeErrors int64
+	concealed                                                                 int64
+	events                                                                    []timingEvent
+	paced                                                                     map[string]any
+	warmed                                                                    bool
+	gaps, longestMS, underflows, discarded, padded, sent                      int64
+	depth, peak, target                                                       int
+	buffered                                                                  bool
+}
+
+// Relative time only. Do not retain PCM, identifiers or the wall clock.
+type timingEvent struct {
+	At    int64  `json:"at_ms"`
+	Kind  string `json:"kind"`
+	Value int64  `json:"value"`
+}
+
+const maxTimingEvents = 48
+
+func (s *uplinkStats) eventLocked(now time.Time, kind string, value int64) {
+	if s.started.IsZero() {
+		s.started = now
+	}
+	if len(s.events) >= maxTimingEvents {
+		copy(s.events, s.events[1:])
+		s.events = s.events[:maxTimingEvents-1]
+	}
+	s.events = append(s.events, timingEvent{max(0, now.Sub(s.started).Milliseconds()), kind, value})
+}
+
+func (s *uplinkStats) capturedAt(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.previousCapture.IsZero() {
+		ms := now.Sub(s.previousCapture).Milliseconds()
+		s.maxCaptureGap = max(s.maxCaptureGap, ms)
+		if ms >= 80 {
+			s.captureGaps++
+			s.eventLocked(now, "capture_gap_ms", ms)
+		}
+	} else {
+		s.eventLocked(now, "first_capture", 1)
+	}
+	s.captured++
+	s.previousCapture = now
 }
 
 func (s *uplinkStats) received(now time.Time) {
@@ -28,8 +70,12 @@ func (s *uplinkStats) received(now time.Time) {
 		ms := now.Sub(s.previous).Milliseconds()
 		if ms >= 80 {
 			s.gaps++
+			s.eventLocked(now, "uplink_gap_ms", ms)
 		}
 		s.longestMS = max(s.longestMS, ms)
+	}
+	if s.previous.IsZero() {
+		s.eventLocked(now, "first_uplink", 1)
 	}
 	s.previous = now
 }
@@ -37,7 +83,12 @@ func (s *uplinkStats) received(now time.Time) {
 func (s *uplinkStats) snapshot() map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return map[string]any{"buffered": s.buffered, "max_read_gap_ms": s.longestMS, "read_gaps_80ms": s.gaps,
+	return map[string]any{
+		"concealed_frames": s.concealed, "events": append([]timingEvent{}, s.events...), "device_clock_available": false,
+		"device_delay_available": false, "downlink_pacer": s.paced, "prewarmed": s.warmed,
+		"capture_frames": s.captured, "capture_gaps_80ms": s.captureGaps, "max_capture_gap_ms": s.maxCaptureGap,
+		"max_pipe_write_ms": s.maxWriteMS, "slow_pipe_writes_40ms": s.slowWrites, "pipe_write_errors": s.writeErrors,
+		"buffered": s.buffered, "max_read_gap_ms": s.longestMS, "read_gaps_80ms": s.gaps,
 		"underflows": s.underflows, "dropped_frames": s.discarded, "fill_frames": s.padded, "written_frames": s.sent,
 		"queued_frames": s.depth, "peak_frames": s.peak, "target_frames": s.target}
 }
@@ -45,11 +96,17 @@ func (s *uplinkStats) snapshot() map[string]any {
 // 每帧 20 ms。满队列优先释放静音，正常播放只在积压时跳过静音。
 // 连续断流只提高一次目标，10 秒平稳后下降，最多缓存 240 ms。
 type qdcPlayout struct {
-	stats   *uplinkStats
-	queue   [uplinkQueueFrames][]byte
-	playing bool
-	stable  int
-	last    int16
+	stats      *uplinkStats
+	queue      [uplinkQueueFrames][]byte
+	playing    bool
+	stable     int
+	last       int16
+	overTarget int
+	recovering bool
+	missing    int
+	previous   []byte
+	ready      chan struct{}
+	readyOnce  sync.Once
 }
 
 func (q *qdcPlayout) discard(i int) {
@@ -60,7 +117,7 @@ func (q *qdcPlayout) discard(i int) {
 }
 
 func quietPCM(frame []byte) bool {
-	for i := 0; i < len(frame); i += 2 {
+	for i := 0; i+1 < len(frame); i += 2 {
 		x := int16(binary.LittleEndian.Uint16(frame[i:]))
 		if x > 24 || x < -24 {
 			return false
@@ -84,10 +141,17 @@ func (q *qdcPlayout) push(frame []byte) bool {
 		}
 		q.discard(slot)
 		s.discarded++
+		s.eventLocked(time.Now(), "uplink_drop", s.discarded)
+		if slot == 0 {
+			q.recovering = true
+		}
 	}
 	q.queue[s.depth] = frame
 	s.depth++
 	s.peak = max(s.peak, s.depth)
+	if q.ready != nil && s.depth >= s.target {
+		q.readyOnce.Do(func() { close(q.ready) })
+	}
 	return full
 }
 
@@ -99,11 +163,22 @@ func (q *qdcPlayout) next() (frame []byte, fill, trimmed bool) {
 		q.playing = false
 		q.stable = 0
 		s.underflows++
+		q.overTarget = 0
+		q.recovering = true
+		s.eventLocked(time.Now(), "uplink_underflow", s.underflows)
 		s.target = min(s.target+1, 5)
 	}
-	if !q.playing && s.depth < s.target {
-		// 2 ms 线性衰减到零，避免重复上一整帧语音。
+	// Never withhold recovered speech just to rebuild the queue. Refill
+	// during a pause or at stream startup, not in the middle of a word.
+	if !q.playing && s.depth < s.target && (!q.recovering || s.depth == 0 || quietPCM(q.queue[0])) {
+		q.missing++
 		frame = make([]byte, FrameBytes)
+		if voicedGap(frame, q.previous, q.missing) {
+			s.concealed++
+			q.last = int16(binary.LittleEndian.Uint16(frame[FrameBytes-2:]))
+			return frame, true, false
+		}
+		// 2 ms 线性衰减到零，避免重复上一整帧语音。
 		for i := 0; i < 16; i++ {
 			binary.LittleEndian.PutUint16(frame[2*i:], uint16(int32(q.last)*int32(15-i)/16))
 		}
@@ -111,52 +186,106 @@ func (q *qdcPlayout) next() (frame []byte, fill, trimmed bool) {
 		return frame, true, false
 	}
 	q.playing = true
+	q.missing = 0
 	q.stable++
 	if q.stable%500 == 0 {
 		s.target = max(2, s.target-1)
 	}
-	if s.depth > s.target+2 && quietPCM(q.queue[0]) {
-		q.discard(0)
+	// Allow normal five-frame bursts. Drain sustained excess in speech
+	// slowly, with at most one splice per 200ms. Prefer dropping silence.
+	if s.depth > s.target+2 {
+		q.overTarget++
+	} else {
+		q.overTarget = 0
+	}
+	if s.depth > s.target+2 && ((q.overTarget >= 3 && quietPCM(q.queue[0])) || q.overTarget >= 10) {
+		slot := 0
+		for j := 0; j < s.depth; j++ {
+			if quietPCM(q.queue[j]) {
+				slot = j
+				break
+			}
+		}
+		q.discard(slot)
+		if slot == 0 {
+			q.recovering = true
+		}
+		q.overTarget = 0
 		s.discarded++
+		s.eventLocked(time.Now(), "uplink_trim", s.discarded)
 		trimmed = true
 	}
 	frame = q.queue[0]
 	q.discard(0)
+	if q.recovering {
+		smoothJoin(frame, q.last)
+		q.recovering = false
+	}
+	q.previous = frame
 	q.last = int16(binary.LittleEndian.Uint16(frame[FrameBytes-2:]))
 	return frame, false, trimmed
 }
 
 func (b *Bridge) writeUplink(w io.Writer, stats *uplinkStats, frame []byte, fill bool) error {
-	if err := writeFull(w, frame); err != nil {
+	start := time.Now()
+	err := writeFull(w, frame)
+	end := time.Now()
+	stats.mu.Lock()
+	defer stats.mu.Unlock()
+	elapsed := end.Sub(start).Milliseconds()
+	stats.maxWriteMS = max(stats.maxWriteMS, elapsed)
+	if elapsed >= 40 {
+		stats.slowWrites++
+		stats.eventLocked(end, "pipe_write_ms", elapsed)
+	}
+	if err != nil {
+		stats.writeErrors++
+		stats.eventLocked(end, "pipe_error", stats.writeErrors)
 		return err
 	}
-	stats.mu.Lock()
 	if fill {
-		b.Silence.Add(1)
+		if quietPCM(frame) {
+			b.Silence.Add(1)
+		}
 		stats.padded++
 	} else {
 		b.RX.Add(1)
 		stats.sent++
 	}
-	stats.mu.Unlock()
 	return nil
 }
 
 func (b *Bridge) playUplink(ctx context.Context, q *qdcPlayout, w io.Writer) error {
+	// The client's second frame and the first timer used to race at 20 ms.
+	// Start on the actual buffer watermark. A running, prewarmed ALSA stream
+	// still needs servicing within one period if the network is late.
+	wait := 40 * time.Millisecond
+	if q.stats.warmed {
+		wait = 20 * time.Millisecond
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-q.ready:
+	case <-time.After(wait):
+	}
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		frame, fill, trimmed := q.next()
+		if trimmed {
+			b.Dropped.Add(1)
+		}
+		if err := b.writeUplink(w, q.stats, frame, fill); err != nil {
+			return err
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tick.C:
-			frame, fill, trimmed := q.next()
-			if trimmed {
-				b.Dropped.Add(1)
-			}
-			if err := b.writeUplink(w, q.stats, frame, fill); err != nil {
-				return err
-			}
 		}
 	}
 }

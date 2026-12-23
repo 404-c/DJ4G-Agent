@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -17,6 +18,7 @@ import (
 	"github.com/warthog618/sms/encoding/tpdu"
 )
 
+var errSMSUnknown = errors.New("短信提交未确认，请勿重复发送")
 var smsTarget = regexp.MustCompile(`^\+?[0-9]{3,20}$`)
 var mmsLinkRe = regexp.MustCompile(`https?://[^\x00-\x20"'<>]+`)
 
@@ -49,6 +51,9 @@ func mmsNotifyContent(text string) (string, bool) {
 // 短号码/服务号（95516、10086 等）用 TON=0x81（unknown）。
 func smsPDUAddress(number string) (addr string, toa byte) {
 	n := normalizeDialNumber(number)
+	if n == "+8610086" {
+		return "10086", 0x81
+	}
 	if strings.HasPrefix(n, "+") {
 		return strings.TrimPrefix(n, "+"), 0x91
 	}
@@ -164,10 +169,31 @@ var smsSubmitMu sync.Mutex
 
 // sendSMS 通过 PDU 模式发送（GSM7/UCS2 自动选择，长短信带 UDH concat）。
 // 返回发送的短信条数（分片数）。
+func smsFailure(confirmed int, err error) map[string]any {
+	msg := "短信未提交，请检查号码、短信中心和模块状态"
+	unknown := confirmed > 0 || errors.Is(err, errSMSUnknown)
+	switch {
+	case confirmed > 0:
+		msg = fmt.Sprintf("已有 %d 段提交成功，其余分段未确认，请勿整条重发", confirmed)
+	case unknown:
+		msg = "短信提交结果未知，请先核对记录，勿重复发送"
+	case errors.Is(err, errSMSBusy):
+		msg = "设备忙，未提交本次短信"
+	}
+	return map[string]any{"sent": false, "segments": confirmed, "uncertain": unknown, "error": msg, "busy": errors.Is(err, errSMSBusy)}
+}
+
+var errSMSBusy = errors.New("SMS busy")
+
 func sendSMS(number, text string) (int, error) {
 	// 防止长短信分片交叉发出，也让维护探测识别正在提交的短信。
-	smsSubmitMu.Lock()
+	if !smsSubmitMu.TryLock() {
+		return 0, errSMSBusy
+	}
 	defer smsSubmitMu.Unlock()
+	if modeChanging() {
+		return 0, errSMSBusy
+	}
 	pdus, err := encodeSMSSubmit(number, text)
 	if err != nil {
 		return 0, err
@@ -273,34 +299,16 @@ func splitCSV(value string) []string {
 	return out
 }
 
-// ingestSMS 入库（去重由 store.add 负责）。
-func ingestSMS(m *smsMessage) {
-	if text, ok := mmsNotifyContent(m.Content); ok {
-		m.Content = text
-	}
-	if m.key == "" {
-		m.key = fmt.Sprintf("sms|%s|%s|%d|%s", m.Sender, m.Timestamp, m.Type, m.Content)
-	}
-	if !db.add(m) {
+// Only notify once the full message has been committed.
+func notifySMS(m *smsMessage) {
+	if m == nil {
 		return
 	}
-	log.Printf("sms +%s %s %q", m.Peer, m.Timestamp, truncate(m.Content, 40))
-	debugAdd("sms", "event", "收到短信 "+maskPhone(m.Peer), "", map[string]string{
+	log.Printf("sms received chars=%d", len([]rune(m.Content)))
+	debugAdd("sms", "event", "收到短信", "", map[string]string{
 		"direction": "incoming",
 		"timestamp": m.Timestamp,
 		"chars":     strconv.Itoa(len([]rune(m.Content))),
 	})
 	pushIncomingSMS(m)
-}
-
-// deleteSMSAt 删除模组存储里的单条短信（App ack 后调用）。
-func deleteSMSAt(memory string, index int) error {
-	if memory != "SM" && memory != "ME" {
-		return fmt.Errorf("unknown memory %q", memory)
-	}
-	if _, err := atOK(fmt.Sprintf(`AT+CPMS="%s","%s","%s"`, memory, memory, memory), 5*time.Second); err != nil {
-		return err
-	}
-	_, err := atOK(fmt.Sprintf("AT+CMGD=%d", index), 5*time.Second)
-	return err
 }

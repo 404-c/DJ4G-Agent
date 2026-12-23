@@ -1,6 +1,7 @@
 package cloudagent
 
 import (
+	"os"
 	"sync"
 	"time"
 )
@@ -101,7 +102,10 @@ func (a *agent) observeCellularRegistration(registration int, source string) {
 		tracker.outageSince = now
 		tracker.status = "等待网络注册"
 	}
-	if tracker.inFlight {
+	// On the integrated QDC507 the serial port and recovery budget
+	// belong to the device watchdog. Keep diagnostics but never start a
+	// second, independent radio recovery loop.
+	if tracker.inFlight || os.Getenv("AIRSIM_RECOVERY_OWNER") == "watchdog" {
 		tracker.mu.Unlock()
 		return
 	}

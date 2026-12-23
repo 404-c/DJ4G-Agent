@@ -7,8 +7,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -67,33 +65,28 @@ func pushIncomingSMS(m *smsMessage) {
 			payload["code"] = code
 		}
 		body, _ := json.Marshal(payload)
-		client := &http.Client{Timeout: 12 * time.Second}
-		url := pushRelayBase(reg.RelayURL) + "/v1/events/sms"
-		for attempt := 0; attempt < 3; attempt++ {
-			if attempt > 0 {
-				time.Sleep(time.Duration(1<<attempt) * time.Second)
-			}
-			resp, err := client.Post(url, "application/json", bytes.NewReader(body))
-			if err != nil {
-				log.Printf("sms push attempt %d failed: %v", attempt+1, err)
-				continue
-			}
-			if resp.StatusCode >= 300 {
-				b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-				// logd 单条有长度上限；诊断细节另写文件便于取证（限制 64KB 防止写爆 /tmp）。
-				if fi, ferr := os.Stat("/tmp/sms-push-debug.log"); ferr == nil && fi.Size() > 64*1024 {
-					_ = os.Truncate("/tmp/sms-push-debug.log", 0)
-				}
-				if f, ferr := os.OpenFile("/tmp/sms-push-debug.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); ferr == nil {
-					fmt.Fprintf(f, "%s status=%d delivery=%s url=%s body=%q payload=%q\n",
-						time.Now().Format(time.RFC3339), resp.StatusCode, deliveryID, url, string(b), string(body))
-					f.Close()
-				}
-				log.Printf("sms push %d body=%s", resp.StatusCode, truncate(string(b), 120))
-			}
-			resp.Body.Close()
-			log.Printf("sms push -> %d (%s)", resp.StatusCode, fmt.Sprintf("%s", truncate(m.Content, 24)))
-			return
-		}
+		submitSMSPush(eventClient(), reg.RelayURL, body)
 	}()
+}
+
+// Never log the payload, URL, token, remote error body or response headers.
+func submitSMSPush(client *http.Client, raw string, body []byte) {
+	base := pushRelayBase(raw)
+	if base == "" {
+		log.Print("sms push skipped: invalid relay")
+		return
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(1<<attempt) * time.Second)
+		}
+		resp, err := client.Post(base+"/v1/events/sms", "application/json", bytes.NewReader(body))
+		if err != nil {
+			log.Printf("sms push attempt %d failed", attempt+1)
+			continue
+		}
+		resp.Body.Close()
+		log.Printf("sms push status=%d", resp.StatusCode)
+		return
+	}
 }

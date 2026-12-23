@@ -3,14 +3,14 @@
 'require rpc';
 'require poll';
 
-// Use the firmware's PDU service and its AT lock, never the Agent's text-mode SMS API.
+// The integrated PDU service owns the AT lock and returns confirmed segment counts.
 var listSMS = rpc.declare({ object: 'airsim', method: 'sms_list', params: ['page'], expect: {}, reject: true, nobatch: true });
-var showSMS = rpc.declare({ object: 'mu300dash', method: 'sms_show', params: ['id'], expect: {}, reject: true, nobatch: true });
+var showSMS = rpc.declare({ object: 'airsim', method: 'sms_show', params: ['id'], expect: {}, reject: true, nobatch: true });
 var sendSMS = rpc.declare({ object: 'airsim', method: 'sms_send', params: ['num', 'text'], expect: {}, reject: true, nobatch: true });
 var getPhoneSMSStatus = rpc.declare({ object: 'airsim', method: 'sms_status', expect: {}, reject: true, nobatch: true });
-var getJob = rpc.declare({ object: 'mu300dash', method: 'sms_job', expect: {}, reject: true, nobatch: true });
+var getJob = rpc.declare({ object: 'airsim', method: 'sms_job', expect: {}, reject: true, nobatch: true });
 var delSMS = rpc.declare({ object: 'airsim', method: 'sms_delete', params: ['id'], expect: {}, reject: true, nobatch: true });
-var delAllSMS = rpc.declare({ object: 'airsim', method: 'sms_delete_all', expect: {}, reject: true, nobatch: true });
+var delAllSMS = rpc.declare({ object: 'airsim', method: 'sms_delete_all', params: ['revision'], expect: {}, reject: true, nobatch: true });
 
 return baseclass.extend({
  render: function(split) {
@@ -68,15 +68,15 @@ return baseclass.extend({
     if (page > pages) { page = pages; signature = ''; return; }
     count.textContent = (Number(result.unread) || 0) + ' 条未读';
     listHint.textContent = '共 ' + (Number(result.total) || 0) + ' 条 · 第 ' + page + ' / ' + pages + ' 页 · 自动刷新';
-    var current = JSON.stringify(result.msgs);
+    var current = JSON.stringify([result.revision, result.total, result.msgs]);
     if (current !== signature) {
      list.replaceChildren();
      result.msgs.forEach(function(m) {
-      if (!/^[0-9]{1,6}$/.test(String(m.id))) return;
+      if (!/^(?:[0-9]{1,6}|[0-9a-f]{32})$/.test(String(m.id))) return;
       var read = button(m.status === 'unread' ? '查看全文 · 标记已读' : '查看全文', function() { return openMessage(String(m.id), String(m.peer || '未知号码')); }, 'as-text-button');
       var del = button('删除', async function() {
        if (!window.confirm('删除这条来自 ' + String(m.peer || '未知号码') + ' 的短信？\n删除后不可恢复。')) return;
-       try { await delSMS(String(m.id)); signature = ''; await refreshList(); }
+       try { var response = await delSMS(String(m.id)); if (!response || !response.ok || response.deleted !== 1) throw Error('请刷新后核对'); if (selected === String(m.id)) { selected = ''; full.hidden = true; fullBody.textContent = ''; } signature = ''; await refreshList(); }
        catch (e) { listHint.textContent = '删除失败：' + (e.message || '未知错误'); }
       }, 'as-text-button');
       list.appendChild(E('article', { 'class': 'as-sms-item' }, [
@@ -86,14 +86,26 @@ return baseclass.extend({
       ]));
      });
      if (!result.msgs.length) list.appendChild(E('p', { 'class': 'as-caption' }, '暂无短信。新短信由设备原生服务自动接收。'));
-     else list.appendChild(E('div', { 'class': 'as-buttons' }, [button('清空全部短信', async function() {
-      if (!window.confirm('确定删除设备上的全部 ' + result.msgs.length + ' 条短信？\n此操作不可恢复，建议先确认没有要保留的验证码。')) return;
-      try { await delAllSMS(); signature = ''; await refreshList(); }
-      catch (e) { listHint.textContent = '清空失败：' + (e.message || '未知错误'); }
-     }, 'as-text-button')]));
+     else if (/^[0-9a-f]{32}$/.test(result.revision) && Number.isSafeInteger(result.total) && result.total >= result.msgs.length) {
+      var clear = button('清空全部短信', async function() {
+       if (clear.disabled || loading || current !== signature) return;
+       if (!window.confirm('确定清空所有页面共 ' + result.total + ' 条短信？\n删除后无法恢复。如果短信列表有变化，本次清空会取消。')) return;
+       clear.disabled = true;
+       var cleared = false;
+       try {
+        var response = await delAllSMS(result.revision);
+        cleared = !!(response && response.ok === true && response.deleted === result.total);
+        if (cleared) { selected = ''; full.hidden = true; fullBody.textContent = ''; }
+       } catch (_) {}
+       signature = '';
+       await refreshList();
+       if (!cleared) listHint.textContent = '未确认清空，列表可能有变化。请刷新核对，不会自动重试。';
+      }, 'as-text-button');
+      list.appendChild(E('div', { 'class': 'as-buttons' }, [clear]));
+     }
      signature = current;
     }
-   } catch (_) { listHint.textContent = '短信读取失败。请确认固件支持 mu300dash 短信接口，并稍后刷新。'; }
+   } catch (_) { listHint.textContent = '短信读取失败，请检查 DJ4G-Agent 服务后刷新。'; }
    finally { loading = false; lastList = Date.now(); update(); }
   }
   async function openMessage(id, peer) {
@@ -143,7 +155,15 @@ return baseclass.extend({
    sending = true; update(); message('pending', '正在提交短信，请勿重复操作…');
    try {
     var result = await sendSMS(draft.number, draft.text);
-    if (result && result.ok && result.started) {
+    if (result && result.ok === true && result.sent === true && Number.isInteger(result.segments) && result.segments > 0 && !result.uncertain && !result.error) {
+     number.value = ''; body.value = '';
+     message('success', '已确认提交 ' + result.segments + ' 段短信，不代表对方已收到。');
+    } else if (result && result.sent === false && result.uncertain === false && !result.segments) {
+     message('error', result.busy ? '设备忙，本次短信未提交。草稿已保留。' : '短信未提交，请检查号码、短信中心和模块状态。草稿已保留。');
+    } else if (result && result.uncertain === true && Number.isInteger(result.segments) && result.segments > 0) {
+     uncertain = true;
+     message('error', '已确认提交 ' + result.segments + ' 段，其余分段未确认。草稿已保留，请勿整条重发。');
+    } else if (result && result.ok && result.started) {
      running = true; watching = true;
      message('pending', '短信已排入设备发送任务，正在等待基带确认。');
     } else if (result && result.busy) {

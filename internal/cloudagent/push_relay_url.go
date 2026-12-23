@@ -98,7 +98,7 @@ func normalizePushRelayURL(raw string) string {
 			return public
 		}
 	case strings.EqualFold(u.Scheme, "http"):
-		if samePort || (upstream != "" && strings.EqualFold(u.Hostname(), upstream)) {
+		if (ip && samePort) || (upstream != "" && strings.EqualFold(u.Hostname(), upstream)) {
 			return public
 		}
 		if ip {

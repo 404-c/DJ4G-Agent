@@ -4,7 +4,7 @@
 # 用法：
 #   packaging/ipk/build-ipk.sh
 # 可选环境变量：
-#   VERSION=0.1.2-r49            包版本
+#   VERSION=0.1.2-r50            包版本
 #   ARCH_PKG=aarch64_cortex-a53 包的 Architecture 字段
 #   GOARCH=arm64                交叉编译目标
 #   BINARY=/path/to/DJ4G-Agent  用现成二进制，跳过编译
@@ -48,6 +48,13 @@ cp "$ROOT/third_party/alsa-utils/arecord" "$STAGE/opt/airsim/bin/arecord"
 cp "$ROOT/third_party/alsa-utils/aplay" "$STAGE/opt/airsim/bin/aplay"
 chmod 755 "$STAGE/opt/airsim/bin/arecord" "$STAGE/opt/airsim/bin/aplay"
 mkdir -p "$STAGE/usr/libexec"
+( cd "$ROOT/cmd/suixinghao-check" && GOOS=linux GOARCH="$GOARCH" CGO_ENABLED=0 \
+	go build -mod=vendor -trimpath -buildvcs=false -ldflags "-s -w" -o "$STAGE/usr/libexec/airsim-vendor-check" . )
+chmod 755 "$STAGE/usr/libexec/airsim-vendor-check"
+mkdir -p "$STAGE/usr/share/dj4g-agent/licenses"
+cp "$ROOT/cmd/suixinghao-check/vendor/gopkg.in/yaml.v3/NOTICE" "$STAGE/usr/share/dj4g-agent/licenses/NOTICE.yaml"
+cp "$ROOT/cmd/suixinghao-check/LICENSE.suixinghao" "$STAGE/usr/share/dj4g-agent/licenses/"
+cp "$ROOT/cmd/suixinghao-check/vendor/gopkg.in/yaml.v3/LICENSE" "$STAGE/usr/share/dj4g-agent/licenses/LICENSE.yaml"
 printf '%s\n' "$VERSION" > "$STAGE/usr/libexec/airsim-agent.version"
 md5sum "$STAGE/usr/bin/DJ4G-Agent" | cut -d' ' -f1 > "$STAGE/usr/libexec/airsim-agent.md5"
 
@@ -101,7 +108,7 @@ say "写 control"
 cat > "$CTRL/control" <<EOF
 Package: $NAME
 Version: $VERSION
-Depends: libc, luci-base, rpcd, ca-bundle, bash, adb, alsa-lib
+Depends: libc, luci-base, rpcd, ca-bundle, bash, adb, alsa-lib, curl, jq, flock
 Section: utils
 Priority: optional
 Architecture: $ARCH_PKG

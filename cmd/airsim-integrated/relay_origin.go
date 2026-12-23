@@ -106,7 +106,7 @@ func relayHTTPClient(timeout time.Duration) *http.Client {
 		TLSHandshakeTimeout: 10 * time.Second,
 		TLSClientConfig:     relayTLSConfig(),
 	}
-	return &http.Client{Transport: tr, Timeout: timeout}
+	return &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: noRelayRedirect}
 }
 
 // isHTTPServerMismatch 判断响应是不是“把 HTTP 打到了 HTTPS 端口”。

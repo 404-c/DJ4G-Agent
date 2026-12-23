@@ -33,3 +33,7 @@
 | Tailscale（可选） | <https://tailscale.com> | BSD-3-Clause | 可选配对/管理链路，不内嵌 |
 
 完整清单与依赖许可证见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+
+## r50 本机服务适配
+
+切换前的本机检查使用随行号 server-v0.2.0 的 [上游客户端和 MIT 许可](cmd/suixinghao-check/README.md)。其 YAML 依赖和许可独立保留。未包含 HiDeck 或随行号服务程序及用户配置。

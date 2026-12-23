@@ -14,6 +14,7 @@ import (
 
 type concatInfo struct {
 	IsConcat bool
+	Bits     int
 	Ref      int
 	Total    int
 	Seq      int
@@ -108,9 +109,9 @@ func decodeATDeliver(fullPDU []byte) (sender, text string, ts time.Time, concat 
 	}
 	if t.UDH != nil {
 		if seg, seq, ref, ok := t.UDH.ConcatInfo8(); ok && seg > 1 {
-			concat = concatInfo{IsConcat: true, Ref: ref, Total: seg, Seq: seq}
+			concat = concatInfo{IsConcat: true, Bits: 8, Ref: ref, Total: seg, Seq: seq}
 		} else if seg, seq, ref, ok := t.UDH.ConcatInfo16(); ok && seg > 1 {
-			concat = concatInfo{IsConcat: true, Ref: ref, Total: seg, Seq: seq}
+			concat = concatInfo{IsConcat: true, Bits: 16, Ref: ref, Total: seg, Seq: seq}
 		}
 	}
 	text = strings.ToValidUTF8(string(msg), "")

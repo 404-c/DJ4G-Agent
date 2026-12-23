@@ -240,7 +240,7 @@ func newPushHTTPClient() *http.Client {
 	transport.TLSHandshakeTimeout = 15 * time.Second
 	transport.ResponseHeaderTimeout = 15 * time.Second
 	transport.IdleConnTimeout = 90 * time.Second
-	return &http.Client{Timeout: 30 * time.Second, Transport: transport}
+	return &http.Client{Timeout: 30 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 func dialPushAddress(ctx context.Context, baseDialer *net.Dialer, network, address string) (net.Conn, error) {
@@ -948,13 +948,7 @@ func (a *agent) pushRegister(response http.ResponseWriter, request *http.Request
 		return
 	}
 	if err := a.push.store(registration); err != nil {
-		// 诊断：注册被拒时记录关键字段（token 只记长度，不落敏感值）。
-		log.Printf("push register rejected: %v (env=%q bundle=%q watch_bundle=%q relay=%q device=%q voip=%d alert=%d watch=%d last=%d local=%v)",
-			err, registration.Environment, registration.BundleID, registration.WatchBundleID,
-			registration.RelayURL, registration.DeviceID,
-			len(registration.VoIPToken), len(registration.AlertToken),
-			len(registration.WatchVoIPToken), len(registration.LiveActivityPushToStartToken),
-			registration.LocalMode)
+		log.Printf("push register rejected (local=%v)", registration.LocalMode)
 		writeError(response, http.StatusBadRequest, err.Error())
 		return
 	}

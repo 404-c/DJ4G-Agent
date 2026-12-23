@@ -14,9 +14,7 @@
           "sms_list",
           "sms_status",
           "recordings_list",
-          "run_mode"
-        ],
-        "mu300dash": [
+          "run_mode",
           "sms_show",
           "sms_job"
         ]

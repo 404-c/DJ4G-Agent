@@ -258,11 +258,11 @@ func (m *serialModem) cmdLocked(text string, timeout time.Duration) (string, err
 		m.recordATSuccess()
 		debugAddThrottled("at-error:"+label, 10*time.Second, "at", "error",
 			"AT 错误: "+label, "模组拒绝命令", map[string]string{"cmd": label})
-		return out, fmt.Errorf("AT error: %s", firstLineOf(out))
+		return out, fmt.Errorf("AT command rejected")
 	}
 	m.recordATSuccess()
 	if label == text && shouldLogATCommand(label) {
-		debugAdd("at", "response", label, debugTruncate(out, 2048), map[string]string{"cmd": label})
+		debugAdd("at", "response", label, "OK", map[string]string{"cmd": label})
 	}
 	return out, nil
 }
@@ -327,8 +327,11 @@ func (m *serialModem) sendCMGS(pdu string, timeout time.Duration) (string, error
 	m.lines = nil
 	m.done = make(chan struct{})
 	m.rmu.Unlock()
-	if _, err := m.f.Write(append([]byte(pdu), 0x1a)); err != nil {
-		return "", err
+	if n, err := m.f.Write(append([]byte(pdu), 0x1a)); err != nil || n != len(pdu)+1 {
+		m.rmu.Lock()
+		m.active = false
+		m.rmu.Unlock()
+		return "", errSMSUnknown
 	}
 	select {
 	case <-m.done:
@@ -336,13 +339,13 @@ func (m *serialModem) sendCMGS(pdu string, timeout time.Duration) (string, error
 		m.rmu.Lock()
 		m.active = false
 		m.rmu.Unlock()
-		return "", fmt.Errorf("CMGS timeout")
+		return "", errSMSUnknown
 	}
 	m.rmu.Lock()
 	out := strings.Join(m.lines, "\n")
 	m.rmu.Unlock()
 	if !confirmedSMSSubmit(out) {
-		return out, fmt.Errorf("未收到模组短信提交确认，请勿自动重发")
+		return out, errSMSUnknown
 	}
 	return out, nil
 }
@@ -426,7 +429,7 @@ func (m *serialModem) promptCommand(cmd string, payload []byte, timeout time.Dur
 	if !strings.Contains(out, "OK") {
 		m.recordATSuccess()
 		debugAddThrottled("at-cmgs-error", 10*time.Second, "at", "error",
-			"短信发送被模组拒绝", debugTruncate(out, 2048), nil)
+			"短信发送被模组拒绝", "OK", nil)
 		return out, fmt.Errorf("send failed: %s", firstLineOf(out))
 	}
 	m.recordATSuccess()
@@ -447,7 +450,7 @@ func atOK(cmd string, timeout time.Duration) (string, error) {
 		return out, err
 	}
 	if !strings.Contains(out, "OK") && !strings.Contains(out, ">") {
-		return out, fmt.Errorf("AT error: %q", truncate(out, 120))
+		return out, fmt.Errorf("AT response not confirmed")
 	}
 	return out, nil
 }
@@ -470,102 +473,18 @@ type smsMessage struct {
 }
 
 type store struct {
-	mu   sync.Mutex
-	msgs map[string]*smsMessage
-	seen map[string]bool
-	next int64
-	// changes 只统计新增条数，供高频扫描判断「这轮有没有新消息」，
-	// 避免兜底周期缩短后每轮都重写 sms.json。
-	changes int64
+	mu      sync.Mutex
+	msgs    map[string]*smsMessage
+	seen    map[string]bool
+	next    int64
+	path    string
+	pending map[string]*pendingSMS
+	failed  bool
 }
-
-var db = &store{msgs: map[string]*smsMessage{}, seen: map[string]bool{}, next: 1}
 
 const storePath = "/root/dj4g/sms.json"
 
-func (s *store) save() {
-	s.mu.Lock()
-	if len(s.msgs) == 0 {
-		// 空库绝不覆盖已有文件：载入失败或数据丢失时保留现场。
-		if fi, err := os.Stat(storePath); err == nil && fi.Size() > 8 {
-			s.mu.Unlock()
-			return
-		}
-	}
-	raw, _ := json.MarshalIndent(s.msgs, "", " ")
-	s.mu.Unlock()
-	_ = os.MkdirAll("/root/dj4g", 0o700)
-	tmp := storePath + ".tmp"
-	if os.WriteFile(tmp, raw, 0o600) == nil {
-		_ = os.Rename(tmp, storePath)
-	}
-}
-
-// saveForce 跳过空库保护：App 明确删除后必须落盘，否则重启会复活旧消息。
-func (s *store) saveForce() {
-	s.mu.Lock()
-	raw, _ := json.MarshalIndent(s.msgs, "", " ")
-	s.mu.Unlock()
-	_ = os.MkdirAll("/root/dj4g", 0o700)
-	tmp := storePath + ".tmp"
-	if os.WriteFile(tmp, raw, 0o600) == nil {
-		_ = os.Rename(tmp, storePath)
-	}
-}
-
-func (s *store) load() {
-	raw, err := os.ReadFile(storePath)
-	if err != nil {
-		return
-	}
-	var msgs map[string]*smsMessage
-	if json.Unmarshal(raw, &msgs) != nil {
-		_ = os.Rename(storePath, fmt.Sprintf("%s.bad-%d", storePath, time.Now().Unix()))
-		return
-	}
-	seen := map[int64]bool{}
-	for _, m := range msgs {
-		if m.ID >= s.next {
-			s.next = m.ID + 1
-		}
-		if m.key == "" {
-			// key 是内部字段不会被序列化；加载后按内容重建，否则删除会失效。
-			m.key = fmt.Sprintf("load|%d|%s|%s", m.ID, m.Peer, hash(m.Content))
-		}
-		s.msgs[m.key] = m
-	}
-	// 修复历史重复 ID：保证每个消息的 ID 唯一，否则按 ID 删除会删错/删不掉。
-	for _, m := range s.msgs {
-		if seen[m.ID] {
-			m.ID = s.next
-			s.next++
-		}
-		seen[m.ID] = true
-	}
-}
-
-func (s *store) add(m *smsMessage) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.msgs[m.key]; ok {
-		return false
-	}
-	if s.seen[m.key] {
-		return false
-	}
-	m.ID = s.next
-	s.next++
-	s.msgs[m.key] = m
-	s.changes++
-	return true
-}
-
-// changeCount 返回累计新增条数，用于判断一轮扫描是否读到了新短信。
-func (s *store) changeCount() int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.changes
-}
+var db = newSMSStore(storePath)
 
 func (s *store) list() []*smsMessage {
 	s.mu.Lock()
@@ -586,40 +505,6 @@ func (s *store) list() []*smsMessage {
 		return msgs[i].Timestamp < msgs[j].Timestamp
 	})
 	return msgs
-}
-
-// merge 把长短信分片按 (peer, ref, total) 合并；分片未齐时保留原文。
-func (s *store) merge() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	groups := map[string][]*smsMessage{}
-	for _, m := range s.msgs {
-		if m.total > 1 {
-			groups[fmt.Sprintf("%s|%d|%d", m.Peer, m.ref, m.total)] = append(groups[fmt.Sprintf("%s|%d|%d", m.Peer, m.ref, m.total)], m)
-		}
-	}
-	for _, parts := range groups {
-		if len(parts) != parts[0].total {
-			continue
-		}
-		sort.Slice(parts, func(i, j int) bool { return parts[i].seq < parts[j].seq })
-		var b strings.Builder
-		for _, p := range parts {
-			b.WriteString(p.Content)
-		}
-		first := parts[0]
-		s.next++
-		merged := &smsMessage{
-			ID: s.next - 1, Peer: first.Peer, Sender: first.Sender, Recipient: first.Recipient,
-			Content: b.String(), Type: first.Type, Timestamp: first.Timestamp, key: first.key + "|merged",
-		}
-		for _, p := range parts {
-			s.seen[p.key] = true
-			delete(s.msgs, p.key)
-		}
-		merged.key = fmt.Sprintf("merged|%s|%d|%s", first.Peer, first.ref, hash(first.Content))
-		s.msgs[merged.key] = merged
-	}
 }
 
 func normPeer(number string) string {
@@ -656,11 +541,26 @@ func (s *store) removeLocal(id int64) bool {
 }
 
 func (s *store) deleteByID(id int64) bool {
-	if !s.removeLocal(id) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failed {
 		return false
 	}
-	s.saveForce()
-	return true
+	for key, m := range s.msgs {
+		if m.ID != id {
+			continue
+		}
+		delete(s.msgs, key)
+		if err := savePrivateJSON(s.path, s.msgs); err != nil {
+			if err == errSMSCommitUncertain {
+				s.failed = true
+			}
+			s.msgs[key] = m
+			return false
+		}
+		return true
+	}
+	return false
 }
 
 // ---------- PDU 解码 ----------
@@ -778,7 +678,9 @@ func thread(peer string, limit int) []*smsMessage {
 
 func runAgent(c agentConfig) {
 	cfg = c
-	db.load()
+	if err := db.load(); err != nil {
+		log.Print("sms storage unavailable; module copies retained")
+	}
 	log.Printf("dj4g-agent starting: serial=%s at=%s listen=%s device=%s", *serial, *atBin, *listen, *device)
 
 	resolved := resolveATSerial(*serial)
@@ -792,29 +694,30 @@ func runAgent(c agentConfig) {
 	}
 	time.Sleep(300 * time.Millisecond)
 	// 关闭回显：否则 AT+CMGR 的响应里会带命令回显，解析器会把回显当成 PDU。
-	if out, err := atOK("ATE0", 3*time.Second); err != nil {
-		log.Printf("ATE0 failed: %v (%q)", err, strings.TrimSpace(out))
+	if _, err := atOK("ATE0", 3*time.Second); err != nil {
+		log.Print("ATE0 failed")
 	}
 	// 明确使用 SIM 存储：模组默认存储可能漂移到 ME（空），导致读不到新短信。
-	if out, err := atOK(`AT+CPMS="SM","SM","SM"`, 5*time.Second); err != nil {
-		log.Printf("CPMS set failed: %v (%q)", err, strings.TrimSpace(out))
+	if _, err := atOK(`AT+CPMS="SM","SM","SM"`, 5*time.Second); err != nil {
+		log.Print("CPMS set failed")
 	}
 	// 新短信上报：2=存储到 SIM 后上报 +CMTI；1=不直接送 +CMT。
-	if out, err := atOK("AT+CNMI=2,1,0,0,0", 5*time.Second); err != nil {
-		log.Printf("CNMI set failed: %v (%q)", err, strings.TrimSpace(out))
+	if _, err := atOK("AT+CNMI=2,1,0,0,0", 5*time.Second); err != nil {
+		log.Print("CNMI set failed")
 	}
 	// 接收和发送都使用 PDU 模式，接收时可通过 UDH 重组分片。
-	if out, err := atOK("AT+CMGF=0", 3*time.Second); err != nil {
-		log.Printf("CMGF=0 failed: %v (%q)", err, strings.TrimSpace(out))
+	if _, err := atOK("AT+CMGF=0", 3*time.Second); err != nil {
+		log.Print("CMGF=0 failed")
 	} else {
 		log.Printf("sms receive mode: PDU (CMGF=0)")
 	}
-	if out, err := atOK("AT", 3*time.Second); err != nil {
-		log.Printf("AT self-test failed: %v (%q)", err, strings.TrimSpace(out))
+	if _, err := atOK("AT", 3*time.Second); err != nil {
+		log.Print("AT self-test failed")
 	} else {
 		log.Printf("AT ready (persistent session, URC-driven)")
 	}
 	// 启动时全量校准一次（SM+ME），之后低频兜底；实时性由 +CMTI 保证。
+	flushStaleFragments()
 	readAllSMS()
 	log.Printf("sms refresh done, %d message(s)", len(db.list()))
 	// QMI 短信事件（WMS）：这个模组不上报 +CMTI，QMI 是唯一能即时告知
@@ -845,6 +748,9 @@ func runAgent(c agentConfig) {
 					go func() { _ = ensureQMI() }()
 				}
 			case reason := <-smsRescan:
+				if callActiveFlag.Load() {
+					continue
+				}
 				log.Printf("sms rescan: %s", reason)
 				readAllSMS()
 				flushStaleFragments()
@@ -896,7 +802,7 @@ func runAgent(c agentConfig) {
 		}
 		segments, err := sendSMS(in.Phone, in.Message)
 		if err != nil {
-			writeJSON(w, 502, map[string]any{"error": err.Error()})
+			writeJSON(w, 502, smsFailure(segments, err))
 			return
 		}
 		// 不在 agent 侧保存发件记录：AirSIM module-agent 只存收到的短信，

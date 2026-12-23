@@ -35,9 +35,11 @@ type hideck struct {
 
 	// SIM 号码：启动后通过 AT+CNUM 实时读取（换卡自动跟随），
 	// 读不到时回退到配置里的号码。
-	numMu  sync.Mutex
-	numVal string
-	numAt  time.Time
+	numMu        sync.Mutex
+	numVal       string
+	numScope     string
+	initialScope string
+	numAt        time.Time
 
 	// 设备信息（IMEI/固件/ICCID/IMSI/网络制式/频段）同样实时读取并缓存。
 	infoMu sync.Mutex
@@ -58,6 +60,7 @@ type devInfo struct {
 	networkMode  string
 	radioBand    string
 	simInserted  bool
+	simState     string
 }
 
 // lastLineValue 取 AT 响应里最后一段有效内容行（跳过 OK/ERROR/回显）。
@@ -75,7 +78,7 @@ func lastLineValue(raw string) string {
 	return out
 }
 
-// deviceInfo 实时读取模块信息（缓存 10 分钟，换卡后最多 10 分钟跟随）。
+// deviceInfo 实时读取模块信息（缓存 30 秒，换卡后失效）。
 func (c *hideck) deviceInfo() devInfo {
 	c.infoMu.Lock()
 	defer c.infoMu.Unlock()
@@ -95,16 +98,23 @@ func (c *hideck) deviceInfo() devInfo {
 	if raw, err := c.at("AT+GMR", 2000); err == nil {
 		d.firmware = lastLineValue(raw)
 	}
-	if raw, err := c.at("AT+QCCID", 2000); err == nil {
-		if i := strings.Index(raw, "+QCCID:"); i >= 0 {
-			d.iccid = strings.TrimSpace(strings.Split(raw[i+len("+QCCID:"):], "\n")[0])
+	raw, err := c.at("AT+CPIN?", 2000)
+	d.simState = simStateFromAT(raw, err)
+	if d.simState == "ready" {
+		if v, e := c.at("AT+QCCID", 2000); e == nil {
+			d.iccid = parseSIMID(v)
+		}
+		if d.iccid != "" {
+			d.simInserted = true
+			if v, e := c.at("AT+CIMI", 2000); e == nil {
+				d.imsi = digitsOnly(lastLineValue(v))
+			}
+		} else {
+			d.simState = "unknown"
 		}
 	}
-	if raw, err := c.at("AT+CIMI", 2000); err == nil {
-		d.imsi = digitsOnly(lastLineValue(raw))
-	}
-	if raw, err := c.at("AT+CPIN?", 2000); err == nil {
-		d.simInserted = strings.Contains(raw, "READY")
+	if !callActiveFlag.Load() {
+		rememberCard(d.iccid)
 	}
 	if raw, err := c.at("AT+QNWINFO", 2000); err == nil {
 		if i := strings.Index(raw, "+QNWINFO:"); i >= 0 {
@@ -162,23 +172,42 @@ func parseCNUM(raw string) string {
 	return ""
 }
 
-// number 返回实时 SIM 号码（缓存 5 分钟），失败时用配置值兜底。
+// Number cache and fallback are bound to one card. Never expose the prior
+// card's number when CNUM fails after a hot swap.
 func (c *hideck) number() string {
+	d := c.deviceInfo()
+	return c.cardNumber(d, func() string {
+		if raw, err := c.at("AT+CNUM", 2000); err == nil {
+			return parseCNUM(raw)
+		}
+		return ""
+	})
+}
+func (c *hideck) cardNumber(d devInfo, read func() string) string {
 	c.numMu.Lock()
 	defer c.numMu.Unlock()
-	if c.numVal != "" && time.Since(c.numAt) < 30*time.Second {
-		return c.numVal
+	if d.iccid == "" || !d.simInserted {
+		c.numVal, c.numScope, c.numAt = "", "", time.Time{}
+		return ""
 	}
-	if raw, err := c.at("AT+CNUM", 2000); err == nil {
-		if n := parseCNUM(raw); n != "" {
-			c.numVal, c.numAt = n, time.Now()
-			return c.numVal
-		}
+	scope := smsDigest(d.iccid)
+	if c.initialScope == "" {
+		c.initialScope = scope
+	}
+	if scope != c.numScope {
+		c.numScope, c.numVal, c.numAt = scope, "", time.Time{}
+	}
+	if time.Since(c.numAt) >= 30*time.Second {
+		c.numAt = time.Now()
+		c.numVal = read()
 	}
 	if c.numVal != "" {
 		return c.numVal
 	}
-	return c.phone
+	if c.initialScope == scope {
+		return c.phone
+	}
+	return ""
 }
 
 func (c *hideck) login() error { return nil }
@@ -1073,6 +1102,10 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	// 串行化来自云端与 VoWLAN 的重复请求。
 	s.controlMu.Lock()
 	defer s.controlMu.Unlock()
+	if modeChanging() {
+		vWriteJSON(w, 409, map[string]any{"error": "设备正在维护，未拨出"})
+		return
+	}
 	// 同一 operation_id 重试：已成功拨出过就直接回原 call id，避免重复拨号。
 	if in.OperationID != "" {
 		if op, ok := lookupOperation(in.OperationID); ok {
@@ -1081,7 +1114,7 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 				vWriteJSON(w, 409, map[string]any{"error": "先前的拨号未确认，未重复拨号", "operation_id": in.OperationID})
 				return
 			}
-			log.Printf("dial %s: duplicate operation %s -> %s", maskPhone(number), in.OperationID, id)
+			log.Print("duplicate dial suppressed")
 			// 网关的 signedDialReceipt 要求 operation_id + android_id + backend_id
 			// 齐全，缺一个就 502；重试回执必须和首次回执同形。
 			fields := traceFields(r)
@@ -1146,7 +1179,7 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 		if recordID == "" {
 			if id := s.book.newestOutgoingSince(dialStart); id != "" {
 				recordID = id
-				log.Printf("dial %s matched new outgoing slot %s (CLCC number unresolved)", maskPhone(number), id)
+				log.Print("outgoing call matched")
 			}
 		}
 		if recordID != "" {
@@ -1164,7 +1197,7 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(r.Header.Get("X-AirSIM-Command-Source"), "cloud") {
 		noteMediaSource(recordID, "cloud")
 	}
-	log.Printf("dial %s -> %s (source=%s)", maskPhone(number), recordID, strings.TrimSpace(r.Header.Get("X-AirSIM-Command-Source")))
+	log.Print("outgoing call submitted")
 	fields := traceFields(r)
 	if fields == nil {
 		fields = map[string]string{}
@@ -1438,26 +1471,21 @@ func (s *server) handleSMSSend(w http.ResponseWriter, r *http.Request) {
 	}
 	segments, err := sendSMS(phone, in.Message)
 	if err != nil {
-		debugAdd("sms", "error", "短信发送失败 "+maskPhone(phone), err.Error(), traceFields(r))
-		if segments > 0 {
-			vWriteJSON(w, 502, map[string]any{"error": fmt.Sprintf("已有 %d 段提交成功，其余分段未确认，请勿整条重发", segments), "segments": segments, "sent": false})
-			return
-		}
-		// 必须用非 2xx：App 的 postDecoded 只在 HTTP 错误时读取 {"error":...}；
-		// 若 200 返回 error，App 会去解码 SMSSendResult 失败，报成
-		// “模块代理返回的数据无法识别：未能读取数据，因为数据丢失。”
-		vWriteJSON(w, 502, map[string]any{"error": "发送失败: " + err.Error()})
+		result := smsFailure(segments, err)
+		debugAdd("sms", "error", "短信未确认", result["error"].(string), traceFields(r))
+		// AirSIM reads the error message only for non-2xx responses.
+		vWriteJSON(w, 502, result)
 		return
 	}
 	runes := len([]rune(in.Message))
-	log.Printf("sms -> %s (%d 字)", maskPhone(phone), runes)
+	log.Printf("sms submitted chars=%d segments=%d", runes, segments)
 	fields := traceFields(r)
 	if fields == nil {
 		fields = map[string]string{}
 	}
 	fields["segments"] = strconv.Itoa(segments)
 	fields["chars"] = strconv.Itoa(runes)
-	debugAdd("sms", "result", "短信发送成功 "+maskPhone(phone), "", fields)
+	debugAdd("sms", "result", "短信提交成功", "", fields)
 	vWriteJSON(w, 200, map[string]any{"sent": true, "segments": segments})
 }
 
@@ -1509,6 +1537,7 @@ func runVoiceServer(listen, phone string) {
 	})
 	mux.HandleFunc("/api/calls/status", s.handleCallsStatus)
 	mux.HandleFunc("GET /maintenance/idle", s.maintenanceIdle)
+	registerWebSMS(mux, db)
 	mux.HandleFunc("/api/calls/early-media", func(w http.ResponseWriter, r *http.Request) {
 		callID := r.URL.Query().Get("call_id")
 		s.refreshCalls(false)
@@ -1701,6 +1730,7 @@ func runVoiceServer(listen, phone string) {
 			out["radio_band"] = d.radioBand
 		}
 		out["sim_inserted"] = d.simInserted
+		out["sim_state"] = d.simState
 		if st, _ := out["cellular_state"].(string); st != "" {
 			if t := hc.lastRegistered(st); !t.IsZero() {
 				out["last_registered_at"] = t.UTC().Format(time.RFC3339)
@@ -1781,7 +1811,7 @@ func runVoiceServer(listen, phone string) {
 		// 这里按“agent 归属 + 当前唯一响铃来电”绑定；有多通或没有则不猜，保持 409。
 		if agentID, ok := parseLocalPresentationCallID(in.CallID); ok {
 			if agentID != localAgentID {
-				log.Printf("resolve %s: agent %q not local -> 409", in.CallID, agentID)
+				log.Print("call identity not confirmed")
 				vWriteJSON(w, 409, map[string]any{"error": "call identity mismatch"})
 				return
 			}
@@ -1791,7 +1821,7 @@ func runVoiceServer(listen, phone string) {
 				// 只读缓存会把这个竞态又变成 409。
 				payload = s.callStatusPayload()
 				if id, ok := s.uniqueRingingIncomingID(); ok && id == payloadActiveID(payload) && payload["last_poll_error"] == "" {
-					log.Printf("resolve %s: bound to active ringing incoming call", in.CallID)
+					log.Print("incoming call bound")
 					vWriteJSON(w, 200, payload)
 					return
 				}
@@ -1800,16 +1830,16 @@ func runVoiceServer(listen, phone string) {
 				}
 				time.Sleep(150 * time.Millisecond)
 			}
-			log.Printf("resolve %s: no unique ringing incoming call -> 409", in.CallID)
+			log.Print("call identity not confirmed")
 			vWriteJSON(w, 409, map[string]any{"error": "call identity mismatch"})
 			return
 		}
 		if activeID == "" {
-			log.Printf("resolve %s: no active call -> 409", in.CallID)
+			log.Print("call identity not confirmed")
 			vWriteJSON(w, 409, map[string]any{"error": "call not found"})
 			return
 		}
-		log.Printf("resolve %s: active=%s -> 409 identity mismatch", in.CallID, activeID)
+		log.Print("call identity not confirmed")
 		vWriteJSON(w, 409, map[string]any{"error": "call identity mismatch"})
 	})
 
@@ -2089,8 +2119,10 @@ func parseCREGStatus(raw string) (text, state string, ok bool) {
 			return "搜索中", "searching", true
 		case 3:
 			return "注册被拒", "denied", true
-		default:
+		case 0:
 			return "未注册", "unregistered", true
+		default:
+			return "状态未知", "unknown", true
 		}
 	}
 	return "", "", false

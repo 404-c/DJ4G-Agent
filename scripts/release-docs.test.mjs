@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
-const version = read('VERSION').trim();
+const buildVersion = read('VERSION').trim();
+const version = read('PUBLISHED_VERSION').trim();
 const pkg = 'dj4g-agent_' + version + '_aarch64_cortex-a53.ipk';
 const base = 'https://github.com/404-c/DJ4G-Agent/releases/';
 const readme = read('README.md');
 const install = read('docs/dj4g-agent/INSTALL.md');
 
-test('current IPK, release links and source examples use VERSION', () => {
+test('public IPK, release links and source examples use PUBLISHED_VERSION', () => {
   for (const [file, doc] of [['README', readme], ['INSTALL', install]]) {
     assert.ok(doc.includes(base + 'tag/v' + version), file + ' release link');
     assert.ok(doc.includes(pkg), file + ' package name');
@@ -38,4 +39,19 @@ test('online and offline install examples agree and fail closed before opkg', ()
     digests.push(hash);
   }
   assert.equal(digests[0], digests[1]);
+});
+
+test('a preview must have local instructions and no unpublished download links', () => {
+  assert.match(version, /^\d+\.\d+\.\d+-r\d+$/);
+  if (version === buildVersion) return;
+  const suffix = buildVersion.split('-r').pop();
+  assert.equal(buildVersion, version.split('-r')[0] + '-r' + (Number(version.split('-r')[1]) + 1));
+  const preview = 'R' + suffix + '.md';
+  const doc = read('docs/dj4g-agent/' + preview);
+  assert.ok(doc.includes('dj4g-agent_' + buildVersion + '_aarch64_cortex-a53.ipk'));
+  for (const text of [readme, install, read('docs/dj4g-agent/BUILD.md')]) {
+    assert.ok(text.includes(preview) && text.includes(buildVersion) && text.includes('本地测试'));
+    assert.ok(!text.includes(base + 'tag/v' + buildVersion));
+    assert.ok(!text.includes(base + 'download/v' + buildVersion));
+  }
 });

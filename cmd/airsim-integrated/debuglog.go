@@ -12,6 +12,7 @@ import (
 	"bufio"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,8 +47,65 @@ type debugLog struct {
 
 var agentDebug = &debugLog{}
 
-func debugAdd(category, direction, summary, payload string, fields map[string]string) {
-	agentDebug.add(category, direction, summary, payload, fields)
+var debugSafeID = regexp.MustCompile(`^(?:trace-[a-zA-Z]{1,16}|[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})$`)
+var debugMetric = regexp.MustCompile(`^[0-9]{1,9}$`)
+var debugPrivate = regexp.MustCompile(`(?i)(?:[0-9][ ()+-]*){7,}|(?:[a-z0-9-]+\.)+[a-z]{2,}|\S*://\S*|[a-z0-9_-]{24,}`)
+
+// Debug snapshots are shareable. Only pass through known scalar fields,
+// never arbitrary RPC bodies, paths, response text or AT arguments.
+func debugAdd(category, direction, summary, _ string, fields map[string]string) {
+	clean := make(map[string]string)
+	for key, value := range fields {
+		switch key {
+		case "duration_ms", "status", "response_bytes", "chars", "segments", "count":
+			if debugMetric.MatchString(value) {
+				clean[key] = value
+			}
+		case "trace_id":
+			if debugSafeID.MatchString(value) {
+				clean[key] = value
+			}
+		case "version":
+			if value == debugAgentVersion {
+				clean[key] = value
+			}
+		}
+	}
+	switch category {
+	case "at":
+		summary = "AT"
+		if cmd := fields["cmd"]; strings.HasPrefix(cmd, "AT") {
+			verb, _, _ := strings.Cut(cmd, "=")
+			if len(verb) <= 20 && !debugPrivate.MatchString(verb) && !strings.ContainsAny(verb, " \r\n\";") {
+				summary = verb
+			}
+		}
+	case "sms":
+		switch direction {
+		case "error":
+			summary = "短信提交未确认"
+		case "event":
+			summary = "收到短信"
+		case "result":
+			summary = "短信提交成功"
+		default:
+			summary = "短信状态"
+		}
+	case "cloud-command":
+		summary = "云端命令"
+	default:
+		summary = debugPrivate.ReplaceAllString(summary, "[hidden]")
+	}
+	agentDebug.add(category, direction, summary, "", clean)
+}
+
+func debugRoute(path string) string {
+	switch path {
+	case "/api/calls/dial", "/api/calls/answer", "/api/calls/reject", "/api/calls/hangup", "/api/calls/status", "/api/calls/resolve", "/api/calls/dtmf",
+		"/api/status", "/api/sms", "/api/sms/send", "/api/sms/ack", "/api/sms/delete", "/api/sms/status", "/api/sms/settings", "/api/push/register", "/api/push/status":
+		return path
+	}
+	return "/other"
 }
 
 // debugAddThrottled 用于可能高频重复的失败路径（AT 超时、云端轮询失败等）：
@@ -208,7 +266,7 @@ func debugHTTPMiddleware(next http.Handler) http.Handler {
 		if r.RemoteAddr != "" {
 			fields["remote"] = r.RemoteAddr
 		}
-		debugAdd("vowlan", "request/response", r.Method+" "+r.URL.Path, "", fields)
+		debugAdd("vowlan", "request/response", r.Method+" "+debugRoute(r.URL.Path), "", fields)
 	})
 }
 

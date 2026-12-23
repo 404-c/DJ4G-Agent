@@ -77,7 +77,7 @@ func TestDebugLogBoundsEvents(t *testing.T) {
 func TestDebugLogTruncatesPayloadAndFields(t *testing.T) {
 	resetAgentDebug()
 	payload := strings.Repeat("长", debugMaxPayload)
-	debugAdd("at", "error", "boom", payload, map[string]string{"cmd": "AT", "big": strings.Repeat("x", debugMaxFieldBytes+10)})
+	agentDebug.add("at", "error", "boom", payload, map[string]string{"cmd": "AT", "big": strings.Repeat("x", debugMaxFieldBytes+10)})
 	events, _, _ := agentDebug.snapshot(0, 1)
 	if len(events) != 1 {
 		t.Fatalf("events = %d, want 1", len(events))

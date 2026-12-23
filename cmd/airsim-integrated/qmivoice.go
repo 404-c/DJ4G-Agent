@@ -15,8 +15,8 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"encoding/hex"
 	"log"
 	"sync"
 	"time"
@@ -148,23 +148,28 @@ func drainQMISMS(reason string) {
 // ingestQMIPdu 把 QMI 拿到的 PDU 解码入库；解不开就退回 AT 扫描。
 // 槽位也走 QMI 删除，整条链路都不碰串口。
 func ingestQMIPdu(storage uint8, index uint32, pdu []byte) {
-	del := func(_ string, i int) {
+	if !acceptSMS(pdu, func(owner string) {
+		if storage > 1 || callActiveFlag.Load() {
+			return
+		}
+		smsSlots.Lock()
+		defer smsSlots.Unlock()
 		mm := qmiManager()
-		if mm == nil {
+		if mm == nil || callActiveFlag.Load() {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := mm.WMSDeleteMessage(ctx, storage, uint32(i)); err != nil {
-			log.Printf("qmi delete %d/%d failed: %v (at scan will retry)", storage, i, err)
+		current, err := mm.WMSRawReadMessage(ctx, storage, index)
+		if err != nil || !bytes.Equal(current, pdu) || owner != scopeFromModem(at) || callActiveFlag.Load() {
+			return
 		}
+		if err := mm.WMSDeleteMessage(ctx, storage, index); err != nil {
+			log.Print("qmi sms slot retained for next scan")
+		}
+	}) {
+		kickSMSRescan(2*time.Second, "qmi sms pending")
 	}
-	if !ingestPDUWithDelete(qmiStorageName(storage), int(index), hex.EncodeToString(pdu), del) {
-		kickSMSRescan(200*time.Millisecond, "qmi pdu decode failed")
-		return
-	}
-	db.merge()
-	db.save()
 }
 
 // qmiManager 返回已就绪的 QMI 管理器（未就绪时返回 nil）。

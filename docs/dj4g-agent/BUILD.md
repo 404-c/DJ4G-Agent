@@ -1,8 +1,12 @@
 # 构建与部署
 
+[r50 变更与验证范围](R50.md) · [安装发布包](INSTALL.md) · [校验清单及签名](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r50)
+
+当前工作树运行 `make ipk` 会生成 `dist/dj4g-agent_0.1.2-r50_aarch64_cortex-a53.ipk`，同时离线编译独立的 [随行号本机检查工具](../../cmd/suixinghao-check/README.md)。要复查它，请单独运行 `(cd cmd/suixinghao-check && GOPROXY=off go test -mod=vendor -race ./... && go vet -mod=vendor ./...)`。
+
 ## 1. 离线构建 DJ4G-Agent（推荐）
 
-以 [v0.1.2-r49](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r49) 为例。先在联网环境取得[该标签的完整源码](https://github.com/404-c/DJ4G-Agent/archive/refs/tags/v0.1.2-r49.tar.gz)和工具链。保留文件权限、`vendor/`、`third_party/` 和 `packaging/`。已有完整源码时可直接进入仓库根目录。
+以 [v0.1.2-r50](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r50) 为例。先在联网环境取得[该标签的完整源码](https://github.com/404-c/DJ4G-Agent/archive/refs/tags/v0.1.2-r50.tar.gz)和工具链。保留文件权限、`vendor/`、`third_party/` 和 `packaging/`。已有完整源码时可直接进入仓库根目录。
 
 - 准备 Linux 或 macOS、[Go 1.26.3 或更高版本](../../go.mod)、`make`、POSIX shell、支持 `--numeric-owner --owner=0 --group=0 --no-xattrs` 的 GNU tar 或 bsdtar、`gzip`、`md5sum` 及常用命令行工具。macOS 若缺少 `md5sum`，请先安装 GNU coreutils 并确保命令可用。
 - 构建目标为 `linux/arm64`，包架构为 `aarch64_cortex-a53`。宿主机可以使用其他架构。修改 Go 编译目标不会同时移植随包提供的助手和音频工具。
@@ -18,11 +22,11 @@
 )
 ```
 
-`make test` 运行集成入口、音频、网关和管理服务四组测试。`make ipk` 会直接编译 `cmd/airsim-integrated`，不要求先运行 `make agent`。r49 产物为 `dist/dj4g-agent_0.1.2-r49_aarch64_cortex-a53.ipk`。
+`make test` 运行集成入口、音频、网关和管理服务四组测试。`make ipk` 会直接编译 `cmd/airsim-integrated`，不要求先运行 `make agent`。r50 产物为 `dist/dj4g-agent_0.1.2-r50_aarch64_cortex-a53.ipk`。
 
-只需要可执行文件时，使用 `GOTOOLCHAIN=local GOPROXY=off make agent`，输出为 `dist/DJ4G-Agent`。两种方式都会写入版本号。[Makefile](../../Makefile) 和[打包脚本](../../packaging/ipk/build-ipk.sh)默认从 [VERSION](../../VERSION) 读取版本，请让源码和版本保持一致。
+只需要可执行文件时，使用 `GOTOOLCHAIN=local GOPROXY=off make agent`，输出为 `dist/DJ4G-Agent`。两种方式都会写入版本号。[Makefile](../../Makefile) 和[打包脚本](../../packaging/ipk/build-ipk.sh)默认从 [VERSION](../../VERSION) 读取版本。[PUBLISHED_VERSION](../../PUBLISHED_VERSION) 对应文档下载示例。开发新版本时允许两者不同，发布时要同步更新。
 
-> 2026-12-22 已在 macOS 上使用 r49 源码、预装工具链和关闭的 Go 模块代理完成测试与打包。此检查覆盖本地构建。硬件兼容性、音频、推送和通话仍需在目标设备上验证。
+> 2026-12-23 已在 macOS 上使用 r50 源码、预装工具链和关闭的 Go 模块代理完成测试与打包。此检查覆盖本地构建。硬件兼容性、音频、推送和通话仍需在目标设备上验证。
 
 ## 2. 构建独立的各组件
 
@@ -66,13 +70,13 @@ GOFLAGS=-mod=vendor GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
 [打包脚本](../../packaging/ipk/build-ipk.sh)生成 gzip 压缩的 tar 包，外层包含 `./debian-binary`、`./control.tar.gz` 和 `./data.tar.gz`。可在本机检查包的版本、依赖及架构。
 
 ```sh
-pkg=dist/dj4g-agent_0.1.2-r49_aarch64_cortex-a53.ipk
+pkg=dist/dj4g-agent_0.1.2-r50_aarch64_cortex-a53.ipk
 tar -xOzf "$pkg" ./control.tar.gz | tar -xOzf - ./control
 ```
 
 - 打包时固定外层和两个内部归档的 UID、GID 为 0，避免写入构建者用户名。源码中的独立工具应在本机编译，请勿提交个人电脑生成的二进制。
-- 安装内容包括 `/usr/bin/DJ4G-Agent`、procd 服务、`/etc/airsim/agent.env`、LuCI 视图、rpcd 权限、QDC507 助手、切换脚本和完整性守护。
-- 包声明依赖 `libc`、`luci-base`、`rpcd`、`ca-bundle`、`bash`、`adb` 和 `alsa-lib`。备用 `arecord`、`aplay` 随包安装到 `/opt/airsim/bin/`。
+- 安装内容包括 `/usr/bin/DJ4G-Agent`、procd 服务、`/etc/airsim/agent.env`、LuCI 视图、rpcd 权限、QDC507 助手、切换脚本、`airsim-vendor-check` 和完整性守护。参考设备的[两个定时巡检脚本](../../deploy/device/README.md)单独部署。
+- 包声明依赖 `libc`、`luci-base`、`rpcd`、`ca-bundle`、`bash`、`adb`、`alsa-lib`、`curl`、`jq` 和 `flock`。备用 `arecord`、`aplay` 随包安装到 `/opt/airsim/bin/`。
 - 安装自建包前，请在构建机生成自己的 SHA-256 摘要，上传后在路由器上复核。构建环境、构建标识和归档时间可能导致摘要不同。请勿使用发布包的摘要校验自建包。
 - [发布工作流](../../.github/workflows/release.yml)在推送版本标签时生成 `SHA256SUMS` 和 Ed25519 签名 `SHA256SUMS.sig`。普通 `make ipk` 和 [CI](../../.github/workflows/ci.yml) 构建产物均不带发布签名。安装与回退见[设备指南](INSTALL.md)。
 

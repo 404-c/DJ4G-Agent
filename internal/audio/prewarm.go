@@ -41,8 +41,9 @@ type warmSession struct {
 }
 
 var (
-	warmMu sync.Mutex
-	warm   *warmSession
+	warmMu  sync.Mutex
+	warm    *warmSession
+	warming atomic.Int32
 )
 
 const warmTTL = 45 * time.Second
@@ -60,9 +61,14 @@ func StartQDC507Prewarm() error {
 	if err := CheckTools(); err != nil {
 		return err
 	}
+	warming.Add(1)
+	defer warming.Add(-1)
+	if PrewarmReady() {
+		return nil
+	}
 	// 路由没就绪时启动采集会立刻失败；最多等 4 秒。
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), 4*time.Second)
-	for !qdc507RouteRunning(readyCtx) {
+	for !UACOnly() && !qdc507RouteRunning(readyCtx) {
 		select {
 		case <-readyCtx.Done():
 			readyCancel()
@@ -73,8 +79,11 @@ func StartQDC507Prewarm() error {
 	readyCancel()
 	warmMu.Lock()
 	defer warmMu.Unlock()
+	if sessionRunning.Load() {
+		return errors.New("audio already acquired")
+	}
 	if warm != nil {
-		if time.Since(warm.started) < warmTTL {
+		if time.Since(warm.started) < warmTTL && warmAlive(warm) {
 			return nil
 		}
 		closeWarmLocked()
@@ -147,6 +156,7 @@ func StartQDC507Prewarm() error {
 	// 启动后短暂校验：进程若已退出说明路由未真正就绪，不要把它当预热交出去。
 	time.Sleep(150 * time.Millisecond)
 	if !warmAlive(s) {
+		close(s.stopFeed)
 		s.stopDrain(300 * time.Millisecond)
 		s.cancel()
 		_ = s.playIn.Close()
@@ -226,6 +236,16 @@ func TakeQDC507Prewarm() (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.B
 	warm = nil
 	close(s.stopFeed)
 	dropped := s.stopDrain(500 * time.Millisecond)
+	select {
+	case <-s.drainDone:
+	default:
+		// Do not let two readers compete for the same pipe.
+		s.cancel()
+		_ = s.playIn.Close()
+		_ = s.capture.Wait()
+		_ = s.playback.Wait()
+		return nil, nil, nil, nil, nil, false
+	}
 	log.Printf("[audio] prewarm taken over after %s (discarded %d stale frames)", time.Since(s.started).Round(10*time.Millisecond), dropped)
 	cleanup := func() {
 		s.cancel()
