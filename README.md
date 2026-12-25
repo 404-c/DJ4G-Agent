@@ -2,13 +2,13 @@
 
 把大疆 4G 模块（DJI Cellular，QDC507）接到 OpenWrt 路由器上，用 iPhone 的 **AirSIM** 接打电话、收发模块 SIM 卡的短信。路由器负责控制模组、传输语音和保存记录，也能在 LuCI **设备概览** 直接接打电话，在 **短信与录音** 收发短信和管理录音。
 
-[下载 r52](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r52) · [安装与配对](docs/dj4g-agent/INSTALL.md) · [离线构建](docs/dj4g-agent/BUILD.md) · [常见问题](docs/dj4g-agent/TROUBLESHOOTING.md) · [来源与许可](FORK-NOTICE.md)
+[下载 r53](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r53) · [安装与配对](docs/dj4g-agent/INSTALL.md) · [离线构建](docs/dj4g-agent/BUILD.md) · [常见问题](docs/dj4g-agent/TROUBLESHOOTING.md) · [来源与许可](FORK-NOTICE.md)
 
 > 这是基于 [AirSIM](https://github.com/kai-wu-cortex/AirSIM) 和 AirSIM for MU300 的非官方个人维护版，按 [PolyForm Noncommercial 1.0.0](LICENSE) 提供源码。这里发布路由器端的 IPK。手机端请查看 [AirSIM 客户端发布页](https://github.com/kai-wu-cortex/AirSIM/releases)。
 
 ## 当前版本与上游状态
 
-**[v0.1.2-r52](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r52) · 2026-12-25**　现在可分别调整 App 和网页的麦克风音量。进入 **服务 → AirSIM → 设备概览 → 通话音量**，拖动滑杆或按加减号，每次微调 1 dB。保存后下一通电话生效，无需重启网关。[查看 r52 变更与升级注意事项](docs/dj4g-agent/R52.md)
+**[v0.1.2-r53](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r53) · 2026-12-25**　修正 LuCI 的项目链接。在 **服务 → AirSIM → 维护与更新** 点击“打开项目 Release”即可查看本仓库的发布列表。检查到有效版本后，链接指向对应版本。旧版用户也可以直接访问[发布列表](https://github.com/404-c/DJ4G-Agent/releases)。[查看 r53 变更与升级注意事项](docs/dj4g-agent/R53.md)
 
 **网页通话可选**　使用已有的 LuCI HTTPS 地址，按[网页语音配置](docs/dj4g-agent/R51.md#可选配置)启用后再允许浏览器使用麦克风。默认不开放新端口。只用手机时无需配置网页服务。
 
@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | DJ4G-Agent | 本仓库包含集成版源码、依赖、LuCI 和打包脚本 | 已安装的网关可继续运行。LuCI 从本仓库检查更新，在线更新时会校验签名和文件摘要 |
 | [AirSIM](https://github.com/kai-wu-cortex/AirSIM) | 主仓库仍可公开访问，本项目以 [v0.9.12](https://github.com/kai-wu-cortex/AirSIM/releases/tag/v0.9.12) 为代码基线 | 支持 iOS 0.9.11 起的直连配对回执。此前真机验证使用 iOS 客户端 0.9.8（build 200），新版完整通话流程仍需实测 |
-| AirSIM for MU300 | `kai-wu-cortex/airsim-mu300` 原地址公开访问返回 404，原因未确认 | r52 的安装和常规构建均无需访问该地址。依赖旧地址的下载脚本可能失败，历史版本可查[来源记录](FORK-NOTICE.md) |
+| AirSIM for MU300 | `kai-wu-cortex/airsim-mu300` 原地址公开访问返回 404，原因未确认 | r53 的安装和常规构建均无需访问该地址。依赖旧地址的下载脚本可能失败，历史版本可查[来源记录](FORK-NOTICE.md) |
 
 **现有用户无需因上游地址变化而重装或降级。** 建议保留可用的 IPK、校验清单和签名，另行加密备份配对数据、配置和证书。不要把备份上传到公开仓库或 Issue。
 
@@ -28,23 +28,25 @@
 
 ## 安装 IPK
 
-以下命令适用于**首次安装 r52**。先在路由器上运行 `opkg print-architecture`，确认架构匹配、[依赖](docs/dj4g-agent/INSTALL.md#0-安装前检查)可用且模组空闲。安装会重启服务。已安装旧版或正在用随行号时，请先看[升级、回退与双模式说明](docs/dj4g-agent/INSTALL.md)。
+以下命令适用于**首次安装 r53**。先在路由器上运行 `opkg print-architecture`，确认架构匹配、[依赖](docs/dj4g-agent/INSTALL.md#0-安装前检查)可用且模组空闲。安装会重启服务。已安装旧版或正在用随行号时，请先看[升级、回退与双模式说明](docs/dj4g-agent/INSTALL.md)。
 
 ```sh
 (
   set -e
   workdir=$(mktemp -d /tmp/dj4g.XXXXXX)
   cd "$workdir"
-  pkg=dj4g-agent_0.1.2-r52_aarch64_cortex-a53.ipk
-  base=https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r52
+  pkg=dj4g-agent_0.1.2-r53_aarch64_cortex-a53.ipk
+  base=https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r53
   wget -O "$pkg" "$base/$pkg"
-  echo "195c5271007301a180397591de2143a4d70f6d810c609df1e09410e9897f104a  $pkg" | sha256sum -c -
+  wget -O SHA256SUMS "$base/SHA256SUMS"
+  actual=$(sha256sum "$pkg")
+  grep -Fqx "$actual" SHA256SUMS
   opkg install "$workdir/$pkg"
   /etc/init.d/DJ4G-Agent status
 )
 ```
 
-以上 SHA-256 已与 [r52 签名清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r52/SHA256SUMS)核对，仅适用于此发布包。已安装用户推荐用 LuCI 更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
+该命令比对 r53 文件和发布清单。已安装用户推荐用 LuCI 更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
 
 ### 配对与验收
 
@@ -67,7 +69,7 @@
 
 ## 从源码离线构建
 
-准备好 [r52 完整源码](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r52)、Go 1.26.3 或更高版本及[构建工具](docs/dj4g-agent/BUILD.md)，在源码根目录执行以下命令。
+准备好 [r53 完整源码](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r53)、Go 1.26.3 或更高版本及[构建工具](docs/dj4g-agent/BUILD.md)，在源码根目录执行以下命令。
 
 ```sh
 GOTOOLCHAIN=local GOPROXY=off make test
