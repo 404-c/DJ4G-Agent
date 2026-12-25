@@ -24,11 +24,24 @@ func downlinkAttenuation() (float64, string) {
 	return math.Pow(10, db/20), strconv.FormatFloat(db, 'f', 1, 64)
 }
 
+// Capture only numeric levels before calibration. Rounded, attenuated
+// samples cannot reliably distinguish a near-rail value from a rail hit.
+type captureLevels struct {
+	samples, fullScale int64
+	peak               int
+}
+
 // applyDownlinkAttenuation 逐样本乘固定增益（就地修改 S16LE 帧）。
 // 无缓冲、无前瞻，不增加任何延迟。
-func applyDownlinkAttenuation(frame []byte, gain float64) {
+func applyDownlinkAttenuation(frame []byte, gain float64) captureLevels {
+	level := captureLevels{samples: int64(len(frame) / 2)}
 	for i := 0; i+1 < len(frame); i += 2 {
-		v := math.Round(float64(int16(binary.LittleEndian.Uint16(frame[i:]))) * gain)
+		raw := int(int16(binary.LittleEndian.Uint16(frame[i:])))
+		level.peak = max(level.peak, raw, -raw)
+		if raw == -32768 || raw == 32767 {
+			level.fullScale++
+		}
+		v := math.Round(float64(raw) * gain)
 		if v > 32767 {
 			v = 32767
 		} else if v < -32768 {
@@ -36,4 +49,5 @@ func applyDownlinkAttenuation(frame []byte, gain float64) {
 		}
 		binary.LittleEndian.PutUint16(frame[i:], uint16(int16(v)))
 	}
+	return level
 }

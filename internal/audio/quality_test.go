@@ -103,7 +103,7 @@ func TestTelemetryBoundedNumerical(t *testing.T) {
 	for i := 0; i <= 100; i++ {
 		tick := now.Add(time.Duration(i) * 100 * time.Millisecond)
 		s.received(tick)
-		s.capturedAt(tick)
+		s.capturedAt(tick, captureLevels{})
 	}
 	snap := s.snapshot()
 	ev := snap["events"].([]timingEvent)

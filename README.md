@@ -1,22 +1,22 @@
 # DJ4G-Agent
 
-把大疆 4G 模块（DJI Cellular，QDC507）接到 OpenWrt 路由器上，用 iPhone 的 **AirSIM** 接打电话、收发模块 SIM 卡的短信。路由器负责控制模组、传输语音和保存记录，LuCI 提供配对、音量、录音和更新管理。
+把大疆 4G 模块（DJI Cellular，QDC507）接到 OpenWrt 路由器上，用 iPhone 的 **AirSIM** 接打电话、收发模块 SIM 卡的短信。路由器负责控制模组、传输语音和保存记录，也能在 LuCI **设备概览** 直接接打电话，在 **短信与录音** 收发短信和管理录音。
 
-[下载 r50](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r50) · [安装与配对](docs/dj4g-agent/INSTALL.md) · [离线构建](docs/dj4g-agent/BUILD.md) · [常见问题](docs/dj4g-agent/TROUBLESHOOTING.md) · [来源与许可](FORK-NOTICE.md)
+[下载 r51](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r51) · [安装与配对](docs/dj4g-agent/INSTALL.md) · [离线构建](docs/dj4g-agent/BUILD.md) · [常见问题](docs/dj4g-agent/TROUBLESHOOTING.md) · [来源与许可](FORK-NOTICE.md)
 
 > 这是基于 [AirSIM](https://github.com/kai-wu-cortex/AirSIM) 和 AirSIM for MU300 的非官方个人维护版，按 [PolyForm Noncommercial 1.0.0](LICENSE) 提供源码。这里发布路由器端的 IPK。手机端请查看 [AirSIM 客户端发布页](https://github.com/kai-wu-cortex/AirSIM/releases)。
 
 ## 当前版本与上游状态
 
-**[v0.1.2-r50](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r50) · 2026-12-23**　修复云端音频漏帧，缩短接通等待，增加可选的双向语音缓冲。长短信分段可以跨重启续收，换卡后重新核对 SIM，切换到随行号前检查占用状态。[查看 r50 变更与升级注意事项](docs/dj4g-agent/R50.md) · [与上一版对比](https://github.com/404-c/DJ4G-Agent/compare/v0.1.2-r49...v0.1.2-r50)
+**[v0.1.2-r51](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r51) · 2026-12-25**　来电时在概览弹窗接听或挂断，修复部分设备的通话请求格式错误。改善录音中本机声音偏小、双方同时说话时混音削波的问题。可选上行缓冲可等候短暂迟到的语音帧。[查看 r51 变更与升级注意事项](docs/dj4g-agent/R51.md) · [与上一版对比](https://github.com/404-c/DJ4G-Agent/compare/v0.1.2-r50...v0.1.2-r51)
 
-**升级前请注意**　语音缓冲默认关闭。遇到断续可参考[缓冲设置和诊断方法](docs/dj4g-agent/R50.md#声音断续和接通延迟)。参考设备已做过空闲声卡采集和播放检查，长时间通话的听感尚未实测。
+**网页通话可选**　使用已有的 LuCI HTTPS 地址，按[网页语音配置](docs/dj4g-agent/R51.md#可选配置)启用后再允许浏览器使用麦克风。默认不开放新端口。只用手机时无需配置网页服务。
 
 | 项目 | 当前状态 | 对使用的影响 |
 | --- | --- | --- |
 | DJ4G-Agent | 本仓库包含集成版源码、依赖、LuCI 和打包脚本 | 已安装的网关可继续运行。LuCI 从本仓库检查更新，在线更新时会校验签名和文件摘要 |
 | [AirSIM](https://github.com/kai-wu-cortex/AirSIM) | 主仓库仍可公开访问，本项目以 [v0.9.12](https://github.com/kai-wu-cortex/AirSIM/releases/tag/v0.9.12) 为代码基线 | 支持 iOS 0.9.11 起的直连配对回执。此前真机验证使用 iOS 客户端 0.9.8（build 200），新版完整通话流程仍需实测 |
-| AirSIM for MU300 | `kai-wu-cortex/airsim-mu300` 原地址公开访问返回 404，原因未确认 | r50 的安装和常规构建均无需访问该地址。依赖旧地址的下载脚本可能失败，历史版本可查[来源记录](FORK-NOTICE.md) |
+| AirSIM for MU300 | `kai-wu-cortex/airsim-mu300` 原地址公开访问返回 404，原因未确认 | r51 的安装和常规构建均无需访问该地址。依赖旧地址的下载脚本可能失败，历史版本可查[来源记录](FORK-NOTICE.md) |
 
 **现有用户无需因上游地址变化而重装或降级。** 建议保留可用的 IPK、校验清单和签名，另行加密备份配对数据、配置和证书。不要把备份上传到公开仓库或 Issue。
 
@@ -28,23 +28,25 @@
 
 ## 安装 IPK
 
-以下命令适用于**首次安装 r50**。先在路由器上运行 `opkg print-architecture`，确认架构匹配、[依赖](docs/dj4g-agent/INSTALL.md#0-安装前检查)可用且模组空闲。安装会重启服务。已安装旧版或正在用随行号时，请先看[升级、回退与双模式说明](docs/dj4g-agent/INSTALL.md)。
+以下命令适用于**首次安装 r51**。先在路由器上运行 `opkg print-architecture`，确认架构匹配、[依赖](docs/dj4g-agent/INSTALL.md#0-安装前检查)可用且模组空闲。安装会重启服务。已安装旧版或正在用随行号时，请先看[升级、回退与双模式说明](docs/dj4g-agent/INSTALL.md)。
 
 ```sh
 (
   set -e
   workdir=$(mktemp -d /tmp/dj4g.XXXXXX)
   cd "$workdir"
-  pkg=dj4g-agent_0.1.2-r50_aarch64_cortex-a53.ipk
-  base=https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r50
+  pkg=dj4g-agent_0.1.2-r51_aarch64_cortex-a53.ipk
+  base=https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r51
   wget -O "$pkg" "$base/$pkg"
-  echo "fc02229ada3438e57e61c1c565eab6a57a804248597bc32dd3a58662c8a04ef1  $pkg" | sha256sum -c -
+  wget -O SHA256SUMS "$base/SHA256SUMS"
+  actual=$(sha256sum "$pkg")
+  grep -Fqx "$actual" SHA256SUMS
   opkg install "$workdir/$pkg"
   /etc/init.d/DJ4G-Agent status
 )
 ```
 
-以上 SHA-256 已与 [r50 签名清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r50/SHA256SUMS)核对，仅适用于此发布包。已安装用户推荐用 LuCI 更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
+该命令比对 r51 文件和发布清单。已安装用户推荐用 LuCI 更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
 
 ### 配对与验收
 
@@ -67,7 +69,7 @@
 
 ## 从源码离线构建
 
-准备好 [r50 完整源码](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r50)、Go 1.26.3 或更高版本及[构建工具](docs/dj4g-agent/BUILD.md)，在源码根目录执行以下命令。
+准备好 [r51 完整源码](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r51)、Go 1.26.3 或更高版本及[构建工具](docs/dj4g-agent/BUILD.md)，在源码根目录执行以下命令。
 
 ```sh
 GOTOOLCHAIN=local GOPROXY=off make test
@@ -78,10 +80,11 @@ GOTOOLCHAIN=local GOPROXY=off make ipk
 
 ## 通话、短信和录音
 
+- **网页接听**　保持概览打开。收起来电弹窗后仍可在卡片接听。离开页面只会断开浏览器音频，结束通话请点挂断。
 - **电话**支持来电、拨号、挂断和 DTMF。iPhone 锁屏时接听或拒接可能受 CallKit 后台执行限制，见 [AirSIM #57](https://github.com/kai-wu-cortex/AirSIM/issues/57)。
 - **语音**使用 8 kHz PCM，上下行可分别调整 0～12 dB 增益。需要听到接通前的空号、忙线等提示时，请保留默认厂商路由。实验性纯 UAC 模式缺少这些提示音。
-- **可选双向缓冲**使用 20 毫秒的音频帧。上行用于缓解对端听到的断续，下行用于缓解手机播放不均。缓冲会增加少量延迟，启用方法和测量范围见 [r50 说明](docs/dj4g-agent/R50.md)。
-- **短信与录音**可在 LuCI 查看。短信来自模块 SIM 卡。长短信分段保存，每段提交都要有回执。结果不明时先核对记录，避免整条重发。模组受理后仍需另行确认收件人是否收到。启用录音后，混音、上行和下行文件按天存放在 `/opt/airsim/recordings/`。分析方法见[构建与调试](docs/dj4g-agent/BUILD.md)。
+- **可选双向缓冲**使用 20 毫秒的音频帧。上行用于缓解对端听到的断续，下行用于缓解手机播放不均。缓冲默认关闭，开启会增加少量延迟。见[设置方法](docs/dj4g-agent/R50.md#声音断续和接通延迟)与 [r51 诊断说明](docs/dj4g-agent/R51.md#通话与录音)。
+- **短信与录音**支持收发、回复短信和管理录音。短信来自模块 SIM 卡。长短信分段保存，每段提交都要有回执。结果不明时先核对记录，避免整条重发。模组受理后仍需另行确认收件人是否收到。启用录音后，混音、上行和下行文件按天存放在 `/opt/airsim/recordings/`。分析方法见[构建与调试](docs/dj4g-agent/BUILD.md)。
 - **Docker / NAS** 仍依赖宿主机驱动和匹配架构的助手。容器内双向通话尚未实测，详见[容器说明](deploy/docker/README.md)。
 
 ## 开发与维护

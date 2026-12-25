@@ -24,6 +24,8 @@ type uplinkStats struct {
 	gaps, longestMS, underflows, discarded, padded, sent                      int64
 	depth, peak, target                                                       int
 	buffered                                                                  bool
+	startupFill, recoveredLate, quietUnderflows, lastUnderflowMS              int64
+	rawCapture                                                                captureLevels
 }
 
 // Relative time only. Do not retain PCM, identifiers or the wall clock.
@@ -46,9 +48,12 @@ func (s *uplinkStats) eventLocked(now time.Time, kind string, value int64) {
 	s.events = append(s.events, timingEvent{max(0, now.Sub(s.started).Milliseconds()), kind, value})
 }
 
-func (s *uplinkStats) capturedAt(now time.Time) {
+func (s *uplinkStats) capturedAt(now time.Time, level captureLevels) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.rawCapture.samples += level.samples
+	s.rawCapture.peak = max(s.rawCapture.peak, level.peak)
+	s.rawCapture.fullScale += level.fullScale
 	if !s.previousCapture.IsZero() {
 		ms := now.Sub(s.previousCapture).Milliseconds()
 		s.maxCaptureGap = max(s.maxCaptureGap, ms)
@@ -87,10 +92,15 @@ func (s *uplinkStats) snapshot() map[string]any {
 		"concealed_frames": s.concealed, "events": append([]timingEvent{}, s.events...), "device_clock_available": false,
 		"device_delay_available": false, "downlink_pacer": s.paced, "prewarmed": s.warmed,
 		"capture_frames": s.captured, "capture_gaps_80ms": s.captureGaps, "max_capture_gap_ms": s.maxCaptureGap,
-		"max_pipe_write_ms": s.maxWriteMS, "slow_pipe_writes_40ms": s.slowWrites, "pipe_write_errors": s.writeErrors,
+		"raw_downlink_samples": s.rawCapture.samples, "raw_downlink_peak": s.rawCapture.peak,
+		"raw_downlink_full_scale_samples": s.rawCapture.fullScale,
+		"max_pipe_write_ms":               s.maxWriteMS, "slow_pipe_writes_40ms": s.slowWrites, "pipe_write_errors": s.writeErrors,
 		"buffered": s.buffered, "max_read_gap_ms": s.longestMS, "read_gaps_80ms": s.gaps,
 		"underflows": s.underflows, "dropped_frames": s.discarded, "fill_frames": s.padded, "written_frames": s.sent,
-		"queued_frames": s.depth, "peak_frames": s.peak, "target_frames": s.target}
+		"startup_fill_frames": s.startupFill, "playout_fill_frames": s.padded - s.startupFill,
+		"late_recovered_frames": s.recoveredLate, "underflows_after_quiet": s.quietUnderflows,
+		"last_underflow_ms": s.lastUnderflowMS,
+		"queued_frames":     s.depth, "peak_frames": s.peak, "target_frames": s.target}
 }
 
 // 每帧 20 ms。满队列优先释放静音，正常播放只在积压时跳过静音。
@@ -107,6 +117,7 @@ type qdcPlayout struct {
 	previous   []byte
 	ready      chan struct{}
 	readyOnce  sync.Once
+	waiter     chan struct{} // only while the playout worker is waiting on an empty queue
 }
 
 func (q *qdcPlayout) discard(i int) {
@@ -148,11 +159,52 @@ func (q *qdcPlayout) push(frame []byte) bool {
 	}
 	q.queue[s.depth] = frame
 	s.depth++
+	if q.waiter != nil {
+		close(q.waiter)
+		q.waiter = nil
+	}
 	s.peak = max(s.peak, s.depth)
 	if q.ready != nil && s.depth >= s.target {
 		q.readyOnce.Do(func() { close(q.ready) })
 	}
 	return full
+}
+
+// A five-frame microphone callback may land a few milliseconds after
+// the next playout tick. Borrow only part of this 20 ms period, and keep
+// the original ticker phase. Leave at least 6 ms of the scheduled period
+// for the write. Never stall startup, recovery or a non-empty queue.
+const uplinkLateBudget = 14 * time.Millisecond
+
+func (q *qdcPlayout) waitForLateFrame(ctx context.Context, due time.Time) {
+	s := q.stats
+	s.mu.Lock()
+	if !s.buffered || !q.playing || s.depth != 0 {
+		s.mu.Unlock()
+		return
+	}
+	deadline := due.Add(uplinkLateBudget)
+	if !time.Now().Before(deadline) {
+		s.mu.Unlock()
+		return
+	}
+	wake := make(chan struct{})
+	q.waiter = wake
+	s.mu.Unlock()
+
+	timer := time.NewTimer(time.Until(deadline))
+	select {
+	case <-wake:
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	timer.Stop()
+	s.mu.Lock()
+	q.waiter = nil
+	if s.depth > 0 && ctx.Err() == nil {
+		s.recoveredLate++
+	}
+	s.mu.Unlock()
 }
 
 func (q *qdcPlayout) next() (frame []byte, fill, trimmed bool) {
@@ -165,7 +217,12 @@ func (q *qdcPlayout) next() (frame []byte, fill, trimmed bool) {
 		s.underflows++
 		q.overTarget = 0
 		q.recovering = true
-		s.eventLocked(time.Now(), "uplink_underflow", s.underflows)
+		if quietPCM(q.previous) {
+			s.quietUnderflows++
+		}
+		now := time.Now()
+		s.eventLocked(now, "uplink_underflow", s.underflows)
+		s.lastUnderflowMS = max(0, now.Sub(s.started).Milliseconds())
 		s.target = min(s.target+1, 5)
 	}
 	// Never withhold recovered speech just to rebuild the queue. Refill
@@ -248,6 +305,9 @@ func (b *Bridge) writeUplink(w io.Writer, stats *uplinkStats, frame []byte, fill
 			b.Silence.Add(1)
 		}
 		stats.padded++
+		if stats.sent == 0 {
+			stats.startupFill++
+		}
 	} else {
 		b.RX.Add(1)
 		stats.sent++
@@ -285,7 +345,8 @@ func (b *Bridge) playUplink(ctx context.Context, q *qdcPlayout, w io.Writer) err
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-tick.C:
+		case due := <-tick.C:
+			q.waitForLateFrame(ctx, due)
 		}
 	}
 }

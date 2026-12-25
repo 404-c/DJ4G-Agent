@@ -79,10 +79,18 @@ return baseclass.extend({
        try { var response = await delSMS(String(m.id)); if (!response || !response.ok || response.deleted !== 1) throw Error('请刷新后核对'); if (selected === String(m.id)) { selected = ''; full.hidden = true; fullBody.textContent = ''; } signature = ''; await refreshList(); }
        catch (e) { listHint.textContent = '删除失败：' + (e.message || '未知错误'); }
       }, 'as-text-button');
+      var peer = String(m.peer || '');
+      var reply = button(m.dir === 'mo' ? '再发短信' : '回复', function() {
+       if (number.disabled || body.disabled) { listHint.textContent = '请先处理正在确认的短信。'; return; }
+       if (body.value && number.value.trim() !== peer && !window.confirm('保留当前草稿，并把收件人改为 ' + peer + '？')) return;
+       number.value = peer; update(); body.focus();
+       if (body.scrollIntoView) body.scrollIntoView({block:'center'});
+      }, 'as-text-button');
+      reply.hidden = !/^\+?[0-9]{1,20}$/.test(peer);
       list.appendChild(E('article', { 'class': 'as-sms-item' }, [
        E('div', { 'class': 'as-sms-meta' }, [E('strong', {}, String(m.peer || '未知号码')), E('span', {}, m.dir === 'mo' ? '已发送' : m.status === 'unread' ? '未读' : '已读')]),
        E('p', { 'class': 'as-caption' }, String(m.time || '时间未知')),
-       E('p', { 'class': 'as-sms-preview' }, String(m.preview || '（无预览）')), read, del
+       E('p', { 'class': 'as-sms-preview' }, String(m.preview || '（无预览）')), read, reply, del
       ]));
      });
      if (!result.msgs.length) list.appendChild(E('p', { 'class': 'as-caption' }, '暂无短信。新短信由设备原生服务自动接收。'));
@@ -204,9 +212,10 @@ return baseclass.extend({
    ])
   ]);
   update(); refreshList(); checkJob(); refreshPhoneStatus();
-  poll.add(function() {
+  function pollMessages() {
    return Promise.all([checkJob(), Date.now() - lastPhoneStatus >= 10000 ? refreshPhoneStatus() : Promise.resolve(), Date.now() - lastList >= 10000 ? refreshList() : Promise.resolve()]);
-  }, 2);
+  }
+  poll.add(pollMessages, 2);
   if(split){var compose=root.querySelector('.as-sms-compose');compose.querySelector('h4').remove();compose.classList.add('as-compose-separated');return {inbox:root,compose:E('section',{'class':'as-card as-sms'},[E('h3',{},'发短信'),compose])};}
   return root;
  }

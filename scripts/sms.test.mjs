@@ -133,3 +133,12 @@ test('old inbox without a snapshot cannot be cleared accidentally',async()=>{
  const t=await setup();
  assert.equal(t.button('清空全部短信'),undefined);
 });
+test('reply fills a short-code recipient but requires an explicit send and confirmation',async()=>{
+ const t=await setup(undefined,{total:1,pages:1,msgs:[{id:'b'.repeat(32),dir:'mt',peer:'10086',preview:'fixture'}]});
+ t.button('回复').attrs.click();
+ assert.equal(t.number.value,'10086');assert.equal(t.body.value,'');assert.equal(t.sends().length,0);
+ t.body.value='fixture';t.body.attrs.input();t.button('发送短信').attrs.click();
+ assert.equal(t.sends().length,0);assert.equal(t.button('确认发送').disabled,false);
+ t.button('返回编辑').attrs.click();assert.equal(t.sends().length,0);
+ const other=await setup();assert.equal(other.button('回复').hidden,true);
+});

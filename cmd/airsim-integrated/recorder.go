@@ -1,10 +1,9 @@
 // airsim-recorder taps the existing AirSIM PCM proxy without changing the modem route.
-// Uplink and downlink are captured independently and mixed into a stereo WAV on stop.
+// Uplink and downlink are captured independently and exported as a mono mix and two separate tracks on stop.
 package main
 
 import (
 	"bufio"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,9 +24,6 @@ var (
 )
 
 const (
-	// uplinkGain 补偿 App 上行音量偏低（实测约 -29dB），让录音里自己的声音可听。
-	uplinkGain = 6
-
 	ctrlListen = "127.0.0.1:8593"
 	recordDir  = "/opt/airsim/recordings"
 	hello      = "AIRSIMPCM1\n"
@@ -126,9 +122,11 @@ func (r *recorder) stop() (string, error) {
 		return path, nil
 	}
 	r.active = nil
-	_ = s.up.Close()
-	_ = s.down.Close()
+	upErr, downErr := s.up.Close(), s.down.Close()
 	r.mu.Unlock()
+	if upErr != nil || downErr != nil {
+		return "", errors.New("recording close failed, raw tracks preserved")
+	}
 
 	path, err := mixWAV(s.base)
 	if err != nil {
@@ -324,194 +322,6 @@ func serveControl(r *recorder) error {
 	})
 	server := &http.Server{Addr: ctrlListen, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	return server.ListenAndServe()
-}
-
-// uplinkAutoGain 按上行峰值归一化到约 -4dBFS，最多放大约 40 倍（+32dB）。
-func uplinkAutoGain(rawPath string) int {
-	raw, err := os.ReadFile(rawPath)
-	if err != nil || len(raw) < 2 {
-		return 1
-	}
-	peak := 0
-	for i := 0; i+1 < len(raw); i += 2 {
-		v := int(int16(uint16(raw[i]) | uint16(raw[i+1])<<8))
-		if v < 0 {
-			v = -v
-		}
-		if v > peak {
-			peak = v
-		}
-	}
-	if peak < 200 {
-		return 1
-	}
-	gain := 20000 / peak
-	if gain < 1 {
-		gain = 1
-	}
-	if gain > 40 {
-		gain = 40
-	}
-	return gain
-}
-
-func mixWAV(base string) (string, error) {
-	upGain := uplinkAutoGain(base + ".uplink.raw")
-	up, err := os.Open(base + ".uplink.raw")
-	if err != nil {
-		return "", err
-	}
-	defer up.Close()
-	down, err := os.Open(base + ".downlink.raw")
-	if err != nil {
-		return "", err
-	}
-	defer down.Close()
-	upInfo, err := up.Stat()
-	if err != nil {
-		return "", err
-	}
-	downInfo, err := down.Stat()
-	if err != nil {
-		return "", err
-	}
-	if upInfo.Size() == 0 && downInfo.Size() == 0 {
-		// 整段没有任何音频（未接通/空会话）：不生成 44 字节的空 WAV。
-		_ = os.Remove(base + ".uplink.raw")
-		_ = os.Remove(base + ".downlink.raw")
-		return "", nil
-	}
-	frames := max(upInfo.Size(), downInfo.Size()) / 2
-	if frames > int64(^uint32(0)-36)/4 {
-		return "", errors.New("recording exceeds WAV size limit")
-	}
-	path := base + ".wav"
-	tmp := path + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return "", err
-	}
-	ok := false
-	defer func() {
-		_ = out.Close()
-		if !ok {
-			_ = os.Remove(tmp)
-		}
-	}()
-	dataSize := uint32(frames * 2)
-	header := make([]byte, 44)
-	copy(header[0:4], "RIFF")
-	binary.LittleEndian.PutUint32(header[4:8], 36+dataSize)
-	copy(header[8:12], "WAVE")
-	copy(header[12:16], "fmt ")
-	binary.LittleEndian.PutUint32(header[16:20], 16)
-	binary.LittleEndian.PutUint16(header[20:22], 1)
-	binary.LittleEndian.PutUint16(header[22:24], 1)
-	binary.LittleEndian.PutUint32(header[24:28], 8000)
-	binary.LittleEndian.PutUint32(header[28:32], 16000)
-	binary.LittleEndian.PutUint16(header[32:34], 2)
-	binary.LittleEndian.PutUint16(header[34:36], 16)
-	copy(header[36:40], "data")
-	binary.LittleEndian.PutUint32(header[40:44], dataSize)
-	if _, err = out.Write(header); err != nil {
-		return "", err
-	}
-	writer := bufio.NewWriterSize(out, 64*1024)
-	upReader := bufio.NewReaderSize(up, 64*1024)
-	downReader := bufio.NewReaderSize(down, 64*1024)
-	upSample := make([]byte, 2)
-	downSample := make([]byte, 2)
-	frame := make([]byte, 2)
-	for i := int64(0); i < frames; i++ {
-		_, upErr := io.ReadFull(upReader, upSample)
-		_, downErr := io.ReadFull(downReader, downSample)
-		if upErr != nil {
-			upSample[0], upSample[1] = 0, 0
-		}
-		if downErr != nil {
-			downSample[0], downSample[1] = 0, 0
-		}
-		// 单声道混音：两方向相加并限幅，只有一方说话时音量不衰减。
-		upVal := int(int16(uint16(upSample[0])|uint16(upSample[1])<<8)) * uplinkGain
-		downVal := int(int16(uint16(downSample[0]) | uint16(downSample[1])<<8))
-		sum := upVal + downVal
-		if sum > 32767 {
-			sum = 32767
-		} else if sum < -32768 {
-			sum = -32768
-		}
-		mixed := int16(sum)
-		frame[0] = byte(uint16(mixed) & 0xff)
-		frame[1] = byte(uint16(mixed) >> 8)
-		if _, err = writer.Write(frame); err != nil {
-			return "", err
-		}
-	}
-	if err = writer.Flush(); err != nil {
-		return "", err
-	}
-	if err = out.Sync(); err != nil {
-		return "", err
-	}
-	if err = out.Close(); err != nil {
-		return "", err
-	}
-	if err = os.Rename(tmp, path); err != nil {
-		return "", err
-	}
-	ok = true
-	// 同一通电话额外保存两段单声道：对方（下行）和自己的声音（上行）。
-	writeMonoFromRaw(strings.TrimSuffix(path, ".wav")+"-remote.wav", base+".downlink.raw")
-	writeMonoFromRawGain(strings.TrimSuffix(path, ".wav")+"-local.wav", base+".uplink.raw", upGain)
-	return path, nil
-}
-
-// writeMonoFromRaw 把原始 16-bit/8kHz 单声道数据包成 WAV。
-func writeMonoFromRaw(path, rawPath string) {
-	writeMonoFromRawGain(path, rawPath, 1)
-}
-
-// writeMonoFromRawGain 按增益放大 16-bit 单声道原始数据后包成 WAV。
-func writeMonoFromRawGain(path, rawPath string, gain int) {
-	raw, err := os.ReadFile(rawPath)
-	if err != nil {
-		return
-	}
-	// 没有音频数据（未接通/无会话）时不生成 44 字节的空 WAV，
-	// 避免录音目录堆满无效文件。
-	if len(raw) == 0 {
-		_ = os.Remove(rawPath)
-		return
-	}
-	if gain > 1 {
-		for i := 0; i+1 < len(raw); i += 2 {
-			v := int(int16(uint16(raw[i]) | uint16(raw[i+1])<<8))
-			v *= gain
-			if v > 32767 {
-				v = 32767
-			} else if v < -32768 {
-				v = -32768
-			}
-			raw[i] = byte(uint16(v) & 0xff)
-			raw[i+1] = byte(uint16(v) >> 8)
-		}
-	}
-	wav := make([]byte, 44, 44+len(raw))
-	copy(wav[0:4], "RIFF")
-	binary.LittleEndian.PutUint32(wav[4:8], uint32(36+len(raw)))
-	copy(wav[8:12], "WAVE")
-	copy(wav[12:16], "fmt ")
-	binary.LittleEndian.PutUint32(wav[16:20], 16)
-	binary.LittleEndian.PutUint16(wav[20:22], 1)
-	binary.LittleEndian.PutUint16(wav[22:24], 1)
-	binary.LittleEndian.PutUint32(wav[24:28], 8000)
-	binary.LittleEndian.PutUint32(wav[28:32], 16000)
-	binary.LittleEndian.PutUint16(wav[32:34], 2)
-	binary.LittleEndian.PutUint16(wav[34:36], 16)
-	copy(wav[36:40], "data")
-	binary.LittleEndian.PutUint32(wav[40:44], uint32(len(raw)))
-	wav = append(wav, raw...)
-	_ = os.WriteFile(path, wav, 0600)
 }
 
 func runRecorder() {

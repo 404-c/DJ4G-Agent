@@ -1,7 +1,7 @@
 # 本地补丁清单（升级上游时按此重放）
 
 本仓库是 AirSIM MU300 网关（上游 `kai-wu-cortex/airsim-mu300`）的本地分支，
-面向 **QDC507 / Baiwang** 模组的 UAC 音频集成。下方是早期适配记录。合并上游更新时还要参考 [r50 变更](docs/dj4g-agent/R50.md)，保留集成版的控制、音频时序、分段短信、双模式维护和推送检查。独立的随行号检查工具及其依赖见[来源与许可](cmd/suixinghao-check/README.md)。
+面向 **QDC507 / Baiwang** 模组的 UAC 音频集成。[r51](docs/dj4g-agent/R51.md) 增加可选网页语音、录音峰值处理和上行迟到帧恢复。下方是早期适配记录。合并上游更新时还要参考 [r50 变更](docs/dj4g-agent/R50.md)，保留集成版的控制、音频时序、分段短信、双模式维护和推送检查。独立的随行号检查工具及其依赖见[来源与许可](cmd/suixinghao-check/README.md)。
 
 ## 1. UAC 音频后端（`internal/audio/qdc507.go`）
 

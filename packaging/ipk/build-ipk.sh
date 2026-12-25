@@ -4,7 +4,7 @@
 # 用法：
 #   packaging/ipk/build-ipk.sh
 # 可选环境变量：
-#   VERSION=0.1.2-r50            包版本
+#   VERSION=0.1.2-r51            包版本
 #   ARCH_PKG=aarch64_cortex-a53 包的 Architecture 字段
 #   GOARCH=arm64                交叉编译目标
 #   BINARY=/path/to/DJ4G-Agent  用现成二进制，跳过编译
@@ -64,6 +64,16 @@ cp "$ROOT/packaging/ipk/files/etc/init.d/DJ4G-Agent" "$STAGE/etc/init.d/DJ4G-Age
 cp "$ROOT/packaging/ipk/files/etc/airsim/agent.env" "$STAGE/etc/airsim/agent.env"
 chmod 755 "$STAGE/etc/init.d/DJ4G-Agent"
 chmod 644 "$STAGE/etc/airsim/agent.env"
+
+# 可选的网页通话服务只监听本机 Unix 套接字。站点来源由管理员配置。
+( cd "$ROOT" && GOOS=linux GOARCH="$GOARCH" CGO_ENABLED=0 \
+	go build -mod=vendor -trimpath -buildvcs=false -ldflags "-s -w" \
+		-o "$STAGE/usr/bin/airsim-webphone" ./cmd/airsim-webphone )
+cp "$ROOT/deploy/webphone/airsim-webphone.init" "$STAGE/etc/init.d/airsim-webphone"
+chmod 755 "$STAGE/usr/bin/airsim-webphone" "$STAGE/etc/init.d/airsim-webphone"
+# 模板放在包的共享目录，避免覆盖用户已在使用的站点配置。
+cp "$ROOT/deploy/webphone/airsim-webphone.locations" "$STAGE/usr/share/dj4g-agent/airsim-webphone.locations"
+chmod 644 "$STAGE/usr/share/dj4g-agent/airsim-webphone.locations"
 
 # LuCI
 mkdir -p "$STAGE/www/luci-static/resources/view" \
@@ -143,12 +153,19 @@ cp /usr/libexec/airsim-agent.md5 /opt/airsim/data/.airsim-agent.md5 2>/dev/null
 cp /usr/libexec/airsim-agent.version /opt/airsim/data/.airsim-agent.version 2>/dev/null
 /etc/init.d/rpcd restart 2>/dev/null || /etc/init.d/rpcd reload 2>/dev/null
 /etc/init.d/DJ4G-Agent restart 2>/dev/null
+if [ -s /etc/airsim/webphone-origin ] && /etc/init.d/airsim-webphone enabled 2>/dev/null; then
+	/etc/init.d/airsim-webphone restart || echo "Please check airsim-webphone configuration" >&2
+fi
 exit 0
 EOF
 cat > "$CTRL/prerm" <<'EOF'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT:-}" ] && exit 0
 touch /tmp/airsim-integrity.pause
+/etc/init.d/airsim-webphone stop 2>/dev/null
+if [ "$1" != upgrade ] && [ "${PKG_UPGRADE:-0}" != 1 ]; then
+	/etc/init.d/airsim-webphone disable 2>/dev/null
+fi
 /etc/init.d/DJ4G-Agent stop 2>/dev/null
 /etc/init.d/DJ4G-Agent disable 2>/dev/null
 exit 0

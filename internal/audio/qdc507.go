@@ -485,11 +485,11 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 				}
 				return
 			}
-			applyDownlinkAttenuation(frame, downGain)
+			level := applyDownlinkAttenuation(frame, downGain)
 			b.DownlinkLimited.Add(downUserGain.apply(frame))
 			b.DownlinkLimited.Add(limitDownlink(frame))
 			now := time.Now()
-			stats.capturedAt(now)
+			stats.capturedAt(now, level)
 			last.Store(now.UnixNano())
 			lastAudioAt.Store(now.UnixNano())
 			if pacer != nil {

@@ -24,10 +24,16 @@ service_alive() {
 status_json() {
 	payload=$(fetch 5 "$ADMIN/status")
 	alive=$(service_alive)
+	weborigin=/dev/null
+	if [ -S /var/run/airsim-webphone/phone.sock ] && [ -r /etc/airsim/webphone-origin ]; then
+		weborigin=/etc/airsim/webphone-origin
+	fi
 	if [ -n "$payload" ] && printf '%s' "$payload" | $JQ -e . >/dev/null 2>&1; then
 		# relay.command_connected 用实时推送通道的健康度推导，供「连接」页直接展示。
-		printf '%s' "$payload" | $JQ -c --argjson alive "$alive" '. as $d
+		printf '%s' "$payload" | $JQ -c --argjson alive "$alive" --rawfile origin "$weborigin" '. as $d
 			| ($d + {service_alive:$alive})
+			| .webphone_origins = ($origin | split("\n") | map(select(length>0)))
+			| .webphone_origin = (.webphone_origins[0] // "")
 			| .relay = (($d.relay // {}) + {command_connected: (((($d.relay // {}).call_push_ready // false) and ((($d.relay // {}).message_push_ready // true) != false)) // false)})'
 	else
 		printf '{"running":false,"service_alive":%s}\n' "$alive"
@@ -69,6 +75,28 @@ sms_send_json() {
 		then {sent:false,uncertain,busy:(.busy==true),segments:(.segments // 0)}
 		else error("unconfirmed") end' 2>/dev/null \
 		|| printf '%s\n' '{"error":"发送结果未知，请先核对记录","uncertain":true}'
+}
+
+call_action_json() {
+	IFS= read -r request
+	# LuCI adds ubus_rpc_session after checking the write ACL. Only the
+	# fields for the selected action belong in the strict loopback API.
+	payload=$(printf '%s' "$request" | $JQ -ces '
+		select(length==1) | .[0] | select(type=="object")
+		| del(.ubus_rpc_session)
+		| select((keys - ["action","number","call_id","operation_id"]) == [] and all(.[]; type=="string"))
+		| if .action=="dial" then
+			select((.number|length)>0 and (.operation_id|length)>0) | {action,number,operation_id}
+		  elif .action=="answer" or .action=="hangup" then
+			select((.call_id|length)>0) | {action,call_id}
+		  else {} end' 2>/dev/null) || payload=
+	case "$payload" in
+		'') printf '%s\n' '{"error":"无效通话请求"}'; return ;;
+		'{}') printf '%s\n' '{"error":"不支持的通话操作"}'; return ;;
+	esac
+	# Keep numbers out of argv. Never retry a call command on timeout.
+	resp=$(printf '%s' "$payload" | curl -q --noproxy '*' -fs --max-time 40 -H 'Content-Type: application/json' --data-binary @- "$ADMIN/call/action" 2>/dev/null) || resp=
+	[ -n "$resp" ] && printf '%s' "$resp" || printf '%s\n' '{"error":"未收到操作结果，请先检查通话状态，勿重复拨号","uncertain":true}'
 }
 
 run_mode_json() {
@@ -170,14 +198,7 @@ call)
 		postjson 5 "$payload" "$ADMIN/pair/remove" || printf '%s\n' '{"error":"未确认移除结果，请刷新列表；不会自动重试"}'
 		;;
 	number_refresh) postjson 10 '{}' "$ADMIN/number/refresh" || printf '%s\n' '{"error":"无法读取号码，请检查服务状态"}' ;;
-	call_action)
-		IFS= read -r request
-		if ! printf '%s' "$request" | $JQ -e . >/dev/null 2>&1; then printf '%s\n' '{"error":"无效通话请求"}'; exit 0; fi
-		action=$(printf '%s' "$request" | $JQ -r '.action // ""')
-		case "$action" in dial|answer|hangup) ;; *) printf '%s\n' '{"error":"不支持的通话操作"}'; exit 0 ;; esac
-		resp=$(postjson 40 "$request" "$ADMIN/call/action")
-		[ -n "$resp" ] && printf '%s' "$resp" || printf '%s\n' '{"error":"未收到操作结果，请先检查通话状态，勿重复拨号","uncertain":true}'
-		;;
+	call_action) call_action_json ;;
 	diagnostics)
 		# 只导出脱敏状态：不含号码、IP、Relay 地址、密钥、短信或音频。
 		status_json | $JQ -c '{

@@ -118,6 +118,47 @@ for card in locked absent unreadable unknown ready; do
  done
 done
 """)
+ def test_web_call_session_and_target(self):
+  import json
+  fixture=rpc+"""
+curl(){
+ case "$*" in
+  *5550100*|*mu300-selected*|*luci-fixture*|*operation-test*|*--retry*) return 97 ;;
+  *"--data-binary @- http://127.0.0.1:7581/call/action") ;;
+  *) return 98 ;;
+ esac
+ echo once >>calls
+ cat
+}
+call_action_json
+[ "$(wc -l <calls | tr -d ' ')" = 1 ] || exit 95
+"""
+  for action in ('answer','hangup','dial'):
+   for authenticated in (True,False):
+    with self.subTest(action=action,authenticated=authenticated):
+     args=dict(action=action,call_id='mu300-selected',number='5550100',operation_id='operation-test')
+     if authenticated: args['ubus_rpc_session']='luci-fixture'
+     expected=('action','number','operation_id') if action=='dial' else ('action','call_id')
+     self.assertEqual(json.loads(self.shell(fixture,json.dumps(args)+'\n')),{k:args[k] for k in expected})
+
+ def test_web_call_rejects_invalid_and_never_retries(self):
+  import json
+  fixture=rpc+"""
+curl(){ echo once >>calls; cat >/dev/null; return 28; }
+call_action_json
+"""
+  for request in ['not-json','[]','{}','{"action":"raw_at"}','{"action":"answer","call_id":""}',
+                  '{"action":"hangup"}','{"action":"answer","call_id":123}',
+                  '{"action":"answer","call_id":"mu300-selected","path":"/debug"}',
+                  '{"action":"hangup","call_id":"mu300-selected"} {}','{"action":"dial","number":"5550100"}']:
+   with self.subTest(request=request):
+    result=json.loads(self.shell(fixture+'[ ! -e calls ] || exit 96',request+'\n'))
+    self.assertIn('error',result)
+  once=fixture+"""[ "$(wc -l <calls | tr -d ' ')" = 1 ] || exit 95"""
+  result=json.loads(self.shell(once,'{"action":"answer","call_id":"mu300-selected","ubus_rpc_session":"luci-fixture"}\n'))
+  self.assertTrue(result['uncertain'])
+  self.assertNotIn('ok',result)
+
  def test_rpc_receipts(self):
   import json
   for body,expected in [

@@ -24,14 +24,17 @@ jobs:
             -o /tmp/DJ4G-Agent ./cmd/airsim-integrated
 
       - name: 单元测试
-        run: go test ./cmd/airsim-integrated ./internal/audio ./internal/gateway ./internal/gatewayd
+        run: go test ./cmd/airsim-integrated ./cmd/airsim-webphone ./internal/audio ./internal/gateway ./internal/gatewayd
 
       - name: 脚本语法检查
         run: |
           for f in scripts/deploy-dj4g.sh scripts/push-binary.sh scripts/ssh-lib.sh scripts/ssh-shell.sh scripts/install-ssh-config.sh scripts/audio-quality.sh packaging/ipk/build-ipk.sh \
-                   packaging/ipk/files/etc/init.d/DJ4G-Agent deploy/device/*.sh; do
+                   packaging/ipk/files/etc/init.d/DJ4G-Agent deploy/webphone/airsim-webphone.init deploy/device/*.sh; do
             sh -n "$f"
           done
+
+      - name: 网页通话与版本说明
+        run: node --test scripts/webphone.test.mjs scripts/release-docs.test.mjs
 
       - name: 构建 ipk
         run: packaging/ipk/build-ipk.sh
@@ -42,6 +45,10 @@ jobs:
           gunzip -c dist/*.ipk | tar tf - | grep -qx './control.tar.gz'
           gunzip -c dist/*.ipk | tar tf - | grep -qx './data.tar.gz'
           gunzip -c dist/*.ipk | tar xOf - ./control.tar.gz | tar tzf - | grep -qx './control'
+          test -x dist/ipk-stage/usr/bin/airsim-webphone
+          test -x dist/ipk-stage/etc/init.d/airsim-webphone
+          test -s dist/ipk-stage/usr/share/dj4g-agent/airsim-webphone.locations
+          test ! -e dist/ipk-stage/etc/airsim/webphone-origin
           echo OK
 
       - uses: actions/upload-artifact@v7

@@ -14,7 +14,8 @@ var actions = {};
 
 return baseclass.extend({
  load: function() { return getStatus(); },
- render: function(data, embedded) {
+ render: function(data, embedded, webphone) {
+  var browser = null;
   var current = data || {}, pending = '', previousVersion = '', callOptions = '', dialAttempt = null;
   var root, nodes = {}, buttons = {};
   var pairSnapshot = null, pairDeadline = 0;
@@ -36,20 +37,26 @@ return baseclass.extend({
   }
   function set(key, value) { if (nodes[key].textContent !== String(value)) nodes[key].textContent = String(value); }
   function ready(s) { return !!(s.running && s.agent && s.agent.reachable && (!s.audio_setup || s.audio_setup === 'ready')); }
-  function callLabel(state) { return ({ incoming: '来电响铃', waiting: '等待接听', dialing: '正在拨号', alerting: '对方振铃', active: '已接通', held: '通话保持' })[state] || '状态待确认'; }
+  function callLabel(state) { return ({ incoming: '来电响铃', waiting: '等待接听', dialing: '正在拨号', alerting: '对方振铃', ringing: '对方振铃', active: '已接通', held: '通话保持' })[state] || '状态待确认'; }
   function callMessage(kind, title, description) {
    nodes.callFeedback.className = 'as-feedback as-feedback-' + kind;
    nodes.callFeedback.hidden = false;
    set('callFeedbackTitle', title); set('callFeedbackDescription', description);
   }
   function syncCalls(s) {
-   var state = s.calls || {}, calls = state.calls || [], available = ready(s) && state.available;
+   var state = s.calls || {}, calls = Array.isArray(state.calls) ? state.calls.filter(function(c) { return c && c.state !== 'ended'; }) : [], available = ready(s) && state.available;
    var options = JSON.stringify(calls.map(function(c) { return [c.id, c.number, c.state]; }));
    if (options !== callOptions) {
     var selected = nodes.callSelect.value;
     nodes.callSelect.replaceChildren(E('option', { value: '' }, calls.length ? '选择要操作的通话' : '当前没有通话'));
-    calls.forEach(function(c) { nodes.callSelect.appendChild(E('option', { value: c.id }, (c.number || '号码隐藏') + ' · ' + callLabel(c.state))); });
+    calls.forEach(function(c) {
+     var option = E('option', { value: c.id });
+     option.textContent = (c.number || '号码隐藏') + ' · ' + callLabel(c.state);
+     nodes.callSelect.appendChild(option);
+    });
     nodes.callSelect.value = calls.some(function(c) { return c.id === selected; }) ? selected : '';
+    // Select a single fresh call without retargeting an old selection.
+    if (browser && calls.length===1 && !selected && (!callOptions || callOptions==='[]')) nodes.callSelect.value=calls[0].id;
     callOptions = options;
    }
    var target = calls.find(function(c) { return c.id === nodes.callSelect.value; });
@@ -62,6 +69,7 @@ return baseclass.extend({
    buttons.answer.textContent = pending === 'answer' ? '正在接听…' : '接听';
    buttons.hangup.textContent = pending === 'hangup' ? '正在挂断…' : '挂断';
    set('callStatus', !available ? state.error || '等待电话服务就绪' : calls.length ? calls.length + ' 路通话 · ' + calls.map(function(c) { return callLabel(c.state); }).join(' / ') : '当前空闲，可以拨号');
+   if (browser) browser.update(s, !!pending);
    set('call', !available ? '状态待确认' : calls.length ? calls.map(function(c) { return callLabel(c.state); }).join(' / ') : '待机');
   }
   function message(kind, title, description) {
@@ -162,6 +170,7 @@ return baseclass.extend({
   }
   async function runCall(action) {
    if (pending || buttons[action].disabled) return;
+   if (browser && browser.handles(action)) return browser.act(action);
    var number = nodes.dialNumber.value.trim().replace(/[ ()-]/g, ''), id = nodes.callSelect.value, operation = '';
    if (action === 'dial') {
     if (!/^\+?[0-9]{3,20}$/.test(number)) { callMessage('error', '号码格式不正确', '请输入 3–20 位数字，可在开头使用 +。'); nodes.dialNumber.focus(); return; }
@@ -191,9 +200,10 @@ return baseclass.extend({
   nodes.callFeedback = E('div', { 'class': 'as-feedback', 'role': 'status', 'aria-live': 'polite', 'hidden': true }, [text('callFeedbackTitle', 'strong'), text('callFeedbackDescription', 'p')]);
   nodes.dialNumber = E('input', { id: 'as-dial-number', type: 'tel', inputmode: 'tel', autocomplete: 'off', maxlength: 32, placeholder: '输入电话号码', 'class': 'as-dial-input', 'aria-describedby': 'as-dial-help', input: function() { syncCalls(current); }, keydown: function(event) { if (event.key === 'Enter') { event.preventDefault(); runCall('dial'); } } });
   nodes.callSelect = E('select', { id: 'as-call-select', 'class': 'as-call-select', change: function() { syncCalls(current); } }, [E('option', { value: '' }, '当前没有通话')]);
+  nodes.dialHelp = E('p', {id:'as-dial-help','class':'as-caption'},'可能产生通话费用。仅控制通话时，声音由客户端处理。');
   root = E('div', { 'class': 'as-root' }, [
    E('link', { 'rel': 'stylesheet', 'href': L.resource('view/airsim/overview.css') }),
-   E('header', { 'class': 'as-header' }, [E('div', {}, [E('div', { 'class': 'as-eyebrow' }, 'AirSIM · 电话网关'), E('h2', {}, '这台 DJ4G，先在这一页看清楚。'), E('p', {}, '运行状态、启动电话网关与配对客户端。联网、短信、维护、蓝牙和音频各自一页。')]), text('version', 'span', 'as-version')]),
+   E('header', { 'class': 'as-header' }, [E('div', {}, [E('div', { 'class': 'as-eyebrow' }, 'AirSIM · 电话网关'), E('h2', {}, '这台 DJ4G，先在这一页看清楚。'), E('p', {}, '查看设备状态、配对手机，或在下方接打电话。')]), text('version', 'span', 'as-version')]),
    E('div', { 'class': 'as-layout' }, [
     E('section', { 'class': 'as-card as-status', 'aria-label': '设备状态' }, [
      E('div', { 'class': 'as-card-heading' }, [E('h3', {}, '设备状态'), text('live', 'span', 'as-pill')]),
@@ -217,14 +227,14 @@ return baseclass.extend({
       E('a',{'class':'as-button as-secondary',href:L.url('admin/services/airsim/clients')},'管理已配对客户端')
      ])
     ]),
-    E('section', { 'class': 'as-card as-dial', 'aria-label': '拨号与通话' }, [
+    nodes.dialCard = E('section', { 'class': 'as-card as-dial', 'id':'as-overview-phone', 'aria-label': '拨号与通话' }, [
      E('div', { 'class': 'as-step-heading' }, [E('span', { 'class': 'as-step' }, '03'), E('h3', {}, '拨号与通话')]),
-     E('p', { 'class': 'as-copy' }, '使用 DJ4G 的 SIM 卡发起电话。'),
-     E('label', { 'for': 'as-dial-number', 'class': 'as-field-label' }, '拨打号码'),
-     E('div', { 'class': 'as-dial-entry' }, [nodes.dialNumber, button('拨号', 'dial', 'as-primary')]),
-     E('p', { id: 'as-dial-help', 'class': 'as-caption' }, '可能产生运营商通话费用。本页仅控制通话，不提供浏览器音频。'),
+     nodes.dialCopy = E('p', { 'class': 'as-copy' }, '使用 DJ4G 的 SIM 卡发起电话。'),
+     nodes.dialLabel = E('label', { 'for': 'as-dial-number', 'class': 'as-field-label' }, '拨打号码'),
+     nodes.dialEntry = E('div', { 'class': 'as-dial-entry' }, [nodes.dialNumber, button('拨号', 'dial', 'as-primary')]),
+     nodes.dialHelp,
      text('callStatus', 'p', 'as-call-status'),
-     E('label', { 'for': 'as-call-select', 'class': 'as-field-label' }, '选择通话'), nodes.callSelect,
+     nodes.callLabel = E('label', { 'for': 'as-call-select', 'class': 'as-field-label' }, '选择通话'), nodes.callSelect,
      E('div', { 'class': 'as-buttons' }, [button('接听', 'answer', 'as-primary'), button('挂断', 'hangup', 'as-danger')]),
      nodes.callFeedback
     ])
@@ -232,14 +242,18 @@ return baseclass.extend({
    ]),
    E('footer', { 'class': 'as-footer' }, 'AirSIM for DJ4G · 开发预览版')
   ]);
+  if (webphone) {
+   browser = webphone.bindControls(current, nodes, buttons, refresh);
+   root.appendChild(E('link', {rel:'stylesheet',href:L.resource('view/airsim/webphone.css')}));
+  }
   refresh(current);
   var disposed = false;
   var refreshPoll = function() {
    if (disposed || pending) return Promise.resolve();
    return getStatus().then(refresh).catch(function() { current = Object.assign({}, current, { calls: { available: false, error: '状态更新失败，通话操作已暂停' } }); syncCalls(current); message('error', '状态更新失败', '无法连接设备，请检查网络。'); });
   };
-  poll.add(refreshPoll, 3);
-  root.airsimDispose = function() { disposed = true; poll.remove(refreshPoll); };
+  poll.add(refreshPoll, browser ? 2 : 3);
+  root.airsimDispose = function() { disposed = true; poll.remove(refreshPoll); if(browser)browser.dispose(); };
   if (embedded) {
    root.querySelector('.as-header').remove();
    root.querySelector('.as-footer').remove();

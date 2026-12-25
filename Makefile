@@ -37,7 +37,7 @@ agent:
 	@echo "== $(BIN) $$(du -h $(BIN) | cut -f1)"
 
 test:
-	go test ./cmd/airsim-integrated ./internal/audio ./internal/gateway ./internal/gatewayd
+	go test ./cmd/airsim-integrated ./cmd/airsim-webphone ./internal/audio ./internal/gateway ./internal/gatewayd
 
 ipk:
 	VERSION=$(VERSION) GOARCH=$(ARCH) packaging/ipk/build-ipk.sh

@@ -1,0 +1,45 @@
+/* One phone card, within the existing LuCI overview. */
+#as-overview-phone.as-webphone [hidden],
+#as-overview-phone .as-wp-popup:not([open]){display:none!important}
+#as-overview-phone{scroll-margin-block:96px}
+#as-overview-phone .as-wp-secure{display:inline-flex;align-items:center;margin:8px 0;text-decoration:none}
+#as-overview-phone .as-feedback{overflow-wrap:anywhere}
+#as-overview-phone .as-wp-inline-peer{display:block;color:var(--as-ink);font-size:clamp(21px,4vw,26px);font-variant-numeric:tabular-nums;font-weight:620;overflow-wrap:anywhere;margin:7px 0 14px;line-height:1.3}
+#as-overview-phone .as-wp-option{display:flex;align-items:center;gap:9px;cursor:pointer;font-size:14px}
+#as-overview-phone .as-wp-check{margin:0;width:17px;height:17px;min-height:0;flex-shrink:0}
+#as-overview-phone>.as-wp-options{margin:12px 0 0;padding:10px 0 0;border-top:1px solid var(--as-line)}
+#as-overview-phone>details>summary{cursor:pointer;font-size:14px;font-weight:550;color:var(--as-ink);padding:5px 0;line-height:24px}
+#as-overview-phone>details[open]>summary{margin-bottom:6px}
+#as-overview-phone .as-dial-entry{display:flex;align-items:stretch;gap:9px}
+#as-overview-phone .as-dial-entry input{flex:1 1 120px;min-width:0;width:0;font-size:16px}
+#as-overview-phone .as-button{white-space:nowrap;min-height:42px}
+#as-overview-phone .as-wp-popup{
+ --receiver:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M6.3 2.2c.8-.1 1.5.3 1.8 1l1.5 3.6c.3.7.1 1.4-.4 1.9l-1.8 1.6a15 15 0 0 0 6.3 6.3l1.6-1.8c.5-.5 1.2-.7 1.9-.4l3.6 1.5c.7.3 1.1 1 1 1.8l-.4 2.7c-.2 1.1-1.1 1.8-2.2 1.7A19 19 0 0 1 1.9 4.8c-.1-1.1.6-2 1.7-2.2z'/%3E%3C/svg%3E");
+ position:fixed;inset:0;z-index:2147483600;box-sizing:border-box;margin:auto;
+ width:min(376px,calc(100vw - 32px));height:fit-content;max-width:none;
+ max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);overflow:auto;
+ border:1px solid var(--as-line);border-radius:24px;padding:14px 22px 22px;
+ background:var(--as-card-bg,#fff);color:var(--as-ink);text-align:center;
+ box-shadow:0 20px 80px #0004,0 4px 12px #0001;font:inherit
+}
+#as-overview-phone .as-wp-popup::backdrop{background:rgba(9,14,22,.52);-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px)}
+#as-overview-phone .as-wp-top{display:flex;gap:10px;align-items:center;justify-content:space-between;font-size:14px;font-weight:600;line-height:20px}
+#as-overview-phone .as-wp-top span:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#18b476;vertical-align:1px;margin-right:8px}
+#as-overview-phone .as-wp-collapse{border:0;border-radius:12px;background:transparent;box-shadow:none;padding:6px 12px;margin:0 -9px 0 0;min-height:36px;font-size:14px;font-weight:500;color:var(--as-muted)}
+#as-overview-phone .as-wp-collapse:hover{background:var(--as-line);color:var(--as-ink)}
+#as-overview-phone .as-wp-icon{display:grid;place-items:center;width:60px;height:60px;margin:17px auto 20px;background:#11b67a1f;color:#16ad70;border-radius:50%;box-shadow:0 0 0 8px #11b67a0a}
+#as-overview-phone .as-wp-icon:before,#as-overview-phone .as-wp-actions button:before{content:"";display:block;width:28px;height:28px;background:currentColor;-webkit-mask:var(--receiver) center/contain no-repeat;mask:var(--receiver) center/contain no-repeat}
+#as-overview-phone .as-wp-peer{display:block;font-size:clamp(24px,7vw,30px);font-weight:650;line-height:1.26;letter-spacing:.015em;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#as-overview-phone .as-wp-hint{margin:8px 0 23px;font-size:14px;line-height:1.5;color:var(--as-muted)}
+#as-overview-phone .as-wp-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#as-overview-phone .as-wp-actions .as-button{display:flex;align-items:center;justify-content:center;gap:8px;margin:0;padding:10px 6px;min-height:48px;width:100%;border:0;border-radius:14px;box-shadow:none;text-decoration:none;color:#fff;font-weight:600;font-size:16px}
+#as-overview-phone .as-wp-actions button:before{width:19px;height:19px}
+#as-overview-phone .as-wp-actions .as-wp-accept{background:#078458}
+#as-overview-phone .as-wp-actions a.as-wp-accept{font-size:14px}
+#as-overview-phone .as-wp-actions .as-wp-reject{background:#d83b42}
+#as-overview-phone .as-wp-reject:before{transform:rotate(135deg)}
+#as-overview-phone .as-wp-actions .as-button:enabled:hover{filter:brightness(1.09)}
+#as-overview-phone .as-wp-actions .as-button:disabled{opacity:.48;cursor:not-allowed}
+#as-overview-phone .as-wp-popup .as-button:focus-visible{outline:2px solid currentColor;outline-offset:-4px}
+@media(max-width:480px){#as-overview-phone .as-button{padding:9px 13px;min-height:44px}#as-overview-phone .as-wp-popup{padding:12px 17px 18px}#as-overview-phone .as-wp-actions{gap:9px}}
+@media(max-height:390px){#as-overview-phone .as-wp-icon{display:none}#as-overview-phone .as-wp-hint{margin-bottom:12px}}

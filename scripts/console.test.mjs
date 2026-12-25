@@ -27,7 +27,7 @@ function harness(){
  const storage=new Map(),localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)};
  const status={running:false,service_alive:false,calls:{available:true,calls:[]},agent:{reachable:false},version:'test'};
  const replies={settings_get:{ok:true,version:'test',settings:{mode:'cloud',interface:'br-lan',pair_port:8580,control_port:8581,pcm_port:8582}},status,updates_status:{ok:true,policy:{automatic:true,previews:false},cache:{},busy:false},kernel_status:{ok:true,kernel:'5.4',choices:[],bundles:[],audio:[]},sms_list:{ok:true,msgs:[],total:0,pages:1},sms_job:{none:1},pair_clients:{ok:true,clients:[]}};
- const cache={baseclass:{extend:x=>x},view:{extend:x=>x},poll:{add:f=>polls.push(f)},rpc:{declare:spec=>(...args)=>{
+ const cache={baseclass:{extend:x=>x},view:{extend:x=>x},poll:{add:f=>polls.push(f),remove:f=>{const i=polls.indexOf(f);if(i>=0)polls.splice(i,1);}},rpc:{declare:spec=>(...args)=>{
   const req={method:spec.method,args};requests.push(req);
   if(spec.method==='device_read')return Promise.resolve(states[JSON.parse(args[0]).action]);
   if(spec.method==='device_write')return typeof replies.device_write==='function'?replies.device_write():Promise.resolve(replies.device_write||{ok:true,pending:true,id:'job',message:'pending'});
@@ -35,7 +35,7 @@ function harness(){
  }}};
  function load(name){if(cache[name])return cache[name];const code=readFileSync(new URL(name.replace('view.airsim.','')+'.js',web),'utf8'),names=[],values=[];
   for(const m of code.matchAll(/'require ([a-zA-Z0-9_.]+)(?: as ([a-zA-Z0-9_]+))?';/g)){names.push(m[2]||m[1]);values.push(load(m[1]));}
-  return cache[name]=new Function('E','L','window','localStorage','document',...names,code)(E,{resource:x=>x,url:x=>'/cgi-bin/luci/'+x},{confirm:()=>confirmation},localStorage,document,...values);
+  return cache[name]=new Function('E','L','window','localStorage','document',...names,code)(E,{resource:x=>x,url:x=>'/cgi-bin/luci/'+x},{confirm:()=>confirmation,addEventListener(){},removeEventListener(){},location:{origin:'http://router.invalid',protocol:'http:'}},localStorage,document,...values);
  }
  return {load,requests,states,replies,nodes,polls,walk,confirm:v=>confirmation=v};
 }
@@ -119,4 +119,85 @@ test('volume read failure never defaults over settings; uncertain save requires 
  h.states.pcm_gain={ok:true,settings:{downlink_gain_db:3,uplink_gain_db:0}};await h.button('重新读取').attrs.click();
  assert.equal(h.field('downlink').value,'3');assert.equal(h.button('保存音量').disabled,false);
  assert.equal(h.requests.filter(r=>r.method==='device_write').length,1);
+});
+
+// A pure LuCI harness: no real calls, microphones, accounts or messages.
+async function incomingHarness(){
+ const h=harness();
+ const page=h.load('view.airsim.overview_12');
+ const root=page.render(await page.load());
+ const card=root.querySelector('.as-webphone');
+ card.isConnected=true;
+ const dialog=()=>root.querySelector('dialog');
+ const actions=()=>h.requests.filter(r=>r.method==='call_action');
+ const ring=(id,state='incoming',number='5550100')=>({id:'mu300-'+id,state,number,direction:'incoming'});
+ async function status(calls,available=true){
+  h.replies.status={running:true,agent:{reachable:true},webphone_origin:'https://router.invalid:8443',audio_available:true,calls:{available,calls}};
+  await h.polls[0]();
+ }
+ return {h,root,card,dialog,actions,ring,status,close:()=>page.unload()};
+}
+test('the overview opens one dialog per incoming call and never auto-answers or reads SMS',async()=>{
+ const {h,root,card,dialog,actions,ring,status,close}=await incomingHarness();
+ try{
+  assert.equal(card.attrs.id,'as-overview-phone');
+  assert.doesNotMatch(root.textContent,/页面外观|收发短信|发短信|打开电话与短信/);
+  assert.equal(root.querySelector('.as-sms'),undefined);
+  assert.match(root.textContent,/通话音量/);
+  assert.ok(!dialog());
+  await status([ring('test')]);
+  const first=dialog();
+  assert.equal(first.attrs.role,'alertdialog');
+  assert.ok(first.textContent.includes('5550100'));
+  assert.ok(first.querySelector('.as-wp-accept').hidden); // HTTP cannot silently answer.
+  assert.equal(first.querySelector('a').attrs.rel,'noreferrer');
+  assert.ok(first.querySelector('a').href.startsWith('https://router.invalid:8443/cgi-bin/luci/'));
+  await status([ring('test','waiting')]);
+  assert.equal(dialog(),first);
+  first.querySelector('.as-wp-collapse').attrs.click();
+  await status([ring('test')]);
+  assert.ok(!dialog());
+  assert.equal(root.querySelector('.as-wp-inline-peer').textContent,'5550100');
+  await status([ring('next','incoming','')]);
+  assert.ok(dialog().textContent.includes('号码隐藏'));
+  first.querySelector('.as-wp-reject').attrs.click();
+  assert.ok(dialog());
+  assert.equal(actions().length,0);
+  await status([ring('next','active')]);
+  assert.ok(!dialog());
+  assert.equal(h.requests.filter(r=>r.method.startsWith('sms_')).length,0);
+ }finally{close();}
+});
+test('an ended, ambiguous, stale, or outgoing call must not leave an actionable incoming popup',async()=>{
+ const {h,card,dialog,actions,ring,status,close}=await incomingHarness();
+ try{
+  await status([ring('a')]);
+  const old=dialog();
+  await status([]);
+  assert.ok(!dialog());
+  await status([{...ring('b','ringing'),direction:'outgoing'}]);
+  assert.ok(!dialog());
+  await status([ring('a'),ring('b','waiting')]);
+  assert.ok(!dialog());
+  await status([ring('c')],false);
+  assert.ok(!dialog());
+  await status([ring('c')]);
+  assert.ok(dialog());
+  old.querySelector('.as-wp-reject').attrs.click();
+  assert.equal(actions().length,0);
+  const end=h.walk(card).find(n=>n.tag==='button'&&n.textContent==='挂断');
+  end.click=()=>end.attrs.click();
+  h.replies.call_action={ok:true};
+  const live=dialog();
+  live.querySelector('.as-wp-reject').attrs.click();
+  live.querySelector('.as-wp-reject').attrs.click();
+  await tick();
+  assert.deepEqual(actions().map(a=>a.args),[['hangup','','mu300-c','']]);
+  assert.ok(!dialog());
+  await status([]);
+  await status([ring('c')]);
+  assert.ok(dialog());
+  assert.equal(card.querySelector('.as-feedback').hidden,true);
+ }finally{close();}
+ assert.ok(!dialog());
 });

@@ -34,6 +34,10 @@
 
 完整清单与依赖许可证见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 
+## r51 网页通话和音频处理
+
+本维护版新增的 [LuCI 网页语音服务](cmd/airsim-webphone)、[Nginx 模板](deploy/webphone)、录音导出和上行缓冲调整仅用于本仓库的路由器端集成。上游客户端和代码基线未变。[配置与验证范围](docs/dj4g-agent/R51.md)
+
 ## r50 本机服务适配
 
 切换前的本机检查使用随行号 server-v0.2.0 的 [上游客户端和 MIT 许可](cmd/suixinghao-check/README.md)。其 YAML 依赖和许可独立保留。未包含 HiDeck 或随行号服务程序及用户配置。

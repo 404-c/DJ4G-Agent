@@ -44,6 +44,18 @@ test('uncertain dial retains operation ID and cannot change destination',async()
  const id=t.requests[0].args[3];await t.buttons.dial.attrs.click();assert.equal(t.requests[1].args[3],id);
  t.type('15550002222');await t.buttons.dial.attrs.click();assert.equal(t.requests.length,2);
 });
+test('one ringing call answers once by ID, without passing a number or dial token',async()=>{
+ const incoming={id:'mu300-selected',state:'incoming',number:'5550100'};
+ const state=call=>({...idle(),calls:{available:true,calls:[call]}});
+ const t=setup(state(incoming));
+ t.choose(incoming.id);
+ assert.equal(t.buttons.answer.disabled,false);
+ t.setReply(async()=>{t.setState(state({...incoming,state:'active'}));return {ok:true}});
+ await Promise.all([t.buttons.answer.attrs.click(),t.buttons.answer.attrs.click()]);
+ assert.deepEqual(t.requests,[{method:'call_action',args:['answer','',incoming.id,'']}]);
+ assert.match(t.root.textContent,/所选通话已接听/);
+ assert.equal(t.buttons.answer.disabled,true);
+});
 test('call selection is explicit and never retargets a vanished call',async()=>{
  const a={id:'mu300-one',state:'active'},b={id:'mu300-two',state:'waiting'};
  const t=setup({...idle(),calls:{available:true,calls:[a,b]}});

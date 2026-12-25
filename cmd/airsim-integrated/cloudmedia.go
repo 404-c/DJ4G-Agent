@@ -12,7 +12,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -584,70 +583,26 @@ func (r *cloudRecorder) write(direction string, p []byte) {
 	}
 }
 
-// finish 把两路 raw 交错成 8kHz 立体声 WAV（左上行、右下行）。
+// finish 保持原始双声道主文件，分轨沿用局域网录音的增益策略。
 func (r *cloudRecorder) finish(logger *log.Logger) {
 	if r == nil {
 		return
 	}
-	_ = r.up.Close()
-	_ = r.down.Close()
-	up, e1 := os.Open(r.base + ".uplink.raw")
-	down, e2 := os.Open(r.base + ".downlink.raw")
-	if e1 != nil || e2 != nil {
+	upErr, downErr := r.up.Close(), r.down.Close()
+	if upErr != nil || downErr != nil {
+		logger.Print("recording close failed, raw tracks preserved")
 		return
 	}
-	defer up.Close()
-	defer down.Close()
-	upInfo, _ := up.Stat()
-	downInfo, _ := down.Stat()
-	frames := upInfo.Size() / 2
-	if downInfo.Size()/2 > frames {
-		frames = downInfo.Size() / 2
-	}
-	out, err := os.OpenFile(r.base+".wav", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	path, err := exportRecording(r.base, true)
 	if err != nil {
+		logger.Print("recording export failed, raw tracks preserved")
 		return
 	}
-	defer out.Close()
-	dataSize := uint32(frames * 4)
-	header := make([]byte, 44)
-	copy(header[0:4], "RIFF")
-	binary.LittleEndian.PutUint32(header[4:8], 36+dataSize)
-	copy(header[8:12], "WAVE")
-	copy(header[12:16], "fmt ")
-	binary.LittleEndian.PutUint32(header[16:20], 16)
-	binary.LittleEndian.PutUint16(header[20:22], 1)
-	binary.LittleEndian.PutUint16(header[22:24], 2)
-	binary.LittleEndian.PutUint32(header[24:28], 8000)
-	binary.LittleEndian.PutUint32(header[28:32], 32000)
-	binary.LittleEndian.PutUint16(header[32:34], 4)
-	binary.LittleEndian.PutUint16(header[34:36], 16)
-	copy(header[36:40], "data")
-	binary.LittleEndian.PutUint32(header[40:44], dataSize)
-	if _, err := out.Write(header); err != nil {
-		return
-	}
-	bufU := make([]byte, 2)
-	bufD := make([]byte, 2)
-	frame := make([]byte, 4)
-	for i := int64(0); i < frames; i++ {
-		if _, err := io.ReadFull(up, bufU); err != nil {
-			bufU[0], bufU[1] = 0, 0
-		}
-		if _, err := io.ReadFull(down, bufD); err != nil {
-			bufD[0], bufD[1] = 0, 0
-		}
-		frame[0], frame[1], frame[2], frame[3] = bufU[0], bufU[1], bufD[0], bufD[1]
-		if _, err := out.Write(frame); err != nil {
-			return
-		}
-	}
-	// 与本地代理录音保持一致：同一通电话再导出本机/远端两个分轨。
-	writeMonoFromRaw(r.base+"-remote.wav", r.base+".downlink.raw")
-	writeMonoFromRawGain(r.base+"-local.wav", r.base+".uplink.raw", uplinkGain)
 	_ = os.Remove(r.base + ".uplink.raw")
 	_ = os.Remove(r.base + ".downlink.raw")
-	logger.Printf("recording saved (%d samples)", frames)
+	if path != "" {
+		logger.Print("recording saved")
+	}
 }
 
 // handleMediaControl 执行 App 经媒体通道下发的控制动作，并回状态给 App。
