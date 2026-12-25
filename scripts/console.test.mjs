@@ -55,6 +55,10 @@ test('menu pages expose matching views and stay on read-only RPCs',async()=>{
   const h=harness(),page=h.load('view.airsim.'+view);
   const root=page.render(page.load?await page.load():undefined);await tick();
   assert.equal(root.attrs['data-page'],route);
+  if(route==='maintenance'){
+   const link=h.walk(root).find(n=>n.tag==='a'&&n.textContent==='打开项目 Release');
+   assert.equal(link.href??link.attrs.href,'https://github.com/404-c/DJ4G-Agent/releases');
+  }
   // 导航由 LuCI 自己的 menu.d 标签栏负责，面板内不再重复画一条。
   assert.equal(h.walk(root).filter(n=>n.tag==='a'&&n.className.includes('as-menu-item')).length,0,route+' renders duplicate nav');
   assert.ok(h.requests.every(r=>readRPCs.has(r.method)),route+' issued non-read RPC: '+h.requests.map(r=>r.method).join(','));
@@ -78,6 +82,7 @@ test('settings exposes device volume separately from browser appearance; opening
  const h=harness(),page=h.load('view.airsim.settings'),root=page.render(await page.load());
  assert.ok(h.walk(root).some(n=>n.tag==='h3'&&n.textContent==='通话音量'));
  assert.ok(root.textContent.includes('通话音量保存到设备'));
+ assert.equal(h.walk(root).find(n=>n.tag==='a'&&n.textContent==='项目源码与发布').attrs.href,'https://github.com/404-c/DJ4G-Agent');
  assert.equal(h.requests.filter(r=>r.method==='device_write').length,0);
  assert.equal(h.walk(root).find(n=>n.attrs.id==='as-pcm-downlink_gain_db').value,'3');
 });

@@ -13,7 +13,7 @@ var getUpdates = rpc.declare({object:'airsim', method:'updates', params:['previe
 var updateStatus = rpc.declare({object:'airsim', method:'updates_status', expect:{}, reject:true});
 var updatePolicy = rpc.declare({object:'airsim', method:'updates_policy', params:['config'], expect:{}, reject:true, nobatch:true});
 var installUpdate = rpc.declare({object:'airsim', method:'update_install', params:['tag'], expect:{}, reject:true, nobatch:true});
-var releasesURL = 'https://github.com/kai-wu-cortex/airsim-mu300/releases';
+var releasesURL = 'https://github.com/404-c/DJ4G-Agent/releases';
 
 function validateSettings(s) {
  if (s.mode !== 'local' && s.mode !== 'cloud') return '请选择连接模式。';
@@ -133,6 +133,7 @@ return baseclass.extend({
   }
   function showUpdateStatus(info) {
    updateKnown = !!info.ok; updateInfo = info;
+   updateLink.href = releasesURL;
    if (!updateKnown) { latest = ''; jobResult.textContent = '更新状态暂不可用，等待重新连接；不会自动重试安装。'; return; }
    if(info.policy){automatic.checked=!!info.policy.automatic;previews.checked=!!info.policy.previews;}
    var cache = info.cache || {};

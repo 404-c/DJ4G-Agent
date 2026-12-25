@@ -33,12 +33,28 @@ test('invalid settings never reach RPC; valid save only sends settings',async()=
 test('failed save does not show success or reset fields',async()=>{
  const t=setup();t.reply({error:'busy'});t.field('control_port').value='18581';await t.button('保存设置').attrs.click();assert.ok(t.nodes.some(n=>n.textContent==='busy'));assert.equal(t.field('control_port').value,'18581');
 });
-test('manual update check includes chosen channel, never follows remote arbitrary link',async()=>{
- const t=setup();assert.equal(t.requests.length,0);
- t.reply({ok:true,status:'available',latest:'v0.1.0-r14',prerelease:true,url:'https://untrusted.example'});
+const releasePage='https://github.com/404-c/DJ4G-Agent/releases';
+const releaseLink=t=>t.nodes.find(n=>n.tag==='a'&&n.textContent==='打开项目 Release');
+test('project link uses DJ4G-Agent for the list, valid tags and failed checks',async()=>{
+ const t=setup(),link=releaseLink(t);
+ assert.equal(t.requests.length,0);
+ assert.equal(link.href,releasePage);
+ assert.equal(link.attrs.rel,'noopener noreferrer');
+ t.reply({ok:true,status:'available',latest:'v0.1.2-r52',prerelease:true,url:'https://untrusted.example'});
  await t.button('检查更新').attrs.click();assert.deepEqual(t.requests,[{method:'updates',args:[true]}]);
- assert.ok(t.nodes.some(n=>n.href==='https://github.com/kai-wu-cortex/airsim-mu300/releases/tag/v0.1.0-r14'));
+ assert.equal(link.href,releasePage+'/tag/v0.1.2-r52');
  t.nodes.find(n=>n.attrs.id==='as-previews').checked=false;t.reply({error:'offline'});await t.button('检查更新').attrs.click();assert.equal(t.requests[1].args[0],false);assert.ok(t.nodes.some(n=>n.textContent==='offline'));
+ assert.equal(link.href,releasePage);
+});
+test('only a valid cached tag from the selected channel can change the project link',async()=>{
+ const t=setup(),link=releaseLink(t);
+ for(const cache of [{}, {previews:false,result:{status:'available',latest:'v0.1.2-r51'}},
+   {previews:true,result:{status:'available',latest:'v0.1.2-r52/other'}}]){
+  t.updates({ok:true,cache:{previews:true,result:{status:'current',latest:'v0.1.2-r52'}}});
+  await t.poll();assert.equal(link.href,releasePage+'/tag/v0.1.2-r52');
+  t.updates({ok:true,cache});await t.poll();assert.equal(link.href,releasePage);
+ }
+ assert.deepEqual(t.requests,[]);
 });
 test('diagnostics downloads only on click; no call or SMS requests',async()=>{
  const t=setup();t.reply({ok:true,report:{schema:1,mode:'local'}});await t.button('导出脱敏诊断').attrs.click();
