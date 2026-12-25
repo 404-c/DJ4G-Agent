@@ -41,3 +41,7 @@
 ## r50 本机服务适配
 
 切换前的本机检查使用随行号 server-v0.2.0 的 [上游客户端和 MIT 许可](cmd/suixinghao-check/README.md)。其 YAML 依赖和许可独立保留。未包含 HiDeck 或随行号服务程序及用户配置。
+
+## r52 通话音量
+
+[三路音量控制](docs/dj4g-agent/R52.md)、网页麦克风峰值保护和 QDC507 本机音频来源识别由本仓库维护。未改动 AirSIM 手机客户端和上游源码基线。

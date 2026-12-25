@@ -12,6 +12,48 @@ ADMIN=http://127.0.0.1:7581
 AGENT=http://127.0.0.1:8575
 JQ=/usr/bin/jq
 GAINCONF=/etc/airsim/pcm-gain.conf
+VOLUMEFILE=/etc/airsim/call-volume.json
+
+volume_values() {
+	$JQ -ces '
+		select(length == 1) | .[0] | select(type == "object")
+		| select(keys == ["downlink_gain_db","uplink_gain_db","web_uplink_gain_db"])
+		| select(all(.[]; type == "number" and floor == . and . >= -5 and . <= 10))
+		| map_values(floor)' 2>/dev/null
+}
+
+read_volume() {
+	if [ -e "$VOLUMEFILE" ]; then
+		volume_values < "$VOLUMEFILE"
+		return $?
+	fi
+	# Legacy CLI settings still apply until the first explicit save.
+	dl=0 ul=-3
+	if [ -f "$GAINCONF" ]; then
+		dl=$(sed -n 's/^AIRSIM_DOWNLINK_GAIN_DB=//p' "$GAINCONF")
+		ul=$(sed -n 's/^AIRSIM_UPLINK_GAIN_DB=//p' "$GAINCONF")
+	fi
+	$JQ -nc --arg down "$dl" --arg up "$ul" \
+		'def startup: tonumber | select(floor == . and . >= -5 and . <= 12) | [.,10] | min;
+          {downlink_gain_db:($down|startup),uplink_gain_db:($up|startup),web_uplink_gain_db:-4}' 2>/dev/null | volume_values
+}
+
+save_volume() {
+	settings=$(printf '%s' "$conf" | $JQ -er 'select(.confirm == true) | .payload | select(type=="string")' 2>/dev/null | volume_values) || {
+		printf '%s\n' '{"error":"请确认三项音量均为 -5 到 +10 dB 的整数，旧页面请刷新。"}'
+		return
+	}
+	umask 077
+	tmp=$(mktemp "$VOLUMEFILE.XXXXXX") &&
+		printf '%s\n' "$settings" > "$tmp" &&
+		mv -f "$tmp" "$VOLUMEFILE" &&
+		[ "$(read_volume)" = "$settings" ] && {
+			printf '{"ok":true,"settings":%s,"message":"已保存，下一通电话生效。"}\n' "$settings"
+			return
+		}
+	[ -z "$tmp" ] || rm -f "$tmp"
+	printf '%s\n' '{"error":"音量写入或回读失败，请重新读取。"}'
+}
 
 fetch() { wget -q -T "$1" -O - "$2" 2>/dev/null; }
 postjson() { wget -q -T "$1" --header='Content-Type: application/json' --post-data="$2" -O - "$3" 2>/dev/null; }
@@ -206,7 +248,7 @@ call)
 			sim: {sim_inserted:.sim.sim_inserted, sim_state:.sim.sim_state, cellular_state:.sim.cellular_state, reg_status_text:.sim.reg_status_text, operator:.sim.operator, signal_dbm:.sim.signal_dbm},
 			audio: {active:.audio.active, uplink_frames:.audio.uplink_frames, downlink_frames:.audio.downlink_frames,
 				silence_frames:.audio.silence_frames, downlink_limited_samples:.audio.downlink_limited_samples,
-				downlink_gain_db:.audio.downlink_gain_db, uplink_gain_db:.audio.uplink_gain_db, has_error:((.audio.last_error // "")!=""),
+				downlink_gain_db:.audio.downlink_gain_db, uplink_gain_db:.audio.uplink_gain_db, web_uplink_gain_db:.audio.web_uplink_gain_db, has_error:((.audio.last_error // "")!=""),
 				uplink_jitter_enabled:.audio.uplink_jitter_enabled, downlink_pacer_enabled:.audio.downlink_pacer_enabled,
 				pacer_target_frames:.audio.pacer_target_frames, last_uplink_session:.audio.last_uplink_session},
 			gateway: {paired_clients:.gateway.paired_clients, pcm_active:.gateway.pcm_active, last_event:.gateway.last_event},
@@ -226,9 +268,11 @@ call)
 		if [ "${nodes:-0}" -gt 0 ]; then add "音频端点" "已发现 ${nodes} 个 PCM 节点" true; else add "音频端点" "未发现 PCM 节点" false; fi
 		rpid=$(awk '{print $1; exit}' /run/suixinghao-voice-route.pid 2>/dev/null)
 		if [ -n "$rpid" ] && [ -d "/proc/$rpid" ]; then add "语音路由" "mavo-pcm-bridge 运行中" true; else add "语音路由" "空闲时未运行，拨号前守护会自动重建" true; fi
-		cfg=""
-		[ -f "$GAINCONF" ] && cfg=$(tr '\n' ' ' < "$GAINCONF")
-		add "音量配置" "${cfg:-默认 0/8 dB}" true
+		if cfg=$(read_volume); then
+			add "通话音量" "$(printf '%s' "$cfg" | $JQ -r '"下行 \(.downlink_gain_db) dB，App 上行 \(.uplink_gain_db) dB，网页上行 \(.web_uplink_gain_db) dB"')" true
+		else
+			add "通话音量" "配置读取失败" false
+		fi
 		printf '{"ok":true,"checks":%s}\n' "$checks"
 		;;
 	audio_catalog)
@@ -256,9 +300,11 @@ call)
 		op=$(printf '%s' "$conf" | $JQ -r '.action // ""' 2>/dev/null)
 		case "$op" in
 		pcm_gain)
-			AIRSIM_DOWNLINK_GAIN_DB=0 AIRSIM_UPLINK_GAIN_DB=8
-			[ -f "$GAINCONF" ] && . "$GAINCONF"
-			printf '{"ok":true,"settings":{"downlink_gain_db":%s,"uplink_gain_db":%s}}\n' "$AIRSIM_DOWNLINK_GAIN_DB" "$AIRSIM_UPLINK_GAIN_DB"
+			if settings=$(read_volume); then
+				printf '{"ok":true,"settings":%s}\n' "$settings"
+			else
+				printf '%s\n' '{"error":"无法读取三项音量，已保留原配置。"}'
+			fi
 			;;
 		bluetooth) printf '%s\n' '{"supported":false,"reason":"本机未启用蓝牙管理，蓝牙开关与配对请在路由器 LuCI 里操作"}' ;;
 		flow_status) printf '%s\n' '{"supported":false}' ;;
@@ -272,27 +318,7 @@ call)
 		conf=$(printf '%s' "$request" | $JQ -r '.config // ""' 2>/dev/null)
 		op=$(printf '%s' "$conf" | $JQ -r '.action // ""' 2>/dev/null)
 		case "$op" in
-		pcm_gain_save)
-			payload=$(printf '%s' "$conf" | $JQ -r '.payload // ""' 2>/dev/null)
-			dl=$(printf '%s' "$payload" | $JQ -r '.downlink_gain_db // -1' 2>/dev/null)
-			ul=$(printf '%s' "$payload" | $JQ -r '.uplink_gain_db // -1' 2>/dev/null)
-			case "$dl$ul" in *[!0-9]*|'') printf '%s\n' '{"error":"增益必须是 0-12 的整数"}'; exit 0 ;; esac
-			if [ "$dl" -gt 12 ] || [ "$ul" -gt 12 ]; then printf '%s\n' '{"error":"增益必须是 0-12 的整数"}'; exit 0; fi
-			mkdir -p /etc/airsim
-			if printf 'AIRSIM_DOWNLINK_GAIN_DB=%s\nAIRSIM_UPLINK_GAIN_DB=%s\n' "$dl" "$ul" > "$GAINCONF.tmp" && mv "$GAINCONF.tmp" "$GAINCONF"; then
-				active=$(fetch 3 "$ADMIN/status" | $JQ -r 'if (.call_active // false) or (.audio.active // false) then "1" else "0" end' 2>/dev/null)
-				if [ "$active" = "1" ]; then
-					printf '{"ok":true,"settings":{"downlink_gain_db":%s,"uplink_gain_db":%s},"message":"已保存（通话中，下一通生效）"}\n' "$dl" "$ul"
-				elif pidof DJ4G-Agent >/dev/null 2>&1; then
-					( /etc/init.d/DJ4G-Agent restart >/dev/null 2>&1 & )
-					printf '{"ok":true,"settings":{"downlink_gain_db":%s,"uplink_gain_db":%s},"message":"已保存，网关正在重启（约 10 秒）"}\n' "$dl" "$ul"
-				else
-					printf '{"ok":true,"settings":{"downlink_gain_db":%s,"uplink_gain_db":%s},"message":"已保存，下次启动生效"}\n' "$dl" "$ul"
-				fi
-			else
-				printf '%s\n' '{"error":"写入音量配置失败"}'
-			fi
-			;;
+		pcm_gain_save) save_volume ;;
 		*) unsupported ;;
 		esac
 		;;

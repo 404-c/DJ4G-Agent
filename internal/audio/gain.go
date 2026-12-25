@@ -9,7 +9,13 @@ import (
 // ConfigureGain is called before starting the bridge. Each stream takes a
 // snapshot, so a gain change cannot cause a step halfway through a call.
 func (b *Bridge) ConfigureGain(downlinkDB, uplinkDB int) error {
-	if downlinkDB < 0 || downlinkDB > 12 || uplinkDB < 0 || uplinkDB > 12 {
+	if qdc507Profile() {
+		// Accept legacy 11/12 dB at startup, then bound the LuCI profile below.
+		if downlinkDB < -5 || downlinkDB > 12 || uplinkDB < -5 || uplinkDB > 12 {
+			return errors.New("invalid QDC507 startup gain")
+		}
+		downlinkDB, uplinkDB = min(downlinkDB, 10), min(uplinkDB, 10)
+	} else if downlinkDB < 0 || downlinkDB > 12 || uplinkDB < 0 || uplinkDB > 12 {
 		return errors.New("PCM gain must be 0..12 dB in each direction")
 	}
 	b.mu.Lock()

@@ -48,7 +48,9 @@ func (p *phone) session(parent context.Context, ws *websocket.Conn, sid string) 
 	// One command per authenticated socket. A disconnect cancels pending I/O,
 	// never replays a command or implicitly hangs up the user's call.
 	var live atomic.Bool
-	frames := make(chan []byte, 3)
+	// Match the browser send budget. Forward immediately, but tolerate a
+	// batch of six 20 ms frames if the PCM writer is briefly descheduled.
+	frames := make(chan []byte, 6)
 	ws.SetReadDeadline(time.Now().Add(15 * time.Second))
 	ws.SetPongHandler(func(string) error { return ws.SetReadDeadline(time.Now().Add(15 * time.Second)) })
 	go func() {

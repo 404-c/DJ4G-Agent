@@ -6,61 +6,124 @@
 'require view.airsim.device as device';
 
 var getStatus=rpc.declare({object:'airsim',method:'status',expect:{},reject:true});
-function valid(s){return s&&Number.isInteger(s.downlink_gain_db)&&s.downlink_gain_db>=0&&s.downlink_gain_db<=12&&Number.isInteger(s.uplink_gain_db)&&s.uplink_gain_db>=0&&s.uplink_gain_db<=12;}
+var keys=['downlink_gain_db','uplink_gain_db','web_uplink_gain_db'];
+var minDB=-5, maxDB=10;
+function valid(s){return s&&keys.every(function(k){return Number.isInteger(s[k])&&s[k]>=minDB&&s[k]<=maxDB;});}
+function level(n){return (n>0?'+':'')+n+' dB';}
+function position(n){return 100*(n-minDB)/(maxDB-minDB);}
 return baseclass.extend({
  load:function(){return Promise.all([device.read('pcm_gain').catch(function(e){return {error:e.message};}),getStatus().catch(function(){return {};})]);},
  render:function(data){
-  var state=data&&data[1]||{},known=false,pending=false,uncertain=false,fields={},outputs={};
-  var feedback=E('p',{'class':'as-caption','role':'status','aria-live':'polite'});
-  var runtime=E('p',{'class':'as-caption','role':'status'});
-  function stopped(){return true;}
+  var state=data&&data[1]||{},saved=null,pending=false,uncertain=false,rows={};
+  var feedback=E('p',{'class':'as-caption as-gain-note',role:'status','aria-live':'polite'});
+  var runtime=E('p',{'class':'as-caption as-gain-runtime'});
+  function locked(){return pending||!saved||uncertain;}
+  function value(k){return Number(rows[k].field.value);}
+  function changes(){return saved?keys.filter(function(k){return value(k)!==saved[k];}).length:0;}
   function refreshControls(){
-   var locked=pending||!known||uncertain||!stopped();
-   Object.keys(fields).forEach(function(k){fields[k].disabled=locked;});
-   save.disabled=reset.disabled=locked;reload.disabled=pending;
-   var active=state.audio;
-   runtime.textContent=(state.audio&&state.audio.active)?'通话进行中：保存后不会打断本通，下次启动生效。':
-    (state.running===true||state.service_alive===true)?'保存后会自动重启电话网关（约 10 秒）立即生效。':'服务未运行：保存后下次启动生效。';
-   if(state.running===true&&valid(active))runtime.textContent+=' 当前生效：我听对方 +'+active.downlink_gain_db+' dB，对方听我 +'+active.uplink_gain_db+' dB。';
+   var disabled=locked();
+   keys.forEach(function(k){
+    var row=rows[k],n=value(k);
+    row.field.disabled=disabled;
+    row.minus.disabled=disabled||n<=minDB;
+    row.plus.disabled=disabled||n>=maxDB;
+    row.zero.disabled=disabled||n===0;
+   });
+   save.disabled=disabled||changes()===0;
+   reset.disabled=disabled||keys.every(function(k){return value(k)===0;});
+   reload.disabled=pending;
+   runtime.textContent=state.audio&&state.audio.active?'通话中，保存后下一通生效。':'保存后下一通生效，无需重启。';
   }
-  function paintValues(s){Object.keys(fields).forEach(function(k){fields[k].value=String(s[k]);outputs[k].textContent=s[k]===0?'0 dB · 原音量':'+'+s[k]+' dB';});}
+  function update(k){
+   var row=rows[k],n=value(k),text=level(n);
+   row.output.textContent=text;
+   row.field.setAttribute('aria-valuetext',text);
+   row.fill.style.left=position(Math.min(n,0))+'%';
+   row.fill.style.width=Math.abs(position(n)-position(0))+'%';
+  }
+  function paintValues(s){keys.forEach(function(k){rows[k].field.value=String(s[k]);update(k);});}
+  function draft(){
+   var count=changes();
+   feedback.textContent=count?'有 '+count+' 项尚未保存':'已保存';
+   refreshControls();
+  }
   function accept(r){
-   known=!!(r&&r.ok&&valid(r.settings));
-   if(known){paintValues(r.settings);uncertain=false;feedback.textContent='已读取设备保存的音量。';}
-   else feedback.textContent=r&&r.error||'无法读取音量设置，不会用默认值覆盖。';
+   saved=r&&r.ok&&valid(r.settings)?r.settings:null;
+   if(saved){paintValues(saved);uncertain=false;feedback.textContent='已保存';}
+   else feedback.textContent=r&&r.error||'无法读取音量设置，请重新读取。';
   }
-  function slider(key,label,help){
-   var id='as-pcm-'+key;
-   outputs[key]=E('output',{'for':id},'尚未读取');
-   fields[key]=E('input',{id:id,type:'range',min:'0',max:'12',step:'1',value:'0','aria-label':label,input:function(){outputs[key].textContent=fields[key].value==='0'?'0 dB · 原音量':'+'+fields[key].value+' dB';}});
-   return E('div',{'class':'as-setting'},[E('label',{'for':id,'class':'as-field-label'},label),E('div',{'class':'as-buttons'},[fields[key],outputs[key]]),E('p',{'class':'as-caption'},help)]);
+  function slider(k,label){
+   var id='as-pcm-'+k,row=rows[k]={};
+   function edit(n){
+    if(locked())return;
+    row.field.value=String(Math.min(maxDB,Math.max(minDB,n)));
+    update(k);draft();
+   }
+   function button(text,hint,by){
+    return E('button',{type:'button','class':by?'as-gain-step':'as-gain-zero','aria-label':label+hint,
+     title:hint,click:function(){edit(by?value(k)+by:0);}},text);
+   }
+   row.output=E('output',{'for':id},'—');
+   row.fill=E('span',{'class':'as-gain-fill'});
+   row.minus=button('−','降低 1 dB',-1);
+   row.plus=button('+','提高 1 dB',1);
+   row.zero=button('0','恢复到 0 dB',0);
+   row.field=E('input',{id:id,type:'range',min:String(minDB),max:String(maxDB),step:'1',value:'0',
+    'aria-label':label,input:function(){if(!locked()){update(k);draft();}}});
+   var zeroPos=position(0)+'%';
+   row.zero.style.left=zeroPos;
+   return E('div',{'class':'as-gain-row'},[
+    E('div',{'class':'as-gain-heading'},[E('label',{'for':id},label),row.output]),
+    E('div',{'class':'as-gain-control'},[
+     row.minus,
+     E('div',{'class':'as-gain-slider'},[
+      E('div',{'class':'as-gain-rail','aria-hidden':'true'},[row.fill,E('span',{'class':'as-gain-mark',style:'left:'+zeroPos})]),
+      row.field,
+      E('div',{'class':'as-gain-scale'},[E('span',{},String(minDB)),row.zero,E('span',{},'+'+maxDB)])
+     ]),
+     row.plus
+    ])
+   ]);
   }
   async function read(){
    if(pending)return;
    pending=true;refreshControls();
    try{var result=await Promise.all([device.read('pcm_gain'),getStatus().catch(function(){return {};})]);state=result[1];accept(result[0]);}
-   catch(e){known=false;feedback.textContent=e.message||'读取失败，请重试。';}
+   catch(e){saved=null;feedback.textContent=e.message||'读取失败，请重试。';}
    finally{pending=false;refreshControls();}
   }
   async function submit(){
-   if(save.disabled||pending)return;
-   var next={downlink_gain_db:Number(fields.downlink_gain_db.value),uplink_gain_db:Number(fields.uplink_gain_db.value)};
-   if(!valid(next)){feedback.textContent='请选择 0～12 dB 的整数增益。';return;}
+   if(locked()||changes()===0)return;
+   var next={};
+   keys.forEach(function(k){next[k]=value(k);});
+   if(!valid(next)){feedback.textContent='请选择 -5 到 +10 dB 的整数增益。';return;}
    pending=true;refreshControls();feedback.textContent='正在保存音量…';
    try{
     var r=await device.write('pcm_gain_save',{payload:JSON.stringify(next)});
-    if(r.pending||!valid(r.settings)||r.settings.downlink_gain_db!==next.downlink_gain_db||r.settings.uplink_gain_db!==next.uplink_gain_db)throw Error('未收到音量保存确认');
-    paintValues(r.settings);feedback.textContent=r.message||'音量已保存，下次启动 AirSIM 服务生效。';
-   }catch(e){uncertain=true;feedback.textContent=(e.message||'保存结果未知')+'；请先点击“重新读取”，不会自动重试。';}
+    if(r.pending||!valid(r.settings)||keys.some(function(k){return r.settings[k]!==next[k];}))throw Error('未收到音量保存确认');
+    accept(r);
+   }catch(e){uncertain=true;feedback.textContent=(e.message||'保存结果未知')+'。请重新读取，不会自动重试。';}
    finally{pending=false;refreshControls();}
   }
-  var down=slider('downlink_gain_db','我听对方（下行）','AirSIM 听到对方声音小，可先试 +3 dB，仍偏小再试 +6 dB；也影响运营商提示音。');
-  var up=slider('uplink_gain_db','对方听我（上行）','只有对方听你的声音小时才调高；通常保持 0 dB。');
+  var down=slider(keys[0],'我听对方（共用下行）');
+  var up=slider(keys[1],'对方听我（App 上行）');
+  var web=slider(keys[2],'对方听我（网页上行）');
   var save=E('button',{type:'button','class':'as-button as-primary',click:submit},'保存音量');
-  var reset=E('button',{type:'button','class':'as-button as-secondary',click:function(){if(reset.disabled)return;paintValues({downlink_gain_db:0,uplink_gain_db:0});feedback.textContent='已选择原音量，点击“保存音量”后保存到设备。';}},'恢复原音量');
+  var reset=E('button',{type:'button','class':'as-button as-secondary',click:function(){
+   if(reset.disabled)return;
+   paintValues({downlink_gain_db:0,uplink_gain_db:0,web_uplink_gain_db:0});draft();
+  }},'恢复原音量');
   var reload=E('button',{type:'button','class':'as-button as-secondary',click:read},'重新读取');
   accept(data&&data[0]);refreshControls();
   poll.add(function(){if(pending)return Promise.resolve();return getStatus().catch(function(){return {};}).then(function(s){if(!pending){state=s;refreshControls();}});},5);
-  return ui.card('通话音量',[E('p',{'class':'as-copy'},'保存到设备，对局域网和云端通话生效。'),down,up,E('p',{'class':'as-caption'},'放大带峰值限制，但增益过高仍可能增加底噪或失真。0 dB 保持原音量。'),runtime,E('div',{'class':'as-buttons'},[save,reset,reload]),feedback]);
+  var card=ui.card('通话音量',[
+   E('link',{rel:'stylesheet',href:L.resource('view/airsim/pcm_gain.css')}),
+   E('p',{'class':'as-caption as-gain-help'},'拖动或点 − / + 微调 1 dB，点 0 单独复原。'),
+   down,up,web,
+   E('div',{'class':'as-gain-status'},[runtime,feedback]),
+   E('div',{'class':'as-buttons as-gain-actions'},[save,reset,reload])
+  ]);
+  card.classList.add('as-gain-card');
+  return card;
  }
 });

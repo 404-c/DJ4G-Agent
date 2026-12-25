@@ -1,8 +1,8 @@
 # 安装与配置（OpenWrt + 大疆 4G 模块）
 
-[r51 变更与验证范围](R51.md) · [从 r50 升级或回退](#6-升级与回退) · [离线构建](BUILD.md)
+[r52 变更与验证范围](R52.md) · [从旧版升级或回退](#6-升级与回退) · [离线构建](BUILD.md)
 
-以下步骤适用于 [DJ4G-Agent v0.1.2-r51](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r51) 的 IPK。参考设备为 Xiaomi BE10000（ipq95xx、iStoreOS/QWRT 25.12.2、Linux 5.4.213、aarch64）和大疆一代 QDC507。其他设备请先阅读[硬件适配指南](../../HARDWARE_ADAPTATION.md)。
+以下步骤适用于 [DJ4G-Agent v0.1.2-r52](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r52) 的 IPK。参考设备为 Xiaomi BE10000（ipq95xx、iStoreOS/QWRT 25.12.2、Linux 5.4.213、aarch64）和大疆一代 QDC507。其他设备请先阅读[硬件适配指南](../../HARDWARE_ADAPTATION.md)。
 
 > 安装会重启 rpcd 和电话服务。请先结束通话和短信任务，备份现有配置与可回退的软件包。拨号、发送短信和录音前请取得相应授权。
 
@@ -28,21 +28,22 @@ df -h /tmp /overlay
 
 ### 方式 A　安装发布包（推荐）
 
-从[本仓库的 r51 发布页](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r51)获取 `dj4g-agent_0.1.2-r51_aarch64_cortex-a53.ipk`、`SHA256SUMS` 和 `SHA256SUMS.sig`。路由器能访问 GitHub 时，可直接使用[首页的下载、校验和安装命令](../../README.md#安装-ipk)。
+从[本仓库的 r52 发布页](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r52)获取 `dj4g-agent_0.1.2-r52_aarch64_cortex-a53.ipk`、`SHA256SUMS` 和 `SHA256SUMS.sig`。路由器能访问 GitHub 时，可直接使用[首页的下载、校验和安装命令](../../README.md#安装-ipk)。
 
-路由器无法访问 GitHub 时，可在电脑下载，并通过可信的管理连接将已下载的 IPK 上传至路由器的 `/tmp`。在路由器上执行下列命令，校验失败即停止。
+路由器无法访问 GitHub 时，可在电脑下载，并通过可信的管理连接将 IPK 和同版 `SHA256SUMS` 上传至路由器的 `/tmp`。在路由器上执行下列命令，校验失败即停止。
 
 ```sh
 (
   set -e
   cd /tmp
-  pkg=dj4g-agent_0.1.2-r51_aarch64_cortex-a53.ipk
-  echo "6b91a32b9362964789b6f7b14e76e744f7b31b0badaf061de0939b66fd03ab6d  $pkg" | sha256sum -c -
+  pkg=dj4g-agent_0.1.2-r52_aarch64_cortex-a53.ipk
+  actual=$(sha256sum "$pkg")
+  grep -Fqx "$actual" SHA256SUMS
   opkg install "/tmp/$pkg"
 )
 ```
 
-上述 SHA-256 来自 [r51 的校验清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r51/SHA256SUMS)。手动安装仅比对文件摘要。使用 LuCI 内置更新时，程序还会用[内置公钥](../../internal/gatewayd/signing.go)验证校验清单的签名。离线安装前请确保路由器已具备所有运行依赖。
+请使用 [r52 的校验清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r52/SHA256SUMS)。手动安装仅比对文件摘要。使用 LuCI 内置更新时，程序还会用[内置公钥](../../internal/gatewayd/signing.go)验证校验清单的签名。离线安装前请确保路由器已具备所有运行依赖。
 
 安装后刷新 LuCI，打开 **服务 → AirSIM → 设备概览**。确认已选择 AirSIM 模式，再在路由器上检查以下项目。
 
@@ -71,7 +72,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7581/status
 | --- | --- |
 | 接口和串口 | `AIRSIM_INTERFACE` 默认 `br-lan`，`AIRSIM_SERIAL` 默认 `/dev/ttyUSB3`。根据实际网桥和模组枚举调整 |
 | 音频地址 | 核实 `AIRSIM_SAMSUNG_PCM` 中的地址与当前网段一致，默认配置可能保留参考路由器地址 |
-| 音量 | `/etc/airsim/pcm-gain.conf` 保存增益。下行是本机听到的声音，上行是对端听到的声音 |
+| 音量 | [通话音量](R52.md#调整音量)在设备概览中设置。保存后使用 `/etc/airsim/call-volume.json`，旧版 `pcm-gain.conf` 保留供回退使用 |
 | 上行缓冲 | 默认关闭。对端听到断续时，可试用 `AIRSIM_UPLINK_JITTER=1` |
 | 下行缓冲 | 默认关闭。手机播放断续时，可试用 `AIRSIM_DOWNLINK_PACER=1` 与 `AIRSIM_PACER_TARGET=2`。见 [r50 参数与诊断](R50.md#声音断续和接通延迟) |
 | 公网 TLS | 使用 `AIRSIM_TLS_CERT` 和 `AIRSIM_TLS_KEY` 指向路由器上的证书链和匹配的私钥。仅局域网使用时可保留 `AIRSIM_TLS_OPTIONAL=1` |
@@ -111,13 +112,15 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7581/status
 
 ## 6. 升级与回退
 
-从 r50 升级时，如曾单独部署网页语音，请先备份 `/etc/airsim/webphone-origin` 和管理站点的 Nginx 配置。r51 已包含网页服务和前端，原有反代路径可继续使用。回退至 [r50](R50.md) 或卸载前，先按[停用说明](R51.md#升级和回退)移除网页服务的站点引用。
+升级前备份 `/etc/airsim/pcm-gain.conf` 和 `/etc/airsim/call-volume.json`（如有）。旧版 +11 或 +12 dB 按 +10 dB 使用。退回 r51 时，新版的三项音量不会自动转换为旧版的两项设置，需重新核对。
 
-使用本地 r51 的设备与 GitHub r51 显示相同版本时，LuCI 可能不会提示更新。需要对照构建来源时请校验留存的安装包，勿把主程序的摘要与整个 IPK 的摘要混用。已有的独立维护脚本需按[部署说明](../../deploy/device/README.md)另行核对。
+从 r50 升级时，如曾单独部署网页语音，请先备份 `/etc/airsim/webphone-origin` 和管理站点的 Nginx 配置。从 r51 开始，发布包已包含网页服务和前端，原有反代路径可继续使用。回退至 [r50](R50.md) 或卸载前，先按[停用说明](R51.md#升级和回退)移除网页服务的站点引用。
+
+使用本地 r52 的设备与 GitHub r52 显示相同版本时，LuCI 可能不会提示更新。需要对照构建来源时请校验留存的安装包，勿把主程序的摘要与整个 IPK 的摘要混用。已有的独立维护脚本需按[部署说明](../../deploy/device/README.md)另行核对。
 
 1. **先备份**。保存当前版本的安装包、校验清单和签名。另行加密备份 `/etc/airsim/`、`/opt/airsim/data/`、`/root/dj4g/sms.json` 和存在时的 `/root/dj4g/sms.json.pending`、实际使用的证书和私钥、存在时的 `/etc/config/airsim`。如需保留录音，另存 `/opt/airsim/recordings/`。这些目录可能含配对凭据和个人信息。
 2. **核对来源**。LuCI 的 **维护与更新** 从 [DJ4G-Agent Releases](https://github.com/404-c/DJ4G-Agent/releases) 检查更新。旧 MU300 仓库不可访问时，无需换到第三方更新源。若设备版本比公开版新，请先核对本地改动，避免覆盖。
-3. **空闲时升级**。确认运行模式为 AirSIM。已运行 r49、r50 或 r51 时可通过本机 `GET http://127.0.0.1:8575/maintenance/idle` 复查，仅 HTTP 204 表示本次确认空闲。使用 LuCI 更新或安装已核验的同架构 IPK。包管理器将 `agent.env` 作为配置文件处理，升级后仍需核对本地修改和新默认值。
+3. **空闲时升级**。确认运行模式为 AirSIM。已运行 r49 至 r52 时可通过本机 `GET http://127.0.0.1:8575/maintenance/idle` 复查，仅 HTTP 204 表示本次确认空闲。使用 LuCI 更新或安装已核验的同架构 IPK。包管理器将 `agent.env` 作为配置文件处理，升级后仍需核对本地修改和新默认值。
 4. **验证或回退**。复查包版本、模式、服务、配对和双向声音。若需回退，先保存故障现场与新数据，再在维护窗口内用匹配的旧包和备份恢复。不要只替换 `/usr/bin/DJ4G-Agent`，完整性守护可能将它恢复为包内版本。回退至 [r49](R49.md) 前先等分段短信收齐。r49 不处理 r50 的待收分段文件，请保留最新配对、配置和短信库。
 
 ## 7. 卸载

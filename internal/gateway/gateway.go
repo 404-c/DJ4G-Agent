@@ -24,6 +24,7 @@ import (
 )
 
 type Gateway struct {
+	AppPCMHello       string // Optional local backend greeting for authenticated App sessions.
 	mu                sync.Mutex
 	path, id          string
 	keys              []string
@@ -457,7 +458,11 @@ func (g *Gateway) ServePCM(ctx context.Context, c net.Conn) {
 		}
 	}()
 	upstream.SetDeadline(time.Now().Add(18 * time.Second))
-	if _, err = io.WriteString(upstream, "AIRSIMPCM1\n"); err != nil {
+	greeting := g.AppPCMHello
+	if greeting == "" {
+		greeting = "AIRSIMPCM1\n"
+	}
+	if _, err = io.WriteString(upstream, greeting); err != nil {
 		g.event("pcm_backend_handshake_failed")
 		return
 	}

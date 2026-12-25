@@ -248,10 +248,13 @@ return baseclass.extend({
     var AC=window.AudioContext||window.webkitAudioContext;
     var ctx=x.ctx=new AC({latencyHint:'interactive'});
     if(!ctx.audioWorklet)throw Error('unsupported');
-    var mic=navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false}).then(function(stream){
+    var mic=navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:false},video:false}).then(function(stream){
      if(x.closed)stream.getTracks().forEach(function(t){t.stop();});else x.stream=stream;
     });
-    await Promise.all([mic,ctx.resume(),ctx.audioWorklet.addModule(L.resource('view/airsim/webphone_pcm.js'))]);
+    // Read the saved mic level once per call, never the slider draft.
+    var volume=statusRPC().then(function(st){return st&&st.audio;}).catch(function(){return null;});
+    var prepared=await Promise.all([mic,ctx.resume(),ctx.audioWorklet.addModule(L.resource('view/airsim/webphone_pcm.js')),volume]);
+    x.gainDB=(prepared[3]||s.audio||{}).web_uplink_gain_db;
     if(x.closed)return;
     if(ctx.state!=='running')throw Error('suspended');
     x.track=x.stream.getAudioTracks()[0];
@@ -268,7 +271,8 @@ return baseclass.extend({
     ws.binaryType='arraybuffer';
     ws.onclose=lost;ws.onerror=lost;
     x.node.port.onmessage=function(ev){
-     if(x.live&&!x.closed&&ws.readyState===1&&ws.bufferedAmount<1280)ws.send(ev.data);
+     // Allow a single 120 ms burst. Never queue unbounded stale microphone data.
+     if(x.live&&!x.closed&&ws.readyState===1&&ws.bufferedAmount<6*320)ws.send(ev.data);
     };
     ws.onmessage=function(evt){
      if(x.closed)return;
@@ -297,7 +301,7 @@ return baseclass.extend({
      else if(m.state==='active'||m.state==='dialing'||m.state==='ringing'||m.state==='alerting'){
       if(!x.id){lost();return;}
       clearTimeout(x.timer);x.live=m.state==='active';
-      x.track.enabled=x.live;x.node.port.postMessage({type:'capture',enabled:x.live});
+      x.track.enabled=x.live;x.node.port.postMessage({type:'capture',enabled:x.live,gainDB:x.gainDB});
       x.label=x.live?'通话中':'等待接听';x.info=x.live?'声音已接入此浏览器，麦克风已开启。':'等待对方接听，可听到模块回铃音。';
      }else{lost();return;}
      paint();

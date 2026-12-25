@@ -111,7 +111,7 @@ logread | grep "POST /api/calls/reject"
 
 - 确认预热是否发生：`logread | grep "\[early\]"`，正常应有 `grant issued` / `reuse prewarmed capture`；
 - 满幅噪声：检查 `downlink_peak` 是否 32768；这类帧会被噪声门控替换为静音，若仍出现说明预热接管时序异常；
-- 无声：检查 PCM 桥是否在跑（`[pcm] call active`）、UAC 设备名是否正确、增益是否被设为 0；
+- 无声：检查 PCM 桥是否在跑（`[pcm] call active`）、UAC 设备名是否正确、浏览器是否允许使用麦克风。0 dB 表示原音量；
 - 提示音只在接通前下行，接通后由通话音频接管；本地回铃音已移除。
 
 ## 6. 接通后没声音 / 只有一边有声
@@ -132,7 +132,7 @@ logread | grep "POST /api/calls/reject"
 
 1. 看 `MEDIA_STATISTICS`：`downlink_bytes`/`uplink_bytes` 是否增长；
 2. 检查音频路由（听筒/扬声器/蓝牙）与麦克风权限；
-3. 检查上下行增益（LuCI → 外观与设置 → 通话音量），默认 0 dB / 8 dB；
+3. 在 **AirSIM → 设备概览 → 通话音量** 调整[对应方向](R52.md#调整音量)。只有网页声音大时，单独调低“网页上行”。看不到三条滑杆时，先强制刷新，再检查 LuCI、rpcd、网关是否同时升级。
 4. 云端模式检查媒体 WS 是否连上、缓冲协商是否匹配；
 5. App 侧音频引擎失败（日志 `START_ENGINE` 错误、`没有可用的麦克风输入设备`）属于客户端，重启 App 或切换扬声器重试。
 

@@ -70,15 +70,15 @@ func Run(args []string) {
 	updateWorker := fs.String("update-worker", "", "internal detached upgrade worker")
 	runAgent := fs.Bool("run-agent", false, "supervise Agent with MU300 management policy")
 	selfTest := fs.Duration("audio-self-test", 0, "explicit no-call DSP self-test, 1s..30s")
-	downlinkGain := fs.Int("pcm-downlink-gain-db", 0, "PCM gain heard by AirSIM, 0..12 dB")
-	uplinkGain := fs.Int("pcm-uplink-gain-db", 0, "PCM gain heard by the remote party, 0..12 dB")
+	downlinkGain := fs.Int("pcm-downlink-gain-db", 0, "PCM gain heard by AirSIM, QDC507 -5..10 dB, legacy 0..12 dB")
+	uplinkGain := fs.Int("pcm-uplink-gain-db", 0, "PCM gain heard by the remote party, QDC507 -5..10 dB, legacy 0..12 dB")
 	trial := fs.Bool("early-media-trial", false, "explicit 10-minute lab window; separately arm one current call for 60s")
 	trialArm := fs.Bool("early-media-trial-arm", false, "locally authorize only the current owned outgoing call for receive-only trial")
 	trialRevoke := fs.Bool("early-media-trial-revoke", false, "remove the local early-media trial permission")
 	_ = trial
 	_ = fs.Parse(args)
 	if *downlinkGain < 0 || *downlinkGain > 12 || *uplinkGain < 0 || *uplinkGain > 12 {
-		log.Fatal("PCM gain must be 0..12 dB in each direction")
+		log.Fatal("PCM gain must be QDC507 -5..10 dB, legacy 0..12 dB in each direction")
 	}
 	if *kernel73 != "" {
 		if err := kernel73CLI(*kernel73, *data, os.Stdin, os.Stdout); err != nil {
@@ -192,6 +192,9 @@ func Run(args []string) {
 	d.gateway, e = gateway.New(filepath.Join(*data, "vowlan-clients.json"), id)
 	if e != nil {
 		log.Fatal(e)
+	}
+	if d.bridge.UseCallVolume("/etc/airsim/call-volume.json") {
+		d.gateway.AppPCMHello = audio.AppPCMHello
 	}
 	// 本机预热入口：响铃阶段先把 QDC507 的 capture/playback 拉起来，
 	// 接听时会话直接接管，避免接通头一两秒没声音。

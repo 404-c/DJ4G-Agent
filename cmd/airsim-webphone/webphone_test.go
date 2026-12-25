@@ -413,3 +413,53 @@ func TestHTTPSOriginsAndListener(t *testing.T) {
 		}
 	}
 }
+
+// A browser/network callback may deliver 100-120 ms together. Keep the
+// modem write blocked until the WebSocket reader has drained the burst.
+func TestMicBurstWhilePCMWriterBusy(t *testing.T) {
+	d := fixture()
+	p, u := setupWS(t, d)
+	w := connectWS(t, p, u)
+	d.set(call{"mu300-selected", "incoming", "incoming"})
+	if err := w.WriteJSON(command{Action: "answer", ID: "mu300-selected"}); err != nil {
+		t.Fatal(err)
+	}
+	readEvent(t, w, "submitting")
+	readEvent(t, w, "accepted")
+	readEvent(t, w, "active")
+	peer := <-d.peers
+	defer peer.Close()
+	if err := peer.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	pong := make(chan struct{}, 1)
+	w.SetPongHandler(func(s string) error {
+		if s == "burst" {
+			pong <- struct{}{}
+		}
+		return nil
+	})
+	go func() { _, _, _ = w.ReadMessage() }()
+	for i := 1; i <= 6; i++ {
+		if err := w.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte{byte(i)}, frameBytes)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.WriteControl(websocket.PingMessage, []byte("burst"), time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-pong:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reader did not process burst")
+	}
+	got := make([]byte, frameBytes)
+	for i := 1; i <= 6; i++ {
+		if _, err := io.ReadFull(peer, got); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, bytes.Repeat([]byte{byte(i)}, frameBytes)) {
+			t.Fatalf("frame %d missing or reordered, received %d", i, got[0])
+		}
+	}
+}

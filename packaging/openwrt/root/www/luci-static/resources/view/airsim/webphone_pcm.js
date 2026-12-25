@@ -1,6 +1,10 @@
 // AudioWorklet module, loaded directly by audioWorklet.addModule().
 // Preserve phase and filter history across Web Audio render quanta. Both
 // directions use the hardware sample rate, including Safari at 44.1 kHz.
+// The browser owns its microphone gain. The QDC507 bridge applies only
+// downlink gain to this path. Keep the pre-update trim for old gateways.
+const defaultMicDB=-4;
+const micCeiling=.5;
 class AirSIMPhonePCM extends AudioWorkletProcessor {
  constructor() {
   super();
@@ -10,7 +14,9 @@ class AirSIMPhonePCM extends AudioWorkletProcessor {
   this.phase=0;
   this.src=new Float32Array(512);
   this.head=0;
-  this.out=new DataView(new ArrayBuffer(320));
+  this.mic=new Float32Array(160);
+  this.nominal=Math.pow(10,defaultMicDB/20);
+  this.micGain=this.nominal;
   this.fill=0;
   this.up=this.coefficients(Math.min(255,Math.ceil(this.ratio*7)*2+1),.43/this.ratio);
   this.down=this.coefficients(21,.46);
@@ -27,7 +33,9 @@ class AirSIMPhonePCM extends AudioWorkletProcessor {
     if(this.w-this.r>1120) this.r=this.w-480;
    } else if(data && data.type==='capture') {
     this.capture=data.enabled===true;
-    this.fill=0;this.phase=0;this.src.fill(0);
+    const db=data.gainDB;
+    this.nominal=Math.pow(10,(Number.isInteger(db)&&db>=-5&&db<=10?db:defaultMicDB)/20);
+    this.fill=0;this.phase=0;this.src.fill(0);this.micGain=this.nominal;
    }
   };
  }
@@ -47,6 +55,28 @@ class AirSIMPhonePCM extends AudioWorkletProcessor {
   }
   return phases;
  }
+ sendMicFrame() {
+  // Use the 20 ms packet already needed for transport as look-ahead.
+  // Ramp down before a hot transient, then recover slowly across packets.
+  // No per-sample hard clipping, silence gate or extra frame of latency.
+  const start=this.micGain;
+  let peak=0,attack=40;
+  for(let i=0;i<160;i++) {
+   const level=Math.abs(this.mic[i]);
+   if(level*start>micCeiling)attack=Math.min(attack,i+1);
+   peak=Math.max(peak,level);
+  }
+  const end=Math.min(this.nominal,start+.01,peak>0?micCeiling/peak:this.nominal);
+  const ramp=end<start?attack:160;
+  const pcm=new DataView(new ArrayBuffer(320));
+  for(let i=0;i<160;i++) {
+   const gain=start+(end-start)*Math.min(1,(i+1)/ramp);
+   pcm.setInt16(i*2,Math.round(this.mic[i]*gain*32768),true);
+  }
+  this.micGain=end;
+  this.fill=0;
+  this.port.postMessage(pcm.buffer,[pcm.buffer]);
+ }
  process(inputs,outputs) {
   const input=inputs[0][0],output=outputs[0][0];
   if(!this.play && this.w-this.r>=320) this.play=true;
@@ -61,11 +91,8 @@ class AirSIMPhonePCM extends AudioWorkletProcessor {
      const h=this.up[Math.floor(this.phase*64/8000)];
      let value=0;
      for(let j=0;j<h.length;j++)value+=this.src[(this.head-1-j)&511]*h[j];
-     this.out.setInt16(2*this.fill++,Math.max(-32768,Math.min(32767,Math.round(value*32768))),true);
-     if(this.fill===160) {
-      const b=this.out.buffer;this.port.postMessage(b,[b]);
-      this.out=new DataView(new ArrayBuffer(320));this.fill=0;
-     }
+     this.mic[this.fill++]=Number.isFinite(value)?value:0;
+     if(this.fill===160)this.sendMicFrame();
     }
    }
    if(this.play && this.w-this.r<12)this.play=false;

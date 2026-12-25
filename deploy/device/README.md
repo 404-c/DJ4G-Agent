@@ -15,7 +15,7 @@
 | `airsimwan` | WAN 辅助进程 | `/opt/airsimwan/bin/airsimwan`（设备本地构建产物，源码未收录） |
 | `switch-to-airsim.sh` | 从随行号/hideck 模式切回 DJ4G-Agent | 随行号 docker 部署 |
 | `rollback-to-dj4g.sh` | 重启 DJ4G-Agent 并列出关键端口 | — |
-| `pcm-gain.conf` | 通话音量（下行/上行 dB），被 init 读取 | — |
+| `pcm-gain.conf` | 旧版下行和上行增益。r52 在[概览保存音量](../../docs/dj4g-agent/R52.md)后优先使用 `/etc/airsim/call-volume.json` | — |
 
 ## 部署前检查
 

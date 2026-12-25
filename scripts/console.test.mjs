@@ -5,7 +5,7 @@ const web=new URL('../packaging/openwrt/root/www/luci-static/resources/view/airs
 const tick=()=>new Promise(r=>setImmediate(r));
 function harness(){
  const requests=[],polls=[],nodes=[];let confirmation=false;
- const states={pcm_gain:{ok:true,settings:{downlink_gain_db:3,uplink_gain_db:0}},network:{ok:true,supported:false,reason:'unknown layout',mode:'cell',admin_known:false},bluetooth:{ok:true,supported:false,reason:'no controller'},notifications:{ok:true,provider:'webhook'},maintenance_job:{ok:true,none:true},flow_status:{ok:true,supported:false},selfcheck:{ok:true,checks:[]},audio_catalog:{ok:true,profiles:[{kernel:'7.3',id:'unknown',installable:false,evidence:'unverified'}]}};
+ const states={pcm_gain:{ok:true,settings:{downlink_gain_db:3,uplink_gain_db:0,web_uplink_gain_db:-4}},network:{ok:true,supported:false,reason:'unknown layout',mode:'cell',admin_known:false},bluetooth:{ok:true,supported:false,reason:'no controller'},notifications:{ok:true,provider:'webhook'},maintenance_job:{ok:true,none:true},flow_status:{ok:true,supported:false},selfcheck:{ok:true,checks:[]},audio_catalog:{ok:true,profiles:[{kernel:'7.3',id:'unknown',installable:false,evidence:'unverified'}]}};
  function E(tag,attrs={},children=[]){
   const n={tag,attrs,children:[],value:attrs.value||'',checked:!!attrs.checked,disabled:!!attrs.disabled,hidden:!!attrs.hidden,style:{},parentNode:null,
    get className(){return this.attrs.class||'';},set className(v){this.attrs.class=v;},
@@ -81,7 +81,7 @@ test('settings exposes device volume separately from browser appearance; opening
  assert.equal(h.requests.filter(r=>r.method==='device_write').length,0);
  assert.equal(h.walk(root).find(n=>n.attrs.id==='as-pcm-downlink_gain_db').value,'3');
 });
-test('volume sends both directions once; reset edits draft without writing',async()=>{
+test('volume sends all three settings once; reset edits draft without writing',async()=>{
  const h=await gainHarness();
  h.button('恢复原音量').attrs.click();assert.equal(h.field('downlink').value,'0');
  assert.equal(h.requests.filter(r=>r.method==='device_write').length,0);
@@ -91,16 +91,17 @@ test('volume sends both directions once; reset edits draft without writing',asyn
  await h.button('保存音量').attrs.click();assert.equal(h.button('保存音量').disabled,true);
  const writes=h.requests.filter(r=>r.method==='device_write');assert.equal(writes.length,1);
  const payload=JSON.parse(writes[0].args[0]);assert.equal(payload.action,'pcm_gain_save');assert.equal(payload.confirm,true);
- assert.deepEqual(JSON.parse(payload.payload),{downlink_gain_db:6,uplink_gain_db:0});
- finish({ok:true,settings:{downlink_gain_db:6,uplink_gain_db:0},message:'saved'});await save;
- assert.ok(h.root.textContent.includes('saved'));
+ assert.deepEqual(JSON.parse(payload.payload),{downlink_gain_db:6,uplink_gain_db:0,web_uplink_gain_db:0});
+ finish({ok:true,settings:{downlink_gain_db:6,uplink_gain_db:0,web_uplink_gain_db:0},message:'saved'});await save;
+ assert.ok(h.root.textContent.includes('已保存'));
+ assert.equal(h.button('保存音量').disabled,true);
 });
 test('volume draft survives status polling; saving locks when settings are unknown',async()=>{
  const h=await gainHarness();
- assert.equal(h.button('保存音量').disabled,false);
- h.field('downlink').value='5';
- // 运行中、未知、已停止：轮询只刷新状态，不改草稿，也不把保存按钮锁死（运行中保存会重启服务生效）。
- for(const state of [{running:true,service_alive:true,audio:{downlink_gain_db:3,uplink_gain_db:0}},{},{running:false,service_alive:false}]){
+ assert.equal(h.button('保存音量').disabled,true);
+ h.field('downlink').value='5';h.field('downlink').attrs.input();
+ // 运行中、未知、已停止：轮询只刷新状态，不改草稿，也不把保存按钮锁死。
+ for(const state of [{running:true,service_alive:true,audio:{downlink_gain_db:3,uplink_gain_db:0,web_uplink_gain_db:-4}},{},{running:false,service_alive:false}]){
   h.replies.status=state;for(const poll of h.polls)await poll();
   assert.equal(h.field('downlink').value,'5');
   assert.equal(h.button('保存音量').disabled,false);
@@ -112,12 +113,13 @@ test('volume draft survives status polling; saving locks when settings are unkno
  assert.equal(h.field('downlink').value,'5');
 });
 test('volume read failure never defaults over settings; uncertain save requires explicit reread',async()=>{
- const h=await gainHarness();h.field('downlink').value='6';h.replies.device_write={ok:false,error:'failed'};
+ const h=await gainHarness();h.field('downlink').value='6';h.field('downlink').attrs.input();h.replies.device_write={ok:false,error:'failed'};
  await h.button('保存音量').attrs.click();assert.equal(h.button('保存音量').disabled,true);assert.equal(h.field('downlink').value,'6');
  for(const poll of h.polls)await poll();assert.equal(h.button('保存音量').disabled,true);
  h.states.pcm_gain={ok:false,error:'offline'};await h.button('重新读取').attrs.click();assert.equal(h.button('保存音量').disabled,true);assert.equal(h.field('downlink').value,'6');
- h.states.pcm_gain={ok:true,settings:{downlink_gain_db:3,uplink_gain_db:0}};await h.button('重新读取').attrs.click();
- assert.equal(h.field('downlink').value,'3');assert.equal(h.button('保存音量').disabled,false);
+ h.states.pcm_gain={ok:true,settings:{downlink_gain_db:3,uplink_gain_db:0,web_uplink_gain_db:-4}};await h.button('重新读取').attrs.click();
+ assert.equal(h.field('downlink').value,'3');assert.equal(h.button('保存音量').disabled,true);
+ assert.equal(h.field('downlink').disabled,false);
  assert.equal(h.requests.filter(r=>r.method==='device_write').length,1);
 });
 
@@ -200,4 +202,51 @@ test('an ended, ambiguous, stale, or outgoing call must not leave an actionable 
   assert.equal(card.querySelector('.as-feedback').hidden,true);
  }finally{close();}
  assert.ok(!dialog());
+});
+
+test('volume sliders show signed levels, save independently and check all returned settings',async()=>{
+ const h=await gainHarness();
+ for(const key of ['downlink','uplink','web_uplink']){
+  const {min,max,step}=h.field(key).attrs;
+  assert.deepEqual([min,max,step],['-5','10','1']);
+ }
+ h.field('uplink').value='-5';h.field('uplink').attrs.input();
+ h.field('web_uplink').value='10';h.field('web_uplink').attrs.input();
+ assert.ok(h.root.textContent.includes('-5 dB')&&h.root.textContent.includes('+10 dB'));
+ assert.ok(!h.root.textContent.includes('+-'));
+ h.replies.device_write={ok:true,settings:{downlink_gain_db:3,uplink_gain_db:-5,web_uplink_gain_db:-4}};
+ await h.button('保存音量').attrs.click();
+ const writes=h.requests.filter(r=>r.method==='device_write');
+ assert.equal(writes.length,1);
+ assert.deepEqual(JSON.parse(JSON.parse(writes[0].args[0]).payload),{downlink_gain_db:3,uplink_gain_db:-5,web_uplink_gain_db:10});
+ assert.ok(h.button('保存音量').disabled);
+ await h.button('重新读取').attrs.click();
+ assert.equal(h.field('web_uplink').value,'-4');
+});
+
+test('stepping, bounds, individual reset and restoring saved values do not trigger writes',async()=>{
+ const h=await gainHarness();
+ const rows=h.walk(h.root).filter(n=>n.className==='as-gain-row');
+ assert.equal(rows.length,3);
+ const btn=(i,text)=>h.walk(rows[i]).find(n=>n.tag==='button'&&n.textContent===text);
+ assert.ok(h.button('保存音量').disabled);
+ btn(2,'−').attrs.click();
+ assert.equal(h.field('web_uplink').value,'-5');
+ assert.ok(btn(2,'−').disabled);
+ btn(1,'+').attrs.click();
+ assert.ok(h.root.textContent.includes('有 2 项尚未保存'));
+ btn(1,'0').attrs.click();btn(2,'+').attrs.click();
+ assert.ok(btn(1,'0').disabled);
+ assert.equal(h.field('web_uplink').value,'-4');
+ assert.equal(h.field('downlink').value,'3');
+ assert.ok(h.button('保存音量').disabled);
+ assert.ok(!h.root.textContent.includes('尚未保存'));
+ for(let i=0;i<7;i++)btn(0,'+').attrs.click();
+ assert.ok(btn(0,'+').disabled);
+ assert.equal(h.field('downlink').value,'10');
+ h.field('downlink').value='3';h.field('downlink').attrs.input();
+ for(const poll of h.polls)await poll();
+ await h.button('保存音量').attrs.click();
+ assert.ok(h.button('保存音量').disabled);
+ assert.equal(h.requests.filter(r=>r.method==='device_write').length,0);
 });

@@ -34,7 +34,9 @@ jobs:
           done
 
       - name: 网页通话与版本说明
-        run: node --test scripts/webphone.test.mjs scripts/release-docs.test.mjs
+        run: |
+          node --test scripts/webphone.test.mjs scripts/console.test.mjs scripts/release-docs.test.mjs
+          python3 scripts/call-volume.test.py -v
 
       - name: 构建 ipk
         run: packaging/ipk/build-ipk.sh
@@ -49,6 +51,8 @@ jobs:
           test -x dist/ipk-stage/etc/init.d/airsim-webphone
           test -s dist/ipk-stage/usr/share/dj4g-agent/airsim-webphone.locations
           test ! -e dist/ipk-stage/etc/airsim/webphone-origin
+          test ! -e dist/ipk-stage/etc/airsim/call-volume.json
+          test -s dist/ipk-stage/www/luci-static/resources/view/airsim/pcm_gain.css
           echo OK
 
       - uses: actions/upload-artifact@v7

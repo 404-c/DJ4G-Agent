@@ -29,7 +29,8 @@ function signal(rate,freq,seconds) {
 for(const rate of [44100,48000,96000]) {
  test('PCM microphone keeps phase, packet length and rejects aliasing at '+rate,()=>{
   const rms=signal(rate,700,3);
-  assert.ok(rms>.29&&rms<.34);
+  const db=20*Math.log10(rms/(.45/Math.SQRT2));
+  assert.ok(Math.abs(db+4)<.1,'microphone trim '+db+' dB');
   assert.ok(signal(rate,6100,2)<.005);
  });
  test('playback interpolates, bounds stale frames and does not transmit before answer at '+rate,()=>{
@@ -51,3 +52,59 @@ for(const rate of [44100,48000,96000]) {
   assert.equal(f.frames.length,1);
  });
 }
+
+test('mic peak control uses the packet already in hand and recovers without a gain jump',()=>{
+ const f=make(48000);
+ const peak=buf=>{
+  const pcm=new DataView(buf);
+  return Math.max(...Array.from({length:160},(_,i)=>Math.abs(pcm.getInt16(i*2,true))));
+ };
+ for(const at of [0,1,7,39,40,87,159]) {
+  f.feed({type:'capture',enabled:true});
+  const n=f.frames.length;
+  f.node.mic.fill(.3);
+  f.node.mic[at]=at%2?-1.2:1.2;
+  f.node.sendMicFrame();
+  assert.equal(f.frames.length,n+1);
+  assert.equal(peak(f.frames.at(-1)),16384);
+  const limited=f.node.micGain;
+  f.node.mic.fill(.3);
+  f.node.sendMicFrame();
+  assert.ok(f.node.micGain>limited && f.node.micGain<=limited+.010001);
+  for(let k=0;k<30;k++)f.node.sendMicFrame();
+  assert.ok(Math.abs(f.node.micGain-10**(-4/20))<1e-6);
+ }
+});
+test('quiet audio is preserved and capture restart resets gain and partial samples',()=>{
+ const f=make(48000);
+ f.feed({type:'capture',enabled:true});
+ f.render(new Float32Array(1400).fill(1));
+ assert.ok(f.node.micGain<.55);
+ f.feed({type:'capture',enabled:false});
+ f.feed({type:'capture',enabled:true});
+ f.render(new Float32Array(960).fill(.001));
+ assert.equal(f.frames.length,2);
+ const v=new DataView(f.frames[1]);
+ assert.equal(v.getInt16(318,true),21);
+ for(let i=0;i<160;i++)assert.ok(Math.abs(v.getInt16(i*2,true))<24);
+});
+test('microphone gain control is off, echo cancellation and noise suppression remain on',()=>{
+ const web=readFileSync(new URL('webphone.js',root),'utf8');
+ assert.match(web,/autoGainControl:\s*false/);
+ assert.match(web,/echoCancellation:\s*true/);
+ assert.match(web,/noiseSuppression:\s*true/);
+});
+
+test('web mic uses the selected gain once and limits hot input at every level',()=>{
+ const f=make(48000);
+ for(const gainDB of [...Array.from({length:16},(_,i)=>i-5),-6,11,1.5,'5',null,undefined]){
+  const db=Number.isInteger(gainDB)&&gainDB>=-5&&gainDB<=10?gainDB:-4;
+  f.feed({type:'capture',enabled:true,gainDB});
+  f.node.mic.fill(.0625);f.node.sendMicFrame();
+  const value=new DataView(f.frames.pop()).getInt16(0,true);
+  assert.equal(value,Math.round(2048*10**(db/20)));
+  f.node.mic.fill(-1);f.node.sendMicFrame();
+  const frame=new Int16Array(f.frames.pop());
+  assert.ok(frame.every(n=>n<0&&n>=-16384));
+ }
+});

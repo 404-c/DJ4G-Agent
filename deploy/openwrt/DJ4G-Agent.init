@@ -6,7 +6,7 @@ start_service() {
 	# 通话音量（可选）：/etc/airsim/pcm-gain.conf 里 AIRSIM_DOWNLINK_GAIN_DB / AIRSIM_UPLINK_GAIN_DB
 	[ -f /etc/airsim/pcm-gain.conf ] && . /etc/airsim/pcm-gain.conf
 	AIRSIM_DOWNLINK_GAIN_DB=${AIRSIM_DOWNLINK_GAIN_DB:-0}
-	AIRSIM_UPLINK_GAIN_DB=${AIRSIM_UPLINK_GAIN_DB:-8}
+	AIRSIM_UPLINK_GAIN_DB=${AIRSIM_UPLINK_GAIN_DB:--3}
 	procd_open_instance
 	procd_set_param command /root/DJ4G-Agent --interface @INTERFACE@ --data @DATA_DIR@ \
 		--pcm-downlink-gain-db "$AIRSIM_DOWNLINK_GAIN_DB" --pcm-uplink-gain-db "$AIRSIM_UPLINK_GAIN_DB"

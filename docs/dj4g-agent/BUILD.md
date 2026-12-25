@@ -1,12 +1,14 @@
 # 构建与部署
 
-[r51 变更与验证范围](R51.md) · [安装发布包](INSTALL.md) · [校验清单及签名](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r51)
+[r52 变更与验证范围](R52.md) · [安装发布包](INSTALL.md) · [校验清单及签名](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r52)
 
-当前工作树运行 `make ipk` 会生成 `dist/dj4g-agent_0.1.2-r51_aarch64_cortex-a53.ipk`，同时离线编译[网页语音服务](../../cmd/airsim-webphone)和独立的 [随行号本机检查工具](../../cmd/suixinghao-check/README.md)。要复查它，请单独运行 `(cd cmd/suixinghao-check && GOPROXY=off go test -mod=vendor -race ./... && go vet -mod=vendor ./...)`。
+当前工作树运行 `make ipk` 会生成 `dist/dj4g-agent_0.1.2-r52_aarch64_cortex-a53.ipk`，同时离线编译[网页语音服务](../../cmd/airsim-webphone)和独立的 [随行号本机检查工具](../../cmd/suixinghao-check/README.md)。要复查它，请单独运行 `(cd cmd/suixinghao-check && GOPROXY=off go test -mod=vendor -race ./... && go vet -mod=vendor ./...)`。
+
+检查通话音量功能时，另用 Node.js 运行 `node --test scripts/console.test.mjs scripts/webphone.test.mjs`，再用 Python 3 和 jq 执行 `python3 scripts/call-volume.test.py -v`。这些测试使用模拟输入和临时配置。
 
 ## 1. 离线构建 DJ4G-Agent（推荐）
 
-以 [v0.1.2-r51](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r51) 为例。先在联网环境取得[该标签的完整源码](https://github.com/404-c/DJ4G-Agent/archive/refs/tags/v0.1.2-r51.tar.gz)和工具链。保留文件权限、`deploy/webphone/`、`vendor/`、`third_party/` 和 `packaging/`。已有完整源码时可直接进入仓库根目录。
+以 [v0.1.2-r52](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r52) 为例。先在联网环境取得[该标签的完整源码](https://github.com/404-c/DJ4G-Agent/archive/refs/tags/v0.1.2-r52.tar.gz)和工具链。保留文件权限、`deploy/webphone/`、`vendor/`、`third_party/` 和 `packaging/`。已有完整源码时可直接进入仓库根目录。
 
 - 准备 Linux 或 macOS、[Go 1.26.3 或更高版本](../../go.mod)、`make`、POSIX shell、支持 `--numeric-owner --owner=0 --group=0 --no-xattrs` 的 GNU tar 或 bsdtar、`gzip`、`md5sum` 及常用命令行工具。macOS 若缺少 `md5sum`，请先安装 GNU coreutils 并确保命令可用。
 - 构建目标为 `linux/arm64`，包架构为 `aarch64_cortex-a53`。宿主机可以使用其他架构。修改 Go 编译目标不会同时移植随包提供的助手和音频工具。
@@ -22,11 +24,11 @@
 )
 ```
 
-`make test` 运行集成入口、网页语音、音频、网关和管理服务五组测试。`make ipk` 会直接编译 `cmd/airsim-integrated`，不要求先运行 `make agent`。r51 产物为 `dist/dj4g-agent_0.1.2-r51_aarch64_cortex-a53.ipk`。
+`make test` 运行集成入口、网页语音、音频、网关和管理服务五组测试。`make ipk` 会直接编译 `cmd/airsim-integrated`，不要求先运行 `make agent`。r52 产物为 `dist/dj4g-agent_0.1.2-r52_aarch64_cortex-a53.ipk`。
 
 只需要可执行文件时，使用 `GOTOOLCHAIN=local GOPROXY=off make agent`，输出为 `dist/DJ4G-Agent`。两种方式都会写入版本号。[Makefile](../../Makefile) 和[打包脚本](../../packaging/ipk/build-ipk.sh)默认从 [VERSION](../../VERSION) 读取版本。[PUBLISHED_VERSION](../../PUBLISHED_VERSION) 对应文档下载示例。开发新版本时允许两者不同，发布时要同步更新。
 
-> 2026-12-25 已在 macOS 上使用 r51 源码、预装工具链和关闭的 Go 模块代理完成测试与打包。此检查覆盖本地构建。硬件兼容性、音频、推送和通话仍需在目标设备上验证。
+> 2026-12-25 已在 macOS 上使用 r52 源码、预装工具链和关闭的 Go 模块代理完成测试与打包。此检查覆盖本地构建。硬件兼容性、音频、推送和通话仍需在目标设备上验证。
 
 ## 2. 构建独立的各组件
 
@@ -70,7 +72,7 @@ GOFLAGS=-mod=vendor GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
 [打包脚本](../../packaging/ipk/build-ipk.sh)生成 gzip 压缩的 tar 包，外层包含 `./debian-binary`、`./control.tar.gz` 和 `./data.tar.gz`。可在本机检查包的版本、依赖及架构。
 
 ```sh
-pkg=dist/dj4g-agent_0.1.2-r51_aarch64_cortex-a53.ipk
+pkg=dist/dj4g-agent_0.1.2-r52_aarch64_cortex-a53.ipk
 tar -xOzf "$pkg" ./control.tar.gz | tar -xOzf - ./control
 ```
 

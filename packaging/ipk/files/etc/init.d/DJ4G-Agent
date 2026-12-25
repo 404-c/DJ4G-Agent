@@ -6,7 +6,7 @@ USE_PROCD=1
 start_service() {
 	# 用户配置（包升级时保留）：/etc/airsim/agent.env
 	[ -f /etc/airsim/agent.env ] && . /etc/airsim/agent.env
-	# 通话音量（可选）
+	# 兼容旧配置，首次在 LuCI 保存后三项增益由 call-volume.json 接管。
 	[ -f /etc/airsim/pcm-gain.conf ] && . /etc/airsim/pcm-gain.conf
 
 	procd_open_instance
@@ -14,7 +14,7 @@ start_service() {
 		--interface "${AIRSIM_INTERFACE:-br-lan}" \
 		--data "${AIRSIM_DATA_DIR:-/opt/airsim/data}" \
 		--pcm-downlink-gain-db "${AIRSIM_DOWNLINK_GAIN_DB:-0}" \
-		--pcm-uplink-gain-db "${AIRSIM_UPLINK_GAIN_DB:-8}"
+		--pcm-uplink-gain-db "${AIRSIM_UPLINK_GAIN_DB:--3}"
 	procd_set_param env \
 		AIRSIM_PROFILE=qdc507 \
 		AIRSIM_RECOVERY_OWNER=watchdog \

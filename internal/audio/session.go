@@ -33,6 +33,7 @@ type Bridge struct {
 	lastError       string
 	downlinkDB      int
 	uplinkDB        int
+	volumePath      string
 }
 
 func (b *Bridge) Status() map[string]any {
@@ -42,6 +43,10 @@ func (b *Bridge) Status() map[string]any {
 		"downlink_gain_db": b.downlinkDB, "uplink_gain_db": b.uplinkDB,
 		"downlink_limited_samples": b.DownlinkLimited.Load(), "uplink_limited_samples": b.UplinkLimited.Load(),
 		"uplink_peak": b.UplinkPeak.Load()}
+	if b.volumePath != "" {
+		v := b.volumeLocked()
+		out["downlink_gain_db"], out["uplink_gain_db"], out["web_uplink_gain_db"] = v.down, v.app, v.web
+	}
 	out["uplink_jitter_enabled"] = bufferedUplink()
 	out["downlink_pacer_enabled"] = pacerEnabled()
 	if pacerEnabled() {
@@ -112,7 +117,8 @@ func (b *Bridge) Handle(ctx context.Context, c net.Conn) {
 	r := bufio.NewReaderSize(c, 4096)
 	hello := make([]byte, len("AIRSIMPCM1\n"))
 	_, e := io.ReadFull(r, hello)
-	if e != nil || string(hello) != "AIRSIMPCM1\n" {
+	app := b.volumePath != "" && string(hello) == AppPCMHello
+	if e != nil || (!app && string(hello) != "AIRSIMPCM1\n") {
 		log.Printf("[pcm] handshake failed: %v", e)
 		return
 	}
@@ -155,7 +161,7 @@ func (b *Bridge) Handle(ctx context.Context, c net.Conn) {
 		b.busy.Store(false)
 	}()
 	// No probing or unauthenticated LAN connection can create a DSP scene.
-	if e = b.serve(ctx, c, r, false); e != nil && !errors.Is(e, context.Canceled) && !errors.Is(e, io.EOF) && !errors.Is(e, net.ErrClosed) {
+	if e = b.serve(ctx, c, r, false, app); e != nil && !errors.Is(e, context.Canceled) && !errors.Is(e, io.EOF) && !errors.Is(e, net.ErrClosed) {
 		log.Printf("[pcm] serve error: %v", e)
 		b.mu.Lock()
 		b.lastError = e.Error()
@@ -172,10 +178,10 @@ func run(ctx context.Context, name string, args ...string) error {
 	}
 	return nil
 }
-func (b *Bridge) serve(parent context.Context, c net.Conn, r io.Reader, selfTest bool) error {
+func (b *Bridge) serve(parent context.Context, c net.Conn, r io.Reader, selfTest, app bool) error {
 	if qdc507Profile() {
 		// 同一 TCP 会话只握手一次。硬件失败时让客户端重连，不把静音伪装成可用线路。
-		return b.serveQDC507(parent, c, r, selfTest)
+		return b.serveQDC507(parent, c, r, selfTest, app)
 	}
 	downGain, upGain := b.streamGains()
 	ctx, cancel := context.WithCancel(parent)
@@ -353,7 +359,7 @@ func (b *Bridge) SelfTest(ctx context.Context, duration time.Duration) error {
 	defer cancel()
 	beforeRX, beforeTX := b.RX.Load(), b.TX.Load()
 	finished := make(chan error, 1)
-	go func() { defer server.Close(); finished <- b.serve(ctx, server, server, true) }()
+	go func() { defer server.Close(); finished <- b.serve(ctx, server, server, true, false) }()
 	client.SetReadDeadline(time.Now().Add(20 * time.Second))
 	ack := make([]byte, len("AIRSIMREADY"))
 	if _, e := io.ReadFull(client, ack); e != nil {

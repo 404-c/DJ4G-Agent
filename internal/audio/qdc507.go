@@ -219,7 +219,7 @@ func qdc507CheckCall(selfTest bool) error {
 	return nil
 }
 
-func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, selfTest bool) error {
+func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, selfTest, app bool) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	if err := CheckTools(); err != nil {
@@ -327,12 +327,8 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 	// 否则对方声音又响又劈、听不清。
 	downGain, downGainDB := downlinkAttenuation()
 	log.Printf("[pcm] downlink attenuation %s dB", downGainDB)
-	// 上行增益（LuCI「音量」里的 0~12 dB）在 QDC507 路径之前没有应用，
-	// 导致调大上行对通话无效；这里补上和其它音频后端一致的处理。
-	b.mu.Lock()
-	upGain := newPCMGain(b.uplinkDB, 8000)
-	downUserGain := newPCMGain(b.downlinkDB, 8000)
-	b.mu.Unlock()
+	// Snapshot at stream setup, before audio processing starts.
+	downUserGain, upGain := b.qdcGains(app)
 
 	last := atomic.Int64{}
 	last.Store(time.Now().UnixNano())

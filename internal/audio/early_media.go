@@ -70,7 +70,8 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 			}()
 			gain, gainDB := downlinkAttenuation()
 			log.Printf("[early] reuse prewarmed capture (downlink %s dB)", gainDB)
-			return &prewarmEarlyStream{ReadCloser: preOut, preIn: preIn, cleanup: preCleanup, stop: stopFeed, cancel: func() {}, release: release, bridge: b, gain: gain}, nil
+			down, _ := b.qdcGains(false)
+			return &prewarmEarlyStream{userGain: down, ReadCloser: preOut, preIn: preIn, cleanup: preCleanup, stop: stopFeed, cancel: func() {}, release: release, bridge: b, gain: gain}, nil
 		}
 		// 预热不可用时不再新开采集：Quectel UAC 在通话音频路径建立前返回的是
 		// 无效数据（实测满幅 32768 噪声）。改为本地回铃音兜底，保证有提示音且无杂音。
@@ -241,6 +242,7 @@ func takeEarlyPrewarm(ctx context.Context, timeout time.Duration) (io.ReadCloser
 
 // prewarmEarlyStream 复用拨号前预热的管道：读采集、喂静音保持通路。
 type prewarmEarlyStream struct {
+	userGain *pcmGain
 	io.ReadCloser
 	preIn   io.WriteCloser
 	cleanup func()
@@ -261,6 +263,9 @@ func (s *prewarmEarlyStream) Read(p []byte) (int, error) {
 	n, err := s.ReadCloser.Read(p)
 	if n > 0 && s.bridge != nil {
 		applyDownlinkAttenuation(p[:n], s.gain)
+		if s.userGain != nil {
+			s.bridge.DownlinkLimited.Add(s.userGain.apply(p[:n]))
+		}
 		s.bridge.DownlinkLimited.Add(limitDownlink(p[:n]))
 	}
 	return n, err
