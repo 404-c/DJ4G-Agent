@@ -4,7 +4,7 @@
 # 用法：
 #   packaging/ipk/build-ipk.sh
 # 可选环境变量：
-#   VERSION=0.1.2-r54            包版本
+#   VERSION=0.1.2-r55            包版本
 #   ARCH_PKG=aarch64_cortex-a53 包的 Architecture 字段
 #   GOARCH=arm64                交叉编译目标
 #   BINARY=/path/to/DJ4G-Agent  用现成二进制，跳过编译
@@ -20,6 +20,10 @@ GOARCH=${GOARCH:-arm64}
 OUT=${OUT:-$ROOT/dist}
 BINARY=${BINARY:-}
 NAME=dj4g-agent
+BUILD_SOURCE=local
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${GITHUB_REPOSITORY:-}" = 404-c/DJ4G-Agent ] && [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "${GITHUB_REF:-}" = "refs/tags/v$VERSION" ]; then
+ BUILD_SOURCE=github
+fi
 
 STAGE="$OUT/ipk-stage"
 CTRL="$OUT/ipk-control"
@@ -36,7 +40,7 @@ else
 	mkdir -p "$STAGE/usr/bin"
 	( cd "$ROOT" && GOOS=linux GOARCH="$GOARCH" CGO_ENABLED=0 \
 		go build -mod=vendor -trimpath -buildvcs=false \
-			-ldflags "-s -w -X airsim.local/dj4g/internal/gatewayd.version=$VERSION -X airsim.local/dj4g/internal/cloudagent.productVersion=$VERSION" \
+			-ldflags "-s -w -X airsim.local/dj4g/internal/gatewayd.version=$VERSION -X airsim.local/dj4g/internal/gatewayd.buildSource=$BUILD_SOURCE -X airsim.local/dj4g/internal/cloudagent.productVersion=$VERSION" \
 			-o "$STAGE/usr/bin/DJ4G-Agent" ./cmd/airsim-integrated )
 fi
 chmod 755 "$STAGE/usr/bin/DJ4G-Agent"
@@ -151,7 +155,7 @@ mkdir -p /opt/airsim/data
 cp /usr/bin/DJ4G-Agent /opt/airsim/data/.airsim-agent.bin 2>/dev/null && chmod 700 /opt/airsim/data/.airsim-agent.bin
 cp /usr/libexec/airsim-agent.md5 /opt/airsim/data/.airsim-agent.md5 2>/dev/null
 cp /usr/libexec/airsim-agent.version /opt/airsim/data/.airsim-agent.version 2>/dev/null
-/etc/init.d/rpcd restart 2>/dev/null || /etc/init.d/rpcd reload 2>/dev/null
+/etc/init.d/rpcd reload 2>/dev/null || /etc/init.d/rpcd restart 2>/dev/null
 /etc/init.d/DJ4G-Agent restart 2>/dev/null
 if [ -s /etc/airsim/webphone-origin ] && /etc/init.d/airsim-webphone enabled 2>/dev/null; then
 	/etc/init.d/airsim-webphone restart || echo "Please check airsim-webphone configuration" >&2

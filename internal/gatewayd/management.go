@@ -301,6 +301,15 @@ type githubRelease struct {
 	} `json:"assets"`
 }
 
+// Only a stamped local build can be replaced by a published build of
+// exactly the same version. Never treat a different spelling as a match.
+func canOffer(tag, current string) bool {
+	if _, ok := versionParts(tag); !ok {
+		return false
+	}
+	return newer(tag, current) || (buildSource == "local" && current == version && tag == "v"+current)
+}
+
 func selectRelease(releases []githubRelease, current string, previews bool) map[string]any {
 	var selected *githubRelease
 	for i := range releases {
@@ -327,7 +336,7 @@ func selectRelease(releases []githubRelease, current string, previews bool) map[
 	status := "current"
 	if !comparable {
 		status = "unknown_version"
-	} else if newer(selected.Tag, current) {
+	} else if canOffer(selected.Tag, current) {
 		status = "available"
 	} else if newer(current, selected.Tag) {
 		status = "ahead"
@@ -393,7 +402,7 @@ func releaseResultForLatest(tag string) map[string]any {
 	status := "current"
 	if _, comparable := versionParts(version); !comparable {
 		status = "unknown_version"
-	} else if newer(tag, version) {
+	} else if canOffer(tag, version) {
 		status = "available"
 	} else if newer(version, tag) {
 		status = "ahead"
@@ -442,7 +451,7 @@ func managementCommand(action, data string) any {
 	}
 	switch action {
 	case "get":
-		return map[string]any{"ok": true, "settings": s, "version": version, "release_url": releasePage}
+		return map[string]any{"ok": true, "settings": s, "version": version, "build_source": buildSource, "release_url": releasePage}
 	case "save":
 		s, e = decodeSettings(os.Stdin)
 		if e == nil {

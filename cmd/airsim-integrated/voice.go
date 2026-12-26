@@ -1108,7 +1108,7 @@ func (s *server) maintenanceIdle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer smsSubmitMu.Unlock()
-	if !s.readyForDial() || audio.PrewarmReady() || r.Context().Err() != nil {
+	if !s.readyForDial() || audio.PrewarmReady() || recordersInUse.Load() != 0 || r.Context().Err() != nil {
 		w.WriteHeader(http.StatusConflict)
 		return
 	}
@@ -1530,6 +1530,7 @@ func runVoiceServer(listen, phone string) {
 	a := openArchive(filepath.Join(envOr("AIRSIM_DATA_DIR", smsDataDir), "call-history.json"))
 	recordingArchive.Store(a)
 	s := &server{hc: hc, voiceAT: hc.at, book: &callBook{archive: a}, smsSet: sharedSMSSettings()}
+	audio.SetReportObserver(s.book.uniqueAudioID, a.saveQuality)
 	go func() {
 		for range callRefreshPoke {
 			_ = s.callStatusPayload()
@@ -1575,6 +1576,7 @@ func runVoiceServer(listen, phone string) {
 	mux.HandleFunc("GET /maintenance/idle", s.maintenanceIdle)
 	registerWebSMS(mux, db)
 	a.register(mux)
+	registerLibrary(mux, recordDir)
 	mux.HandleFunc("/api/calls/early-media", func(w http.ResponseWriter, r *http.Request) {
 		callID := r.URL.Query().Get("call_id")
 		s.refreshCalls(false)

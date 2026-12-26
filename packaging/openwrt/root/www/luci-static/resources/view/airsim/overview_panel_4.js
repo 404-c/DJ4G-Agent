@@ -116,7 +116,7 @@ return baseclass.extend({
     '上行接收 '+gap(d.receive_age_ms)+' · 写入 '+gap(d.write_age_ms)+' · 下行采集 '+gap(d.capture_age_ms)+' · 发送 '+gap(d.send_age_ms));
    var advice={cloud_input:'云端上行中断，检查手机网络',client_input:'上行未到达，检查客户端连接',device_output:'上行写入中断，检查声卡',
     device_input:'下行采集中断，检查声卡',client_output:'下行发送中断，检查网络',device_write:'声卡写入异常',
-    up_jitter:'上行出现抖动',down_jitter:'下行出现抖动',up_clip:'上行可能失真，调低麦克风音量',down_clip:'模块下行信号可能失真'};
+    up_quiet:'上行持续安静，请核对麦克风或手动静音',down_quiet:'下行持续安静，请核对对端声音',up_jitter:'上行出现抖动',down_jitter:'下行出现抖动',up_clip:'上行可能失真，调低麦克风音量',down_clip:'模块下行信号可能失真'};
    var hints=Array.isArray(audio.diagnosis)?audio.diagnosis.map(function(k){return advice[k];}).filter(Boolean):[];
    set('diagnosis',!online?'等待服务启动':audio.warmup_state==='failed'&&!live?'声卡预热失败，请检查音频设备':
     !known||!Array.isArray(audio.diagnosis)?'暂无诊断':(live?'本次 · ':'上次 · ')+(d.elapsed_ms<2000?'采样时间不足':hints.join(' · ')||'未发现明显传输异常'));

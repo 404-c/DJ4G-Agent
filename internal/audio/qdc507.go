@@ -347,6 +347,10 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 	failures := make(chan error, 6)
 	stats := &uplinkStats{buffered: bufferedUplink(), started: time.Now(), warmed: warmed}
 	var workers sync.WaitGroup
+	var saveQuality func(QualityReport)
+	if !selfTest {
+		saveQuality = bindReport(webID)
+	}
 	var playout *qdcPlayout
 	var pacer *downlinkPacer
 	defer func() {
@@ -362,6 +366,10 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 			stats.mu.Lock()
 			stats.paced = result
 			stats.mu.Unlock()
+		}
+		if saveQuality != nil {
+			report := stats.quality()
+			go saveQuality(report)
 		}
 	}()
 	if stats.buffered {
@@ -482,10 +490,16 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 				}
 				return
 			}
-			level := applyDownlinkAttenuation(frame, downGain)
+			level := pcmLevel(frame)
+			var repaired int64
+			if level.fullScale > 0 {
+				repaired = repairRailImpulses(frame)
+			}
+			applyDownlinkAttenuation(frame, downGain)
 			limited := downUserGain.apply(frame) + limitDownlink(frame)
 			b.DownlinkLimited.Add(limited)
 			stats.mu.Lock()
+			stats.spikes += repaired
 			stats.downLimited += limited
 			stats.mu.Unlock()
 			now := time.Now()

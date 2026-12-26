@@ -1,6 +1,7 @@
 package main
 
 import (
+	"airsim.local/dj4g/internal/audio"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -14,17 +15,19 @@ import (
 const archiveLimit = 200
 
 type archivedCall struct {
-	ID        string   `json:"id"`
-	Number    string   `json:"number"`
-	Direction string   `json:"direction"`
-	Started   string   `json:"started_at"`
-	Ended     string   `json:"ended_at"`
-	Missed    bool     `json:"missed"`
-	Connected bool     `json:"connected"`
-	Duration  int64    `json:"duration_sec"`
-	Files     []string `json:"recordings,omitempty"`
+	Quality   *audio.QualityReport `json:"quality,omitempty"`
+	ID        string               `json:"id"`
+	Number    string               `json:"number"`
+	Direction string               `json:"direction"`
+	Started   string               `json:"started_at"`
+	Ended     string               `json:"ended_at"`
+	Missed    bool                 `json:"missed"`
+	Connected bool                 `json:"connected"`
+	Duration  int64                `json:"duration_sec"`
+	Files     []string             `json:"recordings,omitempty"`
 }
 type callArchive struct {
+	reports         map[string]*audio.QualityReport
 	mu              sync.Mutex
 	path            string
 	rows            []archivedCall
@@ -58,6 +61,8 @@ func (a *callArchive) add(h callRecord, end time.Time) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	row.Quality = a.reports[h.ID]
+	delete(a.reports, h.ID)
 	row.Files = a.pending[h.ID]
 	delete(a.pending, h.ID)
 	a.rows = append([]archivedCall{row}, a.rows[:min(len(a.rows), archiveLimit-1)]...)
@@ -137,4 +142,50 @@ func (a *callArchive) register(mux *http.ServeMux) {
 		a.mu.Unlock()
 		vWriteJSON(w, 200, map[string]any{"result": result})
 	})
+}
+
+// A PCM leg may finish before or after the last call-state poll. Never
+// attach by phone number, position in history or reused modem slot.
+func (a *callArchive) saveQuality(id string, report audio.QualityReport) {
+	if a == nil || id == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := range a.rows {
+		if a.rows[i].ID == id {
+			// Snapshots returned to LuCI can still refer to the previous report.
+			if q := a.rows[i].Quality; q != nil {
+				report.Merge(*q)
+			}
+			a.rows[i].Quality = &report
+			a.persistLocked()
+			return
+		}
+	}
+	if a.reports == nil {
+		a.reports = make(map[string]*audio.QualityReport)
+	}
+	if q := a.reports[id]; q != nil {
+		report.Merge(*q)
+	} else if len(a.reports) >= 16 {
+		for k := range a.reports {
+			delete(a.reports, k)
+			break
+		}
+	}
+	a.reports[id] = &report
+}
+func (b *callBook) uniqueAudioID() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.seen) == 1 {
+		for key, v := range b.seen {
+			if !b.missAt[key].IsZero() || v.State == "held" || v.State == "waiting" {
+				return ""
+			}
+			return v.ID
+		}
+	}
+	return ""
 }

@@ -71,7 +71,7 @@ test('ACL keeps saves and network update checks out of read permission',()=>{
  assert.ok(acl.read.ubus.airsim.includes('updates_status'));
 });
 
-test('cached update offers explicit installation only when stopped; double click fenced',async()=>{
+test('cached update rejects unknown activity and fences double clicks',async()=>{
  const t=setup({running:true,service_alive:true});
  t.updates({ok:true,busy:false,cache:{previews:true,result:{status:'available',latest:'v0.1.0-r15'}},job:{phase:'idle'}});
  await t.poll();assert.equal(t.button('下载并更新').disabled,true);assert.equal(t.requests.length,0);
@@ -108,4 +108,44 @@ test('failed switch save restores last confirmed policy and waits for a fresh st
  assert.match(t.root.textContent,/当前结果未知/);
  t.updates({ok:true,policy:{automatic:false,previews:true},cache:{},busy:false});await t.poll();
  assert.equal(automatic.checked,false);assert.equal(automatic.disabled,false);assert.equal(t.requests.length,1);
+});
+
+test('same-version switch is explicit, marked local, and never auto-installed',async()=>{
+ const t=setup();
+ const latest='v0.1.0-r14';
+ const info={ok:true,current:latest.slice(1),build_source:'local',cache:{previews:true,result:{status:'available',latest}},job:{phase:'succeeded',target:latest}};
+ t.updates(info);await t.poll();
+ assert.ok(t.nodes.some(n=>n.textContent.includes('同版本 GitHub 发布包')));
+ assert.equal(t.button('下载并更新').disabled,false);
+ await t.button('下载并更新').attrs.click();
+ assert.equal(t.requests.length,0);
+ t.updates({...info,build_source:'github',cache:{previews:true,result:{status:'current',latest}}});await t.poll();
+ assert.equal(t.button('确认更新').disabled,true);
+ assert.equal(t.requests.length,0);
+});
+
+test('integrated gateway requires a confirmed idle snapshot before install; an incoming call cancels confirmation',async()=>{
+ const idle={running:true,service_alive:true,call_active:false,calls:{available:true,calls:[]},audio:{active:false},gateway:{pcm_active:false}};
+ const h=setup(idle);
+ h.updates({ok:true,cache:{previews:true,result:{status:'available',latest:'v0.1.0-r15'}}});
+ await h.poll();
+ assert.equal(h.button('下载并更新').disabled,false);
+ await h.button('下载并更新').attrs.click();
+ assert.equal(h.button('确认更新').disabled,false);
+ for(const change of [{call_active:true},{calls:{available:false}},{gateway:{pcm_active:true}},{audio:{}},{service_alive:false}]){
+  h.state({...idle,...change});await h.poll();
+  assert.equal(h.button('下载并更新').disabled,true);
+  assert.equal(h.button('确认更新').disabled,true);
+ }
+ h.state(idle);await h.poll();
+ assert.equal(h.button('确认更新').disabled,true);
+ assert.equal(h.requests.length,0);
+});
+
+test('local install never replays old manual start instructions',async()=>{
+ const h=setup();
+ h.updates({ok:true,current:'0.1.2-r55',build_source:'local',job:{phase:'succeeded',target:'v0.1.2-r50',message:'请启动服务'}});
+ await h.poll();
+ assert.ok(h.nodes.some(n=>n.textContent.includes('上次在线更新至 v0.1.2-r50')));
+ assert.ok(!h.nodes.some(n=>n.textContent.includes('请启动服务')));
 });

@@ -25,12 +25,21 @@ jobs:
 
       - name: 解析版本
         id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          fi
+          version="${GITHUB_REF_NAME#v}"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then version="$INPUT_VERSION"; fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$ ]] || exit 1
+          if [ "$GITHUB_EVENT_NAME" = push ]; then test "$version" = "$(cat VERSION)"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: 发布前回归
+        run: |
+          go test -race -mod=vendor ./...
+          go vet -mod=vendor ./...
+          node --test scripts/*.test.mjs
+          python3 scripts/release-privacy.test.py -v
 
       - name: 构建 ipk
         env:
@@ -43,7 +52,13 @@ jobs:
           sha256sum *.ipk > SHA256SUMS
           cat SHA256SUMS
 
+      - name: 签名前检查源码和发布文件
+        env:
+          DJ4G_PRIVATE_PATTERNS: ${{ secrets.DJ4G_PRIVATE_PATTERNS }}
+        run: python3 scripts/check-release-privacy.py dist/*.ipk dist/SHA256SUMS
+
       - name: 签名校验清单
+        if: github.event_name == 'push'
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |

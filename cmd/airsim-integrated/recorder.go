@@ -31,11 +31,12 @@ const (
 )
 
 type session struct {
-	callID string
-	base   string
-	connID uint64
-	up     *os.File
-	down   *os.File
+	managed bool
+	callID  string
+	base    string
+	connID  uint64
+	up      *os.File
+	down    *os.File
 }
 
 type recorder struct {
@@ -90,6 +91,9 @@ func (r *recorder) start() error {
 	if err := os.MkdirAll(recordDir, 0700); err != nil {
 		return err
 	}
+	if !spaceForRecording(recordDir) {
+		return errors.New("recording reserve reached")
+	}
 	day := time.Now().Format("2006-01-02")
 	dayDir := filepath.Join(recordDir, day)
 	if err := os.MkdirAll(dayDir, 0700); err != nil {
@@ -111,7 +115,8 @@ func (r *recorder) start() error {
 		os.Remove(base + ".uplink.raw")
 		return err
 	}
-	r.active = &session{callID: id, base: base, connID: r.pcmID, up: up, down: down}
+	recordersInUse.Add(1)
+	r.active = &session{managed: true, callID: id, base: base, connID: r.pcmID, up: up, down: down}
 	r.web.start(r.active)
 	log.Printf("recording started conn=%d", r.pcmID)
 	return nil
@@ -126,6 +131,9 @@ func (r *recorder) stop() (string, error) {
 		return path, nil
 	}
 	r.active = nil
+	if s.managed {
+		defer recordersInUse.Add(-1)
+	}
 	webErr := r.web.stop()
 	upErr, downErr := s.up.Close(), s.down.Close()
 	r.mu.Unlock()
@@ -143,6 +151,7 @@ func (r *recorder) stop() (string, error) {
 		log.Printf("recording skipped (no audio)")
 		return "", nil
 	}
+	markRecording(path)
 	recordingArchive.Load().attach(s.callID, path)
 	r.mu.Lock()
 	r.lastPath = path
@@ -152,16 +161,7 @@ func (r *recorder) stop() (string, error) {
 }
 
 func (r *recorder) write(direction string, p []byte) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.active == nil || len(p) == 0 {
-		return
-	}
-	if direction == "uplink" {
-		_, _ = r.active.up.Write(p)
-	} else {
-		_, _ = r.active.down.Write(p)
-	}
+	r.web.enqueue("", direction == "uplink", p)
 }
 
 func (r *recorder) openPCM() uint64 {

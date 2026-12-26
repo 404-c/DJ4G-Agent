@@ -223,6 +223,9 @@ func exportRecording(base string, stereo bool) (string, error) {
 	if stereo {
 		channels = 2
 	}
+	if free := recordFree(up.Name()); free >= 0 && free < reserveBytes+2*(samples*int64(channels)+p.upSamples+p.downSamples)+4096*3 {
+		return "", errors.New("insufficient free space to export recording")
+	}
 	type output struct {
 		name     string
 		samples  int64

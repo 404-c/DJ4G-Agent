@@ -108,3 +108,19 @@ test('web mic uses the selected gain once and limits hot input at every level',(
   assert.ok(frame.every(n=>n<0&&n>=-16384));
  }
 });
+
+test('playback refills adapt to bursts, shrink on stable input and reset on reconnect',()=>{
+ const f=make(48000), packet=new ArrayBuffer(320), silent=new Float32Array(960);
+ for(let n=0;n<6;n++){
+  for(let i=0;i<5;i++)f.feed(packet);
+  for(let i=0;i<8;i++)f.render(silent);
+ }
+ assert.equal(f.node.target,640);
+ assert.ok(f.node.underruns>=4);
+ for(let i=0;i<1700;i++){f.feed(packet);f.render(silent)}
+ assert.equal(f.node.target,320);
+ assert.equal(f.frames.length,0);
+ f.feed({type:'capture',enabled:false,flush:true});
+ assert.equal(f.node.w-f.node.r,0);
+ assert.equal(f.node.play,false);
+});

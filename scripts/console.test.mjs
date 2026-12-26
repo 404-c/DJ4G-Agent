@@ -269,6 +269,8 @@ test('local call history links listed masters only and clears by explicit revisi
  assert.equal(h.walk(page).filter(n=>n.tag==='summary'&&n.textContent==='查看录音').length,1);
  find('只看未接').attrs.click();
  assert.ok(find('fixture · 呼入 · 未接'));assert.ok(!find('查看录音'));
+ assert.ok(find('清空通话记录').attrs.disabled);
+ find('显示全部').attrs.click();
  const writes=()=>h.requests.filter(r=>r.method==='call_history_clear');
  await find('清空通话记录').attrs.click();assert.equal(writes().length,0);
  h.confirm(true);await find('清空通话记录').attrs.click();

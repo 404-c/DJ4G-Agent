@@ -559,14 +559,19 @@ func callStillActive(callID string) bool {
 }
 
 type cloudRecorder struct {
-	callID string
-	base   string
-	up     *os.File
-	down   *os.File
+	queue   webRecording
+	managed bool
+	callID  string
+	base    string
+	up      *os.File
+	down    *os.File
 }
 
 func newCloudRecorder(id string) *cloudRecorder {
 	dir := "/opt/airsim/recordings"
+	if !spaceForRecording(dir) {
+		return nil
+	}
 	dayDir := filepath.Join(dir, time.Now().Format("2006-01-02"))
 	_ = os.MkdirAll(dayDir, 0700)
 	name := "cloud-call-" + time.Now().Format("150405")
@@ -579,24 +584,25 @@ func newCloudRecorder(id string) *cloudRecorder {
 	if err1 != nil || err2 != nil {
 		if up != nil {
 			up.Close()
+			_ = os.Remove(up.Name())
 		}
 		if down != nil {
 			down.Close()
+			_ = os.Remove(down.Name())
 		}
 		return nil
 	}
-	return &cloudRecorder{callID: id, base: base, up: up, down: down}
+	r := &cloudRecorder{callID: id, base: base, up: up, down: down, managed: true}
+	recordersInUse.Add(1)
+	r.queue.start(&session{up: up, down: down, callID: id})
+	return r
 }
 
 func (r *cloudRecorder) write(direction string, p []byte) {
 	if r == nil {
 		return
 	}
-	if direction == "uplink" {
-		_, _ = r.up.Write(p)
-	} else {
-		_, _ = r.down.Write(p)
-	}
+	r.queue.enqueue("", direction == "uplink", p)
 }
 
 // finish 保持原始双声道主文件，分轨沿用局域网录音的增益策略。
@@ -604,9 +610,13 @@ func (r *cloudRecorder) finish(logger *log.Logger) {
 	if r == nil {
 		return
 	}
+	if r.managed {
+		defer recordersInUse.Add(-1)
+	}
+	writeErr := r.queue.stop()
 	upErr, downErr := r.up.Close(), r.down.Close()
-	if upErr != nil || downErr != nil {
-		logger.Print("recording close failed, raw tracks preserved")
+	if writeErr != nil || upErr != nil || downErr != nil {
+		logger.Print("recording write or close failed, raw tracks preserved")
 		return
 	}
 	path, err := exportRecording(r.base, true)
@@ -617,6 +627,7 @@ func (r *cloudRecorder) finish(logger *log.Logger) {
 	_ = os.Remove(r.base + ".uplink.raw")
 	_ = os.Remove(r.base + ".downlink.raw")
 	if path != "" {
+		markRecording(path)
 		recordingArchive.Load().attach(r.callID, path)
 		logger.Print("recording saved")
 	}

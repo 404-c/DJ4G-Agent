@@ -32,6 +32,7 @@ const (
 )
 
 type downlinkPacer struct {
+	base, stable     int
 	mu               sync.Mutex
 	ring             [][]byte
 	target           int
@@ -74,7 +75,8 @@ func pacerTarget() int {
 	return target
 }
 func newDownlinkPacer() *downlinkPacer {
-	return &downlinkPacer{target: pacerTarget(), ready: make(chan struct{}), sinceDrop: 10}
+	target := pacerTarget()
+	return &downlinkPacer{base: target, target: target, ready: make(chan struct{}), sinceDrop: 10}
 }
 
 func (p *downlinkPacer) depth() int {
@@ -142,6 +144,20 @@ func (p *downlinkPacer) pop() []byte {
 	defer p.mu.Unlock()
 	p.depthSum.Add(int64(len(p.ring)))
 	p.depthN.Add(1)
+	if p.base > 0 {
+		if len(p.ring) == 0 {
+			if p.missing == 0 && p.hasLast {
+				p.target = min(20, p.base+2, p.target+1)
+			}
+			p.stable = 0
+		} else {
+			p.stable++
+			if p.stable >= 500 {
+				p.target = max(p.base, p.target-1)
+				p.stable = 0
+			}
+		}
+	}
 	if len(p.ring) > 0 {
 		frame := p.ring[0]
 		p.ring[0] = nil
@@ -242,7 +258,7 @@ func (p *downlinkPacer) run(ctx context.Context, dst io.Writer, onWrite func([]b
 
 func (p *downlinkPacer) stats() map[string]any {
 	p.mu.Lock()
-	depth := len(p.ring)
+	depth, target := len(p.ring), p.target
 	p.mu.Unlock()
 	avg := 0.0
 	if n := p.depthN.Load(); n > 0 {
@@ -250,7 +266,7 @@ func (p *downlinkPacer) stats() map[string]any {
 	}
 	return map[string]any{
 		"enabled":   true,
-		"target":    p.target,
+		"target":    target,
 		"depth":     depth,
 		"depth_max": p.depthMax.Load(),
 		"depth_avg": avg,

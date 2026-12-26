@@ -20,6 +20,8 @@ class AirSIMPhonePCM extends AudioWorkletProcessor {
   this.fill=0;
   this.up=this.coefficients(Math.min(255,Math.ceil(this.ratio*7)*2+1),.43/this.ratio);
   this.down=this.coefficients(21,.46);
+  // 40 ms for a stable link, up to 80 ms only after short refills.
+  this.target=320;this.stable=0;this.fade=0;this.underruns=0;this.trims=0;
   this.queue=new Float32Array(2048);
   this.w=0;
   this.r=0;
@@ -30,9 +32,15 @@ class AirSIMPhonePCM extends AudioWorkletProcessor {
     const pcm=new DataView(data);
     for(let i=0;i<160;i++) this.queue[this.w++ & 2047]=pcm.getInt16(2*i,true)/32768;
     // Discard very late playback instead of allowing latency to grow.
-    if(this.w-this.r>1120) this.r=this.w-480;
+    if(this.w-this.r>1120) {
+     this.r=this.w-Math.max(480,this.target);
+     this.fade=64;this.origin=this.last;this.trims++;
+    }
+    if(this.play&&++this.stable>=400){
+     this.target=Math.max(320,this.target-80);this.stable=0;
+    }
    } else if(data && data.type==='capture') {
-    if(data.flush){this.r=this.w;this.play=false;this.last=0;}
+    if(data.flush){this.r=this.w=0;this.queue.fill(0);this.play=false;this.last=0;this.target=320;this.stable=0;this.fade=0;}
     this.capture=data.enabled===true;
     const db=data.gainDB;
     this.nominal=Math.pow(10,(Number.isInteger(db)&&db>=-5&&db<=10?db:defaultMicDB)/20);
@@ -80,9 +88,11 @@ class AirSIMPhonePCM extends AudioWorkletProcessor {
  }
  process(inputs,outputs) {
   const input=inputs[0][0],output=outputs[0][0];
-  if(!this.play && this.w-this.r>=320) this.play=true;
+  if(!this.play && this.w-this.r>=this.target) {
+   this.play=true;this.fade=64;this.origin=this.last;
+  }
   // A small clock correction keeps independent USB and browser clocks in step.
-  const step=8000/this.rate*(1+Math.max(-.003,Math.min(.003,(this.w-this.r-320)*.00001)));
+  const step=8000/this.rate*(1+Math.max(-.003,Math.min(.003,(this.w-this.r-this.target)*.00001)));
   for(let i=0;i<output.length;i++) {
    if(this.capture) {
     this.src[this.head++ & 511]=input?input[i]:0;
@@ -96,11 +106,15 @@ class AirSIMPhonePCM extends AudioWorkletProcessor {
      if(this.fill===160)this.sendMicFrame();
     }
    }
-   if(this.play && this.w-this.r<12)this.play=false;
+   if(this.play && this.w-this.r<12) {
+    this.play=false;this.stable=0;this.underruns++;
+    this.target=Math.min(640,this.target+80);
+   }
    if(this.play) {
     const pos=Math.floor(this.r),h=this.down[Math.floor((this.r-pos)*64)];
     let value=0;
     for(let j=0;j<h.length;j++)value+=this.queue[(pos-10+j)&2047]*h[j];
+    if(this.fade>0) {const f=this.fade--/64;value=this.origin*f+value*(1-f);}
     output[i]=this.last=value;
     this.r+=step;
    } else {this.last*=.96;output[i]=this.last;}

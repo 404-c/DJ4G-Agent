@@ -1,5 +1,7 @@
 # 构建与部署
 
+> [0.1.2-r55 本地测试说明](R55.md)。当前源码包含 r55 改动，公开下载与校验示例仍对应已发布的 r54。
+
 [r54 变更与验证范围](R54.md) · [安装发布包](INSTALL.md) · [校验清单及签名](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r54)
 
 在 r54 发布标签下运行 `make ipk` 会生成 `dist/dj4g-agent_0.1.2-r54_aarch64_cortex-a53.ipk`，同时离线编译[网页语音服务](../../cmd/airsim-webphone)和独立的 [随行号本机检查工具](../../cmd/suixinghao-check/README.md)。要复查它，请单独运行 `(cd cmd/suixinghao-check && GOPROXY=off go test -mod=vendor -race ./... && go vet -mod=vendor ./...)`。

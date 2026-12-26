@@ -76,6 +76,11 @@ func TestWebRecordingResumeAndTracks(t *testing.T) {
 
 func TestWebRecordingStopsWithoutLeak(t *testing.T) {
 	r := recordingFixture(t, "mu300-current")
+	// This test races stop against four producers without a media clock.
+	// Give the synthetic burst its full capacity. Overflow has a separate test.
+	r.web.frames = make(chan webSample, 4*300)
+	r.web.done = make(chan error, 1)
+	go saveWebFrames(r.active.up, r.active.down, r.web.frames, r.web.done)
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Go(func() {

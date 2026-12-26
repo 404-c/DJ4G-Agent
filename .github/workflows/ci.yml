@@ -24,7 +24,12 @@ jobs:
             -o /tmp/DJ4G-Agent ./cmd/airsim-integrated
 
       - name: 单元测试
-        run: go test ./cmd/airsim-integrated ./cmd/airsim-webphone ./internal/audio ./internal/gateway ./internal/gatewayd
+        run: |
+          go test -race -mod=vendor ./...
+          go vet -mod=vendor ./...
+          (cd cmd/suixinghao-check && go test -race -mod=vendor ./... && go vet -mod=vendor ./...)
+          src=$(AIRSIM_OFFLINE=1 sh scripts/prepare-agent.sh)
+          (cd "$src/module/module-agent" && go test -race -mod=vendor ./... && go vet -mod=vendor ./...)
 
       - name: 脚本语法检查
         run: |
@@ -35,11 +40,17 @@ jobs:
 
       - name: 网页通话与版本说明
         run: |
-          node --test scripts/webphone.test.mjs scripts/console.test.mjs scripts/release-docs.test.mjs
-          python3 scripts/call-volume.test.py -v
+          node --test scripts/*.test.mjs
+          for suite in call-volume device-guards luci-jq qdc507-assets preservation release-privacy; do
+            python3 "scripts/$suite.test.py" -v
+          done
+          python3 scripts/check-develop-consistency.py
 
       - name: 构建 ipk
         run: packaging/ipk/build-ipk.sh
+
+      - name: 检查源码和安装包隐私
+        run: python3 scripts/check-release-privacy.py dist/*.ipk
 
       - name: 校验 ipk 结构
         run: |

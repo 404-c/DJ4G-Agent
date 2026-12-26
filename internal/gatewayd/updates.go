@@ -142,7 +142,7 @@ func updateStatus(data string) map[string]any {
 		cache.Result["current"] = version
 		if latest, ok := cache.Result["latest"].(string); ok {
 			switch {
-			case newer(latest, version):
+			case canOffer(latest, version):
 				cache.Result["status"] = "available"
 			case newer(version, latest):
 				cache.Result["status"] = "ahead"
@@ -162,7 +162,7 @@ func updateStatus(data string) map[string]any {
 		j.Phase = "interrupted"
 		j.Message = "上次更新中断，请检查已安装版本；不会自动重试"
 	}
-	return map[string]any{"ok": true, "policy": p, "cache": cache, "job": j, "busy": busy, "current": version}
+	return map[string]any{"ok": true, "policy": p, "cache": cache, "job": j, "busy": busy, "current": version, "build_source": buildSource}
 }
 func runUpdateCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
 	c := exec.CommandContext(ctx, name, args...)
@@ -201,30 +201,47 @@ func updateServiceState(ctx context.Context, raw string) (running, idle bool) {
 		return true, false
 	}
 	var s struct {
-		CallActive bool `json:"call_active"`
+		CallActive *bool `json:"call_active"`
 		Audio      struct {
-			Active bool `json:"active"`
+			Active *bool `json:"active"`
 		} `json:"audio"`
 	}
-	if json.Unmarshal(b, &s) != nil {
+	if resp.StatusCode != 200 || json.Unmarshal(b, &s) != nil || s.CallActive == nil || s.Audio.Active == nil {
 		return true, false
 	}
-	return true, !s.CallActive && !s.Audio.Active
+	return true, !*s.CallActive && !*s.Audio.Active
 }
 
-// stopServiceForUpdate 在安装前停止集成服务；工作进程已 Setsid，停服务不会带走它。
-func stopServiceForUpdate(ctx context.Context) {
-	if running, _ := updateServiceState(ctx, serviceStatusURL); !running {
-		return
+// Recheck right before stopping. A call may have arrived during download,
+// signature verification, or backup. The second endpoint also guards SMS,
+// PCM prewarm, track export, and call slots not yet retired by the poller.
+func requireIdleForUpdate(ctx context.Context, statusURL, idleURL string) error {
+	if running, idle := updateServiceState(ctx, statusURL); !running || !idle {
+		return errors.New("电话服务忙或状态未知，未停止服务")
 	}
-	_, _ = runUpdateCommand(ctx, "/etc/init.d/DJ4G-Agent", "stop")
-	deadline := time.Now().Add(25 * time.Second)
-	for time.Now().Before(deadline) {
-		if running, _ := updateServiceState(ctx, serviceStatusURL); !running {
-			return
-		}
-		time.Sleep(300 * time.Millisecond)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, idleURL, nil)
+	if err != nil {
+		return err
 	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		return errors.New("无法确认空闲状态，更新已取消")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return errors.New("通话、录音或短信处理中，请稍后再更新")
+	}
+	return nil
+}
+
+func stopServiceForUpdate(ctx context.Context) error {
+	if err := requireIdleForUpdate(ctx, serviceStatusURL, "http://127.0.0.1:8575/maintenance/idle"); err != nil {
+		return err
+	}
+	if _, err := runUpdateCommand(ctx, "/etc/init.d/DJ4G-Agent", "stop"); err != nil {
+		return errors.New("无法停止电话服务，更新已取消")
+	}
+	return nil
 }
 
 // acquireManagementLockWait 等服务释放运行期共享锁后再拿独占锁。
@@ -428,8 +445,8 @@ func applyUpdatePackage(ctx context.Context, run func(context.Context, string, .
 }
 
 func beginUpdate(data, tag string) (map[string]any, error) {
-	if _, ok := versionParts(tag); !ok || !newer(tag, version) {
-		return nil, errors.New("仅允许安装明确的新版本，不能重复安装或降级")
+	if _, ok := versionParts(tag); !ok || !canOffer(tag, version) {
+		return nil, errors.New("仅允许升级或用同版本发布包替换本地测试构建")
 	}
 	lock, e := updateFileLock(data, "update-install.lock")
 	if e != nil {
@@ -528,7 +545,7 @@ func installUpdate(data, tag string) error {
 	e := func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		if !newer(tag, version) {
+		if !canOffer(tag, version) {
 			return errors.New("目标版本不是更新版本")
 		}
 		p, e := updatePolicyRead(data)
@@ -542,7 +559,7 @@ func installUpdate(data, tag string) error {
 		if r["latest"] != tag || r["status"] != "available" {
 			return errors.New("Release 或更新频道已变化，请重新检查更新")
 		}
-		set("downloading", "正在下载安装包；电话服务保持关闭")
+		set("downloading", "正在下载并校验安装包，安装前将再次检查通话状态")
 		name := releaseAssetName(tag)
 		base := releasePage + "/download/" + tag + "/"
 		for _, f := range []struct {
@@ -584,9 +601,12 @@ func installUpdate(data, tag string) error {
 		if be != nil {
 			return errors.New("无法备份当前版本，更新已取消：" + be.Error())
 		}
-		stopServiceForUpdate(ctx)
+		if e := stopServiceForUpdate(ctx); e != nil {
+			return e
+		}
 		guard, e := acquireManagementLockWait(ctx, data)
 		if e != nil {
+			startServiceAfterUpdate(ctx)
 			return e
 		}
 		applyErr := applyUpdatePackage(ctx, runUpdateCommand, func() error { return updatePreflight(ctx) }, set, pkg, tag)
@@ -612,7 +632,7 @@ func installUpdate(data, tag string) error {
 		set("failed", e.Error())
 		return e
 	}
-	set("succeeded", "更新成功。请刷新页面，再到设备概览启动服务。")
+	set("succeeded", "更新成功，已验证电话服务版本。请刷新页面。")
 	return nil
 }
 
@@ -738,12 +758,13 @@ func waitServiceVersion(ctx context.Context, want string, timeout time.Duration)
 			if resp, e := client.Do(req); e == nil {
 				var s struct {
 					Version string `json:"version"`
+					Source  string `json:"build_source"`
 				}
 				b, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
 				resp.Body.Close()
 				if json.Unmarshal(b, &s) == nil && s.Version != "" {
 					last = s.Version
-					if s.Version == want {
+					if s.Version == want && (want != version || buildSource != "local" || s.Source == "github") {
 						return nil
 					}
 				}

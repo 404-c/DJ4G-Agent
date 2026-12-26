@@ -14,6 +14,9 @@ func bufferedUplink() bool { return os.Getenv("AIRSIM_UPLINK_JITTER") == "1" }
 
 // 只保留当前或最近一次会话的计数，不保留音频。
 type uplinkStats struct {
+	maxQueueMS, spikes int64
+	lateBurst          int
+	stableSince        time.Time
 	directions
 	mu                                                                        sync.Mutex
 	started, previous, previousCapture                                        time.Time
@@ -75,6 +78,22 @@ func (s *uplinkStats) received(now time.Time) {
 	defer s.mu.Unlock()
 	if !s.previous.IsZero() {
 		ms := now.Sub(s.previous).Milliseconds()
+		// Grow on repeated late arrivals, before the queue actually empties.
+		// A single delayed TCP read cannot change the target.
+		if s.buffered {
+			if now.Sub(s.stableSince) > 2*time.Second {
+				s.lateBurst = 0
+			}
+			if ms >= 45 && ms < 500 {
+				s.lateBurst++
+				s.stableSince = now
+			}
+			if s.lateBurst >= 3 {
+				s.target = min(5, s.target+1)
+				s.lateBurst = 0
+			}
+
+		}
 		if ms >= 80 {
 			s.gaps++
 			s.eventLocked(now, "uplink_gap_ms", ms)
@@ -170,6 +189,7 @@ func (q *qdcPlayout) push(frame []byte) bool {
 		q.waiter = nil
 	}
 	s.peak = max(s.peak, s.depth)
+	s.maxQueueMS = max(s.maxQueueMS, int64(s.depth-1)*20)
 	if q.ready != nil && s.depth >= s.target {
 		q.readyOnce.Do(func() { close(q.ready) })
 	}

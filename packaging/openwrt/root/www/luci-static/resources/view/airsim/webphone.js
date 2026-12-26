@@ -15,7 +15,7 @@ function canTalk(s) {
 }
 function closeMedia(x) {
  if (!x || x.closed) return;
- x.closed=true;clearTimeout(x.timer);clearTimeout(x.retry);clearTimeout(x.reconnectTimer);clearInterval(x.watch);
+ x.closed=true;clearTimeout(x.muteWatch);clearTimeout(x.timer);clearTimeout(x.retry);clearTimeout(x.reconnectTimer);clearInterval(x.watch);
  if (x.ws) { x.ws.onclose=x.ws.onmessage=x.ws.onerror=null; x.ws.close(); }
  if (x.track) x.track.onended=x.track.onmute=x.track.onunmute=null;
  if (x.stream) x.stream.getTracks().forEach(function(t){t.stop();});
@@ -86,7 +86,14 @@ return baseclass.extend({
     if(!x.submitted){finish(x,'麦克风已断开，未接听或拨号。','error');return;}
     recover(x,false);
    };
-   x.track.onmute=x.track.onunmute=paint;
+   x.track.onmute=function(){
+    paint();clearTimeout(x.muteWatch);
+    x.muteWatch=setTimeout(function(){
+     if(x===active&&x.live&&!x.muted&&x.track.muted)
+      note('麦克风暂时没有输入，请检查设备或点恢复声音。','error');
+    },1500);
+   };
+   x.track.onunmute=function(){clearTimeout(x.muteWatch);if(x===active)recover(x,false);paint();};
   }
   // Keep the same WebSocket, media owner and call ID. Reopening the input
   // must never submit another call command or unmute an intentionally muted mic.
@@ -97,7 +104,7 @@ return baseclass.extend({
    try{
     if(x.ctx.state!=='running')await x.ctx.resume();
     if(x!==active||x.closed||x.muted)return;
-    if(x.track.readyState!=='live'||manual&&x.track.muted){
+    if(x.track.readyState!=='live'||manual&&x.track.muted||x.micStall){
      if(!manual)x.retries=(x.retries||0)+1;
      var stream=await navigator.mediaDevices.getUserMedia(micConfig);
      var next=stream.getAudioTracks()[0],src;
@@ -121,6 +128,21 @@ return baseclass.extend({
   group.appendChild(stop);group.appendChild(resume);
   card.appendChild(secure);card.appendChild(feedback);card.appendChild(ack);
   card.appendChild(E('details',{'class':'as-wp-options'},[E('summary',{},'通话方式'),choose]));
+  try{
+   var transfer=window.sessionStorage.getItem('airsim-redial');
+   window.sessionStorage.removeItem('airsim-redial');
+   if(transfer&&window.location.hash==='#as-overview-phone'){
+    var intent=JSON.parse(transfer);
+    if(intent.id&&Date.now()>=intent.time&&Date.now()-intent.time<45000){
+     rpc.declare({object:'airsim',method:'call_history',expect:{},reject:true})().then(function(r){
+      if(!r.ok||!Array.isArray(r.rows)||disposed||active||number.value||current().length||Date.now()-intent.time>45000)return;
+      var call=r.rows.find(function(item){return item.id===intent.id;});
+      if(!call||!/^\+?[0-9]{3,20}$/.test(call.number||''))return;
+      number.value=call.number;number.dispatchEvent(new Event('input',{bubbles:true}));number.focus();paint();
+     }).catch(function(){});
+    }
+   }
+  }catch(_){}
   if(window.location.hash==='#as-overview-phone' && window.requestAnimationFrame){
    window.requestAnimationFrame(function(){if(!disposed)card.scrollIntoView({block:'center'});});
   }
@@ -226,7 +248,7 @@ return baseclass.extend({
    secure.hidden=true;
    controlOnly.disabled=!!(active||busy||uncertain||otherBusy);
    stop.hidden=!active||active.submitted;
-   var live=!!(active&&active.live),broken=!!(live&&!active.muted&&(active.track.readyState!=='live'||active.track.muted));
+   var live=!!(active&&active.live),broken=!!(live&&!active.muted&&(active.track.readyState!=='live'||active.track.muted||active.micStall));
    resume.hidden=!(active&&active.ctx&&active.submitted&&(active.ctx.state!=='running'||broken));
    resume.disabled=!!(active&&active.recovering);
    mute.hidden=keys.hidden=!live;
@@ -332,7 +354,7 @@ return baseclass.extend({
     x.live=false;x.reconnecting=true;x.pad=false;
     x.track.enabled=false;
     x.node.port.postMessage({type:'capture',enabled:false,flush:true});
-    var delay=[400,900,1800,3200,4500,4900,4900][x.attempt++];
+    var delay=[160,440,950,2100,3800,4800,5000,5000][x.attempt++];
     if(!delay||Date.now()+delay>=x.deadline){lost();return;}
     x.label='正在恢复网页语音';x.info='只恢复本次通话，不会重新拨号或接听。';paint();
     x.reconnectTimer=setTimeout(function(){
@@ -378,6 +400,8 @@ return baseclass.extend({
     x.info='正在核对登录权限和通话状态。';paint();
     x.node.port.onmessage=function(ev){
      var wire=x.ws;
+     x.lastMicFrame=Date.now();
+     if(x.micStall){x.micStall=false;paint();}
      if(x.live&&!x.closed&&wire&&wire.readyState===1&&wire.bufferedAmount<6*320)wire.send(x.muted?new ArrayBuffer(320):ev.data);
     };
     var connect=function(resuming){
@@ -421,10 +445,16 @@ return baseclass.extend({
      else if(m.state==='ended'){finish(x,'通话已结束，麦克风已释放。','success');return;}
      else if(m.state==='active'||m.state==='dialing'||m.state==='ringing'||m.state==='alerting'){
       if(!x.id||(resuming&&m.state!=='active')){lost();return;}
-      x.reconnecting=false;clearInterval(x.watch);x.lastFrame=Date.now();
+      x.reconnecting=false;clearInterval(x.watch);x.lastMicFrame=x.lastFrame=Date.now();x.micStall=false;
       x.watch=setInterval(function(){
-       if(x===active&&x.live&&Date.now()-x.lastFrame>10000)disconnected(ws);
-      },2000);
+       if(x!==active||!x.live||x.ws!==ws)return;
+       const now=Date.now();
+       if(now-x.lastFrame>4200){disconnected(ws);return;}
+       if(!document.hidden&&!x.muted&&now-x.lastMicFrame>2600){
+        x.micStall=true;paint();
+        if(!x.recovering&&(x.autoFixes||0)<2){x.autoFixes=(x.autoFixes||0)+1;recover(x,false);}
+       }
+      },600);
       clearTimeout(x.timer);x.live=m.state==='active';
       x.track.enabled=x.live&&!x.muted;if(x.live&&x.track.readyState!=='live')recover(x,false);x.node.port.postMessage({type:'capture',enabled:x.live,gainDB:x.gainDB});
       x.label=x.live?'通话中':'等待接听';x.info=x.live?(x.muted?'声音已接入此浏览器，麦克风已静音。':'声音已接入此浏览器，麦克风已开启。'):'等待对方接听，可听到模块回铃音。';

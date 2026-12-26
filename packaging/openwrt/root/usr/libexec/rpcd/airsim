@@ -182,7 +182,7 @@ run_mode_set() {
 
 case "$1" in
 list)
-	printf '%s\n' '{"call_history":{},"call_history_clear":{"revision":""},"sms_show":{"id":""},"sms_job":{},"sms_status":{},"recordings_list":{},"recordings_delete":{"name":""},"recordings_delete_all":{},"sms_delete":{"id":""},"sms_delete_all":{"revision":""},"sms_send":{"num":"","text":""},"device_read":{"config":""},"device_write":{"config":""},"sms_list":{"page":"","query":"","peer":"","threads":true,"unread":true},"sms_read":{"id":""},"sms_privacy":{"notice":true},"pair_clients":{},"pair_remove":{"id":""},"kernel_status":{},"status":{},"selfcheck":{},"audio_catalog":{},"settings_get":{},"settings_save":{"config":""},"diagnostics":{},"updates":{"previews":true},"updates_status":{},"updates_policy":{"config":""},"update_install":{"tag":""},"pair_start":{},"pair_cancel":{},"number_refresh":{},"start":{},"stop":{},"call_action":{"action":"","number":"","call_id":"","operation_id":""},"run_mode":{},"run_mode_set":{"mode":""}}'
+	printf '%s\n' '{"call_history":{},"call_history_clear":{"revision":""},"sms_show":{"id":""},"sms_job":{},"sms_status":{},"recordings_list":{},"recordings_delete":{"name":"","revision":""},"recordings_delete_all":{"revision":""},"sms_delete":{"id":""},"sms_delete_all":{"revision":""},"sms_send":{"num":"","text":""},"device_read":{"config":""},"device_write":{"config":""},"sms_list":{"page":"","query":"","peer":"","threads":true,"unread":true},"sms_read":{"id":""},"sms_privacy":{"notice":true},"pair_clients":{},"pair_remove":{"id":""},"kernel_status":{},"status":{},"selfcheck":{},"audio_catalog":{},"settings_get":{},"settings_save":{"config":""},"diagnostics":{},"updates":{"previews":true},"updates_status":{},"updates_policy":{"config":""},"update_install":{"tag":""},"pair_start":{},"pair_cancel":{},"number_refresh":{},"start":{},"stop":{},"call_action":{"action":"","number":"","call_id":"","operation_id":""},"run_mode":{},"run_mode_set":{"mode":""}}'
 	;;
 call)
 	case "$2" in
@@ -207,35 +207,14 @@ call)
 	sms_show) sms_item_json show ;;
 	sms_job) fetch 3 "$AGENT/maintenance/sms/job" || printf '%s\n' '{"error":"状态未知"}' ;;
 	recordings_list)
-		dir=/opt/airsim/recordings
 		token=$(cat /opt/airsim/data/recordings.token 2>/dev/null)
-		if [ ! -d "$dir" ]; then printf '{"ok":true,"files":[],"total":0,"base":"http://192.168.31.1:8790","base_web":"/airsim-recordings","token":"%s"}\n' "$token"; exit 0; fi
-		find "$dir" -maxdepth 2 -name '*.wav' 2>/dev/null | while IFS= read -r f; do
-			rel=${f#$dir/}
-			size=$(stat -c %s "$f" 2>/dev/null || echo 0)
-			mt=$(stat -c %Y "$f" 2>/dev/null || echo 0)
-			printf '%s\t%s\t%s\n' "$rel" "$size" "$mt"
-		done | $JQ -R -s --arg base "http://192.168.31.1:8790" --arg base_web "/airsim-recordings" --arg token "$token" 'split("\n") | map(select(length>0) | split("\t") | {name:.[0], size:(.[1]|tonumber), mtime:(.[2]|tonumber), duration_s:((.[1]|tonumber)/32000|floor)}) | sort_by(-.mtime) | {ok:true, files:., total:(map(.size)|add // 0), base:$base, base_web:$base_web, token:$token}' 2>/dev/null \
-			|| printf '%s\n' '{"ok":true,"files":[],"total":0}'
+		data=$(fetch 8 "$AGENT/maintenance/recordings") || { printf '%s\n' '{"error":"录音服务不可用"}'; exit 0; }
+		printf '%s' "$data" | $JQ -c --arg t "$token" '.+{base:"",base_web:"/airsim-recordings",token:$t}' || printf '{}'
 		;;
-	recordings_delete)
+	recordings_delete|recordings_delete_all)
 		IFS= read -r request
-		name=$(printf '%s' "$request" | $JQ -r '.name // ""' 2>/dev/null)
-		case "$name" in
-			cloud-*.wav|call-*.wav) ;;
-			[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/cloud-*.wav) ;;
-			[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/call-*.wav) ;;
-			*) printf '%s\n' '{"error":"拒绝删除非录音文件"}'; exit 0 ;;
-		esac
-		case "$name" in *..*|*' '*) printf '%s\n' '{"error":"无效录音文件名"}'; exit 0 ;; esac
-		dir=$(dirname "$name"); file=$(basename "$name" .wav)
-		stem=${file%-local}; stem=${stem%-remote}
-		rm -f /opt/airsim/recordings/"$dir"/"$stem"*.wav 2>/dev/null
-		if [ -f "/opt/airsim/recordings/$name" ]; then printf '%s\n' '{"error":"删除失败"}'; else printf '%s\n' '{"ok":true}'; fi
-		;;
-	recordings_delete_all)
-		rm -f /opt/airsim/recordings/*.wav /opt/airsim/recordings/*/*.wav /opt/airsim/recordings/*.raw /opt/airsim/recordings/*/*.raw 2>/dev/null
-		printf '%s\n' '{"ok":true}'
+		payload=$(printf '%s' "$request" | $JQ -ce --arg op "$2" '{name:(if $op=="recordings_delete" then .name else "" end),revision:.revision,all:($op=="recordings_delete_all")}') || { printf '{}'; exit 0; }
+		postjson 10 "$payload" "$AGENT/maintenance/recordings/delete" || printf '%s\n' '{"error":"结果未知，请刷新核对"}'
 		;;
 	sms_delete) sms_item_json delete ;;
 	sms_delete_all)
@@ -394,7 +373,8 @@ call)
 	updates)
 		IFS= read -r request
 		[ -n "$request" ] || request='{"previews":true}'
-		postjson 15 "$request" "$ADMIN/updates/check" || printf '%s\n' '{"ok":false,"error":"检查更新失败"}'
+		payload=$(printf '%s' "$request" | $JQ -ce 'select((.previews|type)=="boolean") | {previews}') || { printf '%s\n' '{"error":"检查更新请求格式无效"}'; exit 0; }
+		postjson 15 "$payload" "$ADMIN/updates/check" || printf '%s\n' '{"ok":false,"error":"检查更新失败"}'
 		;;
 	updates_policy)
 		IFS= read -r request

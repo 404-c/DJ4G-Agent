@@ -12,6 +12,8 @@ type meterPoint struct {
 	peak int
 }
 type meter struct {
+	quietSince        time.Time
+	longQuiet         int64
 	recent            [128]meterPoint
 	frames, fullScale int64
 	max               int
@@ -30,6 +32,7 @@ func pcmLevel(frame []byte) captureLevels {
 	return l
 }
 func (m *meter) add(now time.Time, l captureLevels) {
+	m.quiet(now, l.peak)
 	m.recent[m.frames%128] = meterPoint{now, l.peak}
 	m.frames++
 	m.fullScale += l.fullScale
@@ -78,6 +81,7 @@ func (s *uplinkStats) directionsLocked(now time.Time) map[string]any {
 	raw, capAge := s.capture.report(now)
 	sent, sendAge := s.transmit.report(now)
 	return map[string]any{
+		"up_quiet_ms": s.input.quietMS(now), "down_quiet_ms": s.capture.quietMS(now), "repaired_impulses": s.spikes, "max_queue_ms": s.maxQueueMS,
 		"running": s.finished.IsZero(), "elapsed_ms": max(0, now.Sub(s.started).Milliseconds()),
 		"received_frames": s.input.frames, "sent_downlink_frames": s.transmit.frames,
 		"receive_age_ms": rx, "write_age_ms": write, "capture_age_ms": capAge, "send_age_ms": sendAge,

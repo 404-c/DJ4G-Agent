@@ -15,17 +15,34 @@ def fixture(source):
     assert source.count('. /usr/share/libubox/jshn.sh') == 1
     stub = source.replace('. /usr/share/libubox/jshn.sh', '''
 curl() { cat; }
-wget() { for arg do last=$arg; done; printf '%s' "$last"; }
+wget() {
+    for arg do
+        case "$arg" in --post-data=?*) body=${arg#--post-data=} ;; esac
+        last=$arg
+    done
+    if [ "${body:-}" != '{}' ] && [ -n "${body:-}" ]; then printf '%s' "$body"
+    else printf '%s' "$last"; fi
+}
 ''')
     return stub.replace('JQ=/usr/bin/jq', 'JQ=jq').replace('http://127.0.0.1:', 'fixture://loopback:')
 
 
 class MinimalJQ(unittest.TestCase):
     def request(self, method, body):
-        self.assertIn(method, ('call_action', 'call_history_clear'))
+        self.assertIn(method, ('call_action', 'call_history_clear', 'updates', 'recordings_delete', 'recordings_delete_all'))
         return subprocess.run(['sh', '-c', fixture(RPC.read_text()), 'rpc', 'call', method],
                               input=body + '\n', text=True, capture_output=True,
                               check=True, timeout=4).stdout.strip()
+
+    def test_update_and_recording_fields(self):
+        for choice in (True,False):
+            got = self.request('updates', json.dumps(dict(previews=choice, ubus_rpc_session='fixture')))
+            self.assertEqual(json.loads(got), {'previews':choice})
+        for all_groups in (True,False):
+            item = 'call-120001.wav'
+            got = self.request('recordings_delete_all' if all_groups else 'recordings_delete',
+                               json.dumps(dict(revision=VALID, name=item, ubus_rpc_session='fixture')))
+            self.assertEqual(json.loads(got), dict(revision=VALID, name='' if all_groups else item, all=all_groups))
 
     def test_no_optional_regex_calls(self):
         self.assertNotRegex(RPC.read_text(), re.compile(r'\b(?:test|match|capture|gsub|sub|scan|splits)\s*\('))

@@ -20,6 +20,12 @@ func qualityHints(s, cloud map[string]any) []string {
 	}
 	stalled := func(m map[string]any, key string) bool { age := count(m, key); return age < 0 || age >= 2000 }
 	if s["running"] == true {
+		if count(s, "up_quiet_ms") >= 4000 && count(s, "capture_peak") > 100 {
+			hints = append(hints, "up_quiet")
+		}
+		if count(s, "down_quiet_ms") >= 4000 && count(s, "input_peak") > 100 {
+			hints = append(hints, "down_quiet")
+		}
 		switch {
 		case stalled(cloud, "age_ms"):
 			hints = append(hints, "cloud_input")

@@ -3,7 +3,9 @@ package main
 import (
 	"io"
 	"log"
+	"os"
 	"sync"
+	"syscall"
 
 	"airsim.local/dj4g/internal/audio"
 )
@@ -20,6 +22,7 @@ type webRecording struct {
 
 type webSample struct {
 	uplink bool
+	size   int
 	data   [audio.FrameBytes]byte
 }
 
@@ -35,9 +38,19 @@ func (w *webRecording) push(id string, uplink bool, frame []byte) {
 	if id == "" || len(frame) != audio.FrameBytes {
 		return
 	}
+	w.enqueue(id, uplink, frame)
+}
+
+// LAN and relay already own their sessions. Web calls additionally supply a
+// checked identity. TCP reads may be fragmented or span several PCM packets.
+func (w *webRecording) enqueue(id string, uplink bool, data []byte) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.active == nil || w.active.callID != id {
+	if w.active == nil || (id != "" && w.active.callID != id) {
+		return
+	}
+	if w.dropped > 0 {
+		w.dropped++
 		return
 	}
 	if w.frames == nil {
@@ -45,19 +58,33 @@ func (w *webRecording) push(id string, uplink bool, frame []byte) {
 		w.done = make(chan error, 1)
 		go saveWebFrames(w.active.up, w.active.down, w.frames, w.done)
 	}
-	var f webSample
-	f.uplink = uplink
-	copy(f.data[:], frame)
-	select {
-	case w.frames <- f:
-	default:
-		w.dropped++
+	for len(data) > 0 {
+		var f webSample
+		f.uplink = uplink
+		f.size = copy(f.data[:], data)
+		data = data[f.size:]
+		select {
+		case w.frames <- f:
+		default:
+			w.dropped++
+			// Stop accepting after partial loss; never splice raw bytes out of phase.
+			return
+		}
 	}
 }
 
 func saveWebFrames(up, down io.Writer, frames <-chan webSample, done chan<- error) {
 	var err error
+	file, _ := up.(*os.File)
+	var written, nextCheck int64
 	for f := range frames {
+		// Check on the disk worker, including room for exporting both tracks.
+		if err == nil && file != nil && written >= nextCheck {
+			if free := recordFree(file.Name()); free >= 0 && free < reserveBytes+written*3+(1<<20) {
+				err = syscall.ENOSPC
+			}
+			nextCheck = written + (128 << 10)
+		}
 		if err != nil {
 			continue
 		}
@@ -66,8 +93,9 @@ func saveWebFrames(up, down io.Writer, frames <-chan webSample, done chan<- erro
 			dst = up
 		}
 		var n int
-		n, err = dst.Write(f.data[:])
-		if err == nil && n != len(f.data) {
+		n, err = dst.Write(f.data[:f.size])
+		written += int64(n)
+		if err == nil && n != f.size {
 			err = io.ErrShortWrite
 		}
 	}
@@ -86,7 +114,11 @@ func (w *webRecording) stop() error {
 	}
 	close(frames)
 	if dropped > 0 {
-		log.Printf("web recording storage lag: skipped %d frames", dropped)
+		log.Printf("recording storage lag: dropped %d chunks", dropped)
 	}
-	return <-done
+	err := <-done
+	if err == nil && dropped > 0 {
+		return io.ErrShortWrite
+	}
+	return err
 }

@@ -55,6 +55,8 @@ return baseclass.extend({
   var relay = E('p', {'class':'as-copy'}), runtime = E('p', {'class':'as-caption'});
   var updateResult = E('p', {'role':'status','aria-live':'polite','class':'as-copy'}, '正在读取自动检查结果…');
   var updateInfo = data[2] || {}, updateKnown = !!updateInfo.ok, latest = '', confirmedTag = '';
+  function sameBuild(tag) { return (updateInfo.build_source || config.build_source) === 'local' && tag === 'v'+(updateInfo.current || config.version); }
+  var installed = E('p',{},'当前安装：'+config.version);
   var jobResult = E('p', {'role':'status','aria-live':'polite','class':'as-copy'});
   var automatic = E('input', {type:'checkbox',id:'as-auto-update'});
   automatic.checked = updateInfo.policy ? !!updateInfo.policy.automatic : true;
@@ -63,6 +65,12 @@ return baseclass.extend({
   if (updateInfo.policy) previews.checked = !!updateInfo.policy.previews;
   function message(text, error) { feedback.textContent = text; feedback.className = 'as-management-feedback' + (error ? ' is-error' : ''); }
   function editable(){ return state.service_alive === false && state.running === false; }
+  // The integrated update HTTP service runs inside the gateway.
+  function canInstall(s) {
+   return editable() || (s.running===true && s.service_alive===true && s.call_active===false &&
+    s.calls && s.calls.available===true && Array.isArray(s.calls.calls) && !s.calls.calls.length &&
+    s.audio && s.audio.active===false && s.gateway && s.gateway.pcm_active===false);
+  }
   function refresh(s) {
    state = s;
    relay.textContent = relayDescription(s);
@@ -70,7 +78,8 @@ return baseclass.extend({
    buttons.save.disabled = pending || !!updateInfo.busy || !editable();
    buttons.diagnostics.disabled = pending;
    buttons.updates.disabled = pending;
-   buttons.install.disabled = pending || !updateKnown || !!updateInfo.busy || !editable() || !latest;
+   buttons.install.disabled = pending || !updateKnown || !!updateInfo.busy || !canInstall(s) || !latest;
+   if (buttons.install.disabled && !pending && confirmation) { confirmation.hidden=true; confirmedTag=''; }
    buttons.confirm.disabled = buttons.install.disabled || confirmedTag !== latest;
    automatic.disabled = previews.disabled = pending || !!updateInfo.busy || !updateKnown;
    // Never replace editable fields during polling: an unfinished draft is local.
@@ -128,6 +137,7 @@ return baseclass.extend({
    var valid = /^v\d+\.\d+\.\d+-r\d+$/.test(result.latest || '');
    latest = result.status === 'available' && valid ? result.latest : '';
    var messages = {available:'发现新版本',current:'当前已是此频道最新版本',ahead:'当前构建领先于公开 Release',unknown_version:'当前开发版本无法自动比较',no_release:'此频道暂时没有可安装的发布版本'};
+   if (sameBuild(latest)) messages.available = '本地测试版可切换到同版本 GitHub 发布包';
    updateResult.textContent = (messages[result.status] || '版本状态未知') + (valid ? ' · '+result.latest : '') + (result.prerelease ? '（开发预览）' : '') + (result.checked_at ? ' · 检查于 '+new Date(result.checked_at).toLocaleString() : '');
    updateLink.href = valid ? releasesURL+'/tag/'+result.latest : releasesURL;
   }
@@ -135,13 +145,20 @@ return baseclass.extend({
    updateKnown = !!info.ok; updateInfo = info;
    updateLink.href = releasesURL;
    if (!updateKnown) { latest = ''; jobResult.textContent = '更新状态暂不可用，等待重新连接；不会自动重试安装。'; return; }
+   var source = updateInfo.build_source || config.build_source;
+   installed.textContent = '当前安装：'+(info.current || config.version)+(source==='local'?' · 本地测试构建':source==='github'?' · GitHub 发布构建':'');
    if(info.policy){automatic.checked=!!info.policy.automatic;previews.checked=!!info.policy.previews;}
    var cache = info.cache || {};
    if (cache.previews === !!previews.checked && cache.result) showRelease(cache.result);
    else { latest = ''; updateResult.textContent = cache.error || '尚无当前频道的检查结果，可点击检查更新。'; }
    var job = info.job || {};
-   jobResult.textContent = job.message || '';
-   if (job.phase === 'succeeded' && job.target === latest) latest = '';
+   if (job.phase === 'succeeded') {
+    var currentTag = 'v'+(info.current || config.version);
+    jobResult.textContent = job.target===currentTag && source!=='local'
+     ? '更新成功，已读取当前运行版本。'
+     : /^v\d+\.\d+\.\d+-r\d+$/.test(job.target || '') ? '上次在线更新至 '+job.target+'，当前版本见上方。' : '';
+   } else jobResult.textContent = job.message || '';
+   if (job.phase === 'succeeded' && job.target === latest && !sameBuild(latest)) latest = '';
   }
   async function savePolicy() {
    if (pending) return;
@@ -163,7 +180,7 @@ return baseclass.extend({
   buttons.install = E('button',{type:'button','class':'as-button as-primary',click:function(){
    if (buttons.install.disabled) return;
    confirmedTag = latest;
-   confirmationText.textContent = '将更新到 '+confirmedTag+'。保留设置与配对资料；更新期间请勿断电，完成后需手动启动电话服务。';
+   confirmationText.textContent = (sameBuild(confirmedTag)?'将用同版本 GitHub 发布包替换本地测试构建 ':'将更新到 ')+confirmedTag+'。保留设置与配对资料，更新期间请勿断电，完成后将检查电话服务。';
    confirmation.hidden = false; refresh(state);
   }},'下载并更新');
   buttons.confirm = E('button',{type:'button','class':'as-button as-primary',click:async function(){
@@ -217,10 +234,10 @@ return baseclass.extend({
   ],E('span',{'class':'as-version'},'v'+config.version));
   if(section==='maintenance')return {
    update:ui.card('插件更新',[
-    E('p',{},'当前安装：'+config.version),
+    installed,
     appearance.switchField('自动检查更新（每 6 小时）',automatic),
     appearance.switchField('包含开发预览版',previews),
-    E('p',{'class':'as-caption'},'检查 404-c/DJ4G-Agent 的 Release；安装会先停止电话服务，确认无通话/音频后进行，校验 SHA-256、版本与架构后自动拉起服务。'),
+    E('p',{'class':'as-caption'},'检查 404-c/DJ4G-Agent 的 Release；下载后校验签名与 SHA-256，确认空闲后短暂重启电话服务。期间可能漏接来电。'),
     buttons.updates,updateResult,buttons.install,confirmation,jobResult,updateLink
    ]),
    diagnostics:ui.card('诊断导出',[E('p',{'class':'as-caption'},'仅导出脱敏状态，不含号码、短信、密钥或音频。'),buttons.diagnostics,feedback]),
