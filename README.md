@@ -1,18 +1,16 @@
 # DJ4G-Agent
 
-> [0.1.2-r55 本地测试说明](docs/dj4g-agent/R55.md)。当前源码包含 r55 改动，公开下载与校验示例仍对应已发布的 r54。
-
 把大疆 4G 模块（DJI Cellular，QDC507）接到 OpenWrt 路由器上，用 iPhone 的 **AirSIM** 接打电话、收发模块 SIM 卡的短信。路由器负责控制模组、传输语音和保存记录，也能在 LuCI **设备概览** 直接接打电话，在 **短信与录音** 收发短信和管理录音。
 
-[下载 r54](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r54) · [安装与配对](docs/dj4g-agent/INSTALL.md) · [离线构建](docs/dj4g-agent/BUILD.md) · [常见问题](docs/dj4g-agent/TROUBLESHOOTING.md) · [来源与许可](FORK-NOTICE.md)
+[下载 r55](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r55) · [安装与配对](docs/dj4g-agent/INSTALL.md) · [离线构建](docs/dj4g-agent/BUILD.md) · [常见问题](docs/dj4g-agent/TROUBLESHOOTING.md) · [来源与许可](FORK-NOTICE.md)
 
 > 这是基于 [AirSIM](https://github.com/kai-wu-cortex/AirSIM) 和 AirSIM for MU300 的非官方个人维护版，按 [PolyForm Noncommercial 1.0.0](LICENSE) 提供源码。这里发布路由器端的 IPK。手机端请查看 [AirSIM 客户端发布页](https://github.com/kai-wu-cortex/AirSIM/releases)。
 
 ## 当前版本与上游状态
 
-**[v0.1.2-r54](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r54) · 2026-12-26**　网页通话断线后可恢复同一通语音，无需重拨。开启录音后，可从通话记录播放对应录音。设备概览新增未接来电与双向声音诊断，短信页支持搜索、回复和通知隐私设置。[查看 r54 变更与验证范围](docs/dj4g-agent/R54.md)
+**[v0.1.2-r55](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r55) · 2026-12-27**　网关会根据音频包到达情况调整缓冲。通话结束后，可在「短信与录音」筛选音频异常、查看间断统计，并在同一进度切换双方、我方和对方录音。[查看 r55 变更与验证范围](docs/dj4g-agent/R55.md)
 
-**升级提示**　请在空闲时更新完整 IPK。旧配对沿用原短信通知格式，如需隐藏发件人和正文，请在「短信与录音 → 短信通知与隐私」选择「改为仅提醒」。回退前先关闭云端短信推送。
+**升级提示**　请在空闲时更新完整 IPK。自动清理仅限带管理标记的新录音，升级前的录音保留。[了解保留期限与空间上限](docs/dj4g-agent/R55.md#存储策略)。旧配对沿用原短信通知格式，如需隐藏发件人和正文，请在「短信与录音 → 短信通知与隐私」选择「改为仅提醒」。回退前先关闭云端短信推送。
 
 **网页通话可选**　使用已有的 LuCI HTTPS 地址，按[网页语音配置](docs/dj4g-agent/R51.md#可选配置)启用后再允许浏览器使用麦克风。默认不开放新端口。只用手机时无需配置网页服务。
 
@@ -20,7 +18,7 @@
 | --- | --- | --- |
 | DJ4G-Agent | 本仓库包含集成版源码、依赖、LuCI 和打包脚本 | 已安装的网关可继续运行。LuCI 从本仓库检查更新，在线更新时会校验签名和文件摘要 |
 | [AirSIM](https://github.com/kai-wu-cortex/AirSIM) | 主仓库仍可公开访问，本项目以 [v0.9.12](https://github.com/kai-wu-cortex/AirSIM/releases/tag/v0.9.12) 为代码基线 | 支持 iOS 0.9.11 起的直连配对回执。此前真机验证使用 iOS 客户端 0.9.8（build 200），新版完整通话流程仍需实测 |
-| AirSIM for MU300 | `kai-wu-cortex/airsim-mu300` 原地址公开访问返回 404，原因未确认 | r54 的安装和常规构建均无需访问该地址。依赖旧地址的下载脚本可能失败，历史版本可查[来源记录](FORK-NOTICE.md) |
+| AirSIM for MU300 | `kai-wu-cortex/airsim-mu300` 原地址公开访问返回 404，原因未确认 | r55 的安装和常规构建均无需访问该地址。依赖旧地址的下载脚本可能失败，历史版本可查[来源记录](FORK-NOTICE.md) |
 
 **现有用户无需因上游地址变化而重装或降级。** 建议保留可用的 IPK、校验清单和签名，另行加密备份配对数据、配置和证书。不要把备份上传到公开仓库或 Issue。
 
@@ -32,23 +30,25 @@
 
 ## 安装 IPK
 
-以下命令适用于**首次安装 r54**。先在路由器上运行 `opkg print-architecture`，确认架构匹配、[依赖](docs/dj4g-agent/INSTALL.md#0-安装前检查)可用且模组空闲。安装会重启服务。已安装旧版或正在用随行号时，请先看[升级、回退与双模式说明](docs/dj4g-agent/INSTALL.md)。
+以下命令适用于**首次安装 r55**。先在路由器上运行 `opkg print-architecture`，确认架构匹配、[依赖](docs/dj4g-agent/INSTALL.md#0-安装前检查)可用且模组空闲。安装会重启服务。已安装旧版或正在用随行号时，请先看[升级、回退与双模式说明](docs/dj4g-agent/INSTALL.md)。
 
 ```sh
 (
   set -e
   workdir=$(mktemp -d /tmp/dj4g.XXXXXX)
   cd "$workdir"
-  pkg=dj4g-agent_0.1.2-r54_aarch64_cortex-a53.ipk
-  base=https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r54
+  pkg=dj4g-agent_0.1.2-r55_aarch64_cortex-a53.ipk
+  base=https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r55
   wget -O "$pkg" "$base/$pkg"
-  echo "4feaf6e136dab7dc3662dca51188d76c5a21b421eb769bd9a528e80ee53256e0  $pkg" | sha256sum -c -
+  wget -O SHA256SUMS "$base/SHA256SUMS"
+  actual=$(sha256sum "$pkg")
+  grep -Fqx "$actual" SHA256SUMS
   opkg install "$workdir/$pkg"
   /etc/init.d/DJ4G-Agent status
 )
 ```
 
-以上 SHA-256 已与 [r54 签名清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r54/SHA256SUMS)核对，仅适用于此发布包。已安装用户推荐用 LuCI 更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
+该命令比对 r55 文件和发布清单。已安装用户推荐用 LuCI 更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
 
 ### 配对与验收
 
@@ -71,7 +71,7 @@
 
 ## 从源码离线构建
 
-准备好 [r54 完整源码](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r54)、Go 1.26.3 或更高版本及[构建工具](docs/dj4g-agent/BUILD.md)，在源码根目录执行以下命令。
+准备好 [r55 完整源码](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r55)、Go 1.26.3 或更高版本及[构建工具](docs/dj4g-agent/BUILD.md)，在源码根目录执行以下命令。
 
 ```sh
 GOTOOLCHAIN=local GOPROXY=off make test
