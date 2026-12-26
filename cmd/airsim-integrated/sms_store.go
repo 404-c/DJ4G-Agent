@@ -27,6 +27,8 @@ type pendingSMS struct {
 	Parts            map[int]string
 	Receipts         map[int]string
 	Done             bool
+	Slots            slotStates `json:",omitempty"`
+	Backfill         bool       `json:",omitempty"`
 }
 
 func newSMSStore(path string) *store {
@@ -153,7 +155,7 @@ func smsDigest(values ...any) string {
 	return fmt.Sprintf("%x", sha256.Sum256(b))
 }
 
-func (s *store) commitLocked(key, sender, text string, ts time.Time, owner string, received time.Time) (*smsMessage, error) {
+func (s *store) commitLocked(key, sender, text string, ts time.Time, owner string, received time.Time, scanned bool, slots slotStates) (*smsMessage, error) {
 	if _, present := s.msgs[key]; present {
 		return nil, nil
 	}
@@ -168,7 +170,14 @@ func (s *store) commitLocked(key, sender, text string, ts time.Time, owner strin
 	m := &smsMessage{ID: s.next, key: key, Sender: sender, Peer: normPeer(sender), Content: text, Type: 1, Timestamp: stamp}
 	m.Unread = true
 	m.Delivery = "dj4g-" + rand.Text()
-	m.Push = s.newNotification(owner, received)
+	arrival, old := arrivalTime(scanned, ts, received)
+	m.Slots = slots
+	m.Received = arrival.UnixMilli()
+	if old {
+		m.Push = &smsJob{State: "history", Received: m.Received}
+	} else {
+		m.Push = s.newNotification(owner, received)
+	}
 	s.msgs[key] = m
 	if err := savePrivateJSON(s.path, s.msgs); err != nil {
 		if errors.Is(err, errSMSCommitUncertain) {
@@ -213,33 +222,35 @@ func (s *store) finishLocked(key string, g *pendingSMS) (*smsMessage, error) {
 	}
 	scope, _, _ := strings.Cut(key, ":")
 	id := "r50:" + smsDigest(scope, g.Receipts)
-	m, err := s.commitLocked(id, g.Sender, b.String(), g.Timestamp, g.Owner, g.First)
+	m, err := s.commitLocked(id, g.Sender, b.String(), g.Timestamp, g.Owner, g.First, g.Backfill, g.Slots)
 	if err != nil {
 		return nil, err
 	}
 	done := *g
 	done.Done = true
 	done.Parts = nil
+	done.Slots = nil
 	done.Sender = ""
 	// Delivery is already durable. If writing this receipt fails, do not release
 	// the module slot. Recovery retries idempotently using the same message key.
 	return m, s.writePendingLocked(key, &done)
 }
 
-func (s *store) receive(owner, sender, text string, ts time.Time, c concatInfo, now time.Time) (*smsMessage, error) {
+func (s *store) receiveFrom(owner, sender, text string, ts time.Time, c concatInfo, now time.Time, scanned bool) (*smsMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failed || owner == "" || sender == "" || ts.IsZero() {
 		return nil, errors.New("SMS storage or SIM unavailable")
 	}
 	if !c.IsConcat {
-		return s.commitLocked("r50:"+smsDigest(owner, sender, ts.Unix(), text), sender, text, ts, owner, now)
+		key := partKey(owner, sender, text, ts, c)
+		return s.commitLocked(key, sender, text, ts, owner, now, scanned, slotStates{key: "unknown"})
 	}
 	if c.Total < 2 || c.Total > 255 || c.Seq < 1 || c.Seq > c.Total || (c.Bits != 8 && c.Bits != 16) {
 		return nil, errors.New("invalid SMS sequence")
 	}
 	scope := smsDigest(owner, sender, c.Ref, c.Bits, c.Total)
-	receipt := smsDigest(scope, c.Seq, ts.Unix(), text)
+	receipt := partKey(owner, sender, text, ts, c)
 	var pending *pendingSMS
 	var key string
 	for k, g := range s.pending {
@@ -266,13 +277,23 @@ func (s *store) receive(owner, sender, text string, ts time.Time, c concatInfo, 
 			return nil, errors.New("sms journal full")
 		}
 		key = scope + ":" + receipt
-		pending = &pendingSMS{Owner: owner, Sender: sender, First: now, Timestamp: ts, Total: c.Total, Parts: map[int]string{}, Receipts: map[int]string{}}
+		pending = &pendingSMS{Backfill: scanned, Owner: owner, Sender: sender, First: now, Timestamp: ts, Total: c.Total, Parts: map[int]string{}, Receipts: map[int]string{}}
 	}
 	g := *pending
 	g.Parts = maps.Clone(pending.Parts)
 	g.Receipts = maps.Clone(pending.Receipts)
 	g.Parts[c.Seq] = text
 	g.Receipts[c.Seq] = receipt
+	g.Backfill = g.Backfill && scanned
+	g.Slots = maps.Clone(pending.Slots)
+	if g.Slots == nil {
+		g.Slots = slotStates{}
+	}
+	for _, key := range g.Receipts {
+		if _, ok := g.Slots[key]; !ok {
+			g.Slots[key] = "unknown"
+		}
+	}
 	if ts.Before(g.Timestamp) {
 		g.Timestamp = ts
 	}

@@ -31,7 +31,77 @@ function groupCalls(list) {
 
 var TABLE_CSS = '.as-root[data-page="messages"] table.as-table th{text-align:center!important}' + '.as-root[data-page="messages"] table.as-table .as-button{white-space:nowrap!important;padding-left:10px!important;padding-right:10px!important}' + '.as-root[data-page="messages"] table.as-table{table-layout:fixed!important;width:auto!important}\n.as-root[data-page="messages"] table.as-table th,.as-root[data-page="messages"] table.as-table td{padding:10px 5px!important;white-space:nowrap;text-align:left!important}\n.as-root[data-page="messages"] table.as-table th:nth-child(1),.as-root[data-page="messages"] table.as-table td:nth-child(1){width:32px!important}\n.as-root[data-page="messages"] table.as-table th:nth-child(2),.as-root[data-page="messages"] table.as-table td:nth-child(2){width:146px!important}\n.as-root[data-page="messages"] table.as-table th:nth-child(3),.as-root[data-page="messages"] table.as-table td:nth-child(3){width:52px!important}\n.as-root[data-page="messages"] table.as-table th:nth-child(4),.as-root[data-page="messages"] table.as-table td:nth-child(4){width:104px!important}\n.as-root[data-page="messages"] table.as-table th:nth-child(5),.as-root[data-page="messages"] table.as-table td:nth-child(5){width:66px!important}\n.as-root[data-page="messages"] table.as-table th:nth-child(6),.as-root[data-page="messages"] table.as-table td:nth-child(6){width:300px!important}\n.as-root[data-page="messages"] table.as-table td:nth-child(6) audio{min-width:250px!important;height:30px}\n.as-root[data-page="messages"] table.as-table th:nth-child(7),.as-root[data-page="messages"] table.as-table td:nth-child(7),\n.as-root[data-page="messages"] table.as-table th:nth-child(8),.as-root[data-page="messages"] table.as-table td:nth-child(8){width:60px!important;text-align:center!important;display:table-cell!important}\n';
 
-function recordingsCard() {
+var listHistory = rpc.declare({ object:'airsim', method:'call_history', expect:{}, reject:true, nobatch:true });
+var clearHistory = rpc.declare({ object:'airsim', method:'call_history_clear', params:['revision'], expect:{}, reject:true, nobatch:true });
+
+function historyCard() {
+	var body=E('div'), hint=E('p',{'class':'as-caption','aria-live':'polite'}), page=1, per=8;
+	var data=null, busy=false, missed=false, masters=new Set(), urlFor, reloadFiles;
+	function button(label, click, disabled) {
+		return E('button',{type:'button','class':'as-button as-secondary',disabled:disabled?'disabled':null,click:click},label);
+	}
+	function paint() {
+		var all=data?data.rows:[], rows=missed?all.filter(function(r){return r.missed;}):all;
+		var pages=Math.max(1,Math.ceil(rows.length/per));
+		page=Math.min(page,pages);
+		body.replaceChildren(E('div',{'class':'as-buttons'},[
+			button('刷新记录',function(){load(true);},busy),
+			button(missed?'显示全部':'只看未接',function(){missed=!missed;page=1;paint();},busy),
+			button('清空通话记录',clear,busy||!all.length||!data.revision)
+		]));
+		if(!data)return;
+		if(data.unsaved)body.appendChild(E('p',{'class':'as-caption'},'本机记录存储异常，列表可能不完整。请检查设备存储。'));
+		if(!rows.length)body.appendChild(E('p',{'class':'as-caption'},missed?'暂无未接来电。':'暂无通话记录。'));
+		rows.slice((page-1)*per,page*per).forEach(function(r){
+			var dir=r.direction==='incoming'?'呼入':'呼出';
+			var state=r.missed?'未接':r.connected?fmtDur(r.duration_sec):'未接通';
+			var row=E('div',{style:'border-top:1px solid var(--as-border, #8884);padding:10px 0;overflow-wrap:anywhere'},[
+				E('strong',{},(r.number||'未知号码')+' · '+dir+' · '+state),
+				E('div',{'class':'as-caption'},fmtTime(Date.parse(r.started_at)/1000))]);
+			var links=(r.recordings||[]).filter(function(n){return masters.has(n);});
+			if(links.length) {
+				var player=E('details',{},[E('summary',{},'查看录音'+(links.length>1?' · '+links.length+' 段':''))]);
+				player.addEventListener('toggle',function(){
+					if(!player.open){player.querySelectorAll('audio').forEach(function(el){el.pause();});return;}
+					if(player.querySelector('audio'))return;
+					links.forEach(function(n){player.appendChild(E('audio',{controls:'controls',preload:'none',style:'max-width:100%',src:urlFor(n)}));});
+				});
+				row.appendChild(player);
+			}
+			body.appendChild(row);
+		});
+		if(pages>1)body.appendChild(E('div',{'class':'as-buttons'},[
+			button('上一页',function(){page--;paint();},page<=1||busy),E('span',{},page+' / '+pages),
+			button('下一页',function(){page++;paint();},page>=pages||busy)]));
+	}
+	async function load(refresh,notice) {
+		if(busy)return;
+		busy=true;paint();
+		try{
+			if(refresh&&reloadFiles)await reloadFiles();
+			var r=await listHistory();
+			if(!r.ok||!Array.isArray(r.rows))throw Error();
+			data=r;hint.textContent=notice||'仅保留本机最近 200 条，清空不影响录音和手机记录。';
+		}catch(e){data=null;hint.textContent='通话记录读取失败，请刷新重试。';}
+		finally{busy=false;paint();}
+	}
+	async function clear() {
+		if(busy||!data||!data.revision||!window.confirm('清空本机全部 '+data.rows.length+' 条通话记录和概览未接列表？录音和手机记录将保留。'))return;
+		busy=true;paint();
+		var note='清空结果未知，请核对列表。';
+		try {
+			var r=await clearHistory(data.revision);
+			note=({cleared:'已清空本机通话记录。',stale:'记录已变化，未清空。请重新核对。',storage:'存储异常，请核对记录。'})[r.result]||note;
+		}catch(e){}
+		finally{busy=false;await load(false,note);}
+	}
+	load(false);
+	return {card:ui.card('通话记录',[body,hint]), update:function(files,url,reload){
+		masters=new Set(files.map(function(f){return f.name;}));urlFor=url;reloadFiles=reload;paint();
+	}};
+}
+
+function recordingsCard(history) {
 	var files = [], calls = [], selected = {}, body = E('div'), hint = E('p', { 'class': 'as-caption' }, ''), filter = '';
 	var base = '', webBase = '', token = '', page = 1, PER = 20;
 	function recBase() { return (window.location.protocol === 'https:' && (webBase || '/airsim-recordings')) || base; }
@@ -80,7 +150,7 @@ function recordingsCard() {
 						var tracks = [['合并', '.wav'], ['本机', '-local.wav'], ['远端', '-remote.wav']];
 						var idx = 0;
 						var btn = E('button', { type: 'button', 'class': 'as-button as-secondary', style: 'padding:4px 12px;white-space:nowrap' }, '音轨：合并');
-						var audio = E('audio', { controls: 'controls', preload: 'auto', src: urlFor(merged), style: 'height:34px;width:auto;flex:1 1 auto;min-width:200px' });
+						var audio = E('audio', { controls: 'controls', preload: 'none', src: urlFor(merged), style: 'height:34px;width:auto;flex:1 1 auto;min-width:200px' });
 						btn.addEventListener('click', function () {
 							idx = (idx + 1) % tracks.length;
 							btn.textContent = '音轨：' + tracks[idx][0];
@@ -138,8 +208,8 @@ function recordingsCard() {
 		]));
 	}
 	async function load() {
-		try { var r = await listRec(); files = (r && r.files) || []; base = (r && r.base) || ''; webBase = (r && (r.base_web || r.web_base)) || '/airsim-recordings'; token = (r && r.token) || ''; calls = groupCalls(files); selected = {}; paint(); }
-		catch (e) { hint.textContent = '录音读取失败：' + (e.message || '未知'); }
+		try { var r = await listRec(); files = (r && r.files) || []; base = (r && r.base) || ''; webBase = (r && (r.base_web || r.web_base)) || '/airsim-recordings'; token = (r && r.token) || ''; calls = groupCalls(files); selected = {}; history.update(files,urlFor,load); paint(); }
+		catch (e) { history.update([],urlFor,load); hint.textContent = '录音读取失败：' + (e.message || '未知'); }
 	}
 	load();
 	return ui.card('录音', [E('style', {}, TABLE_CSS), E('style', {}, '.as-root[data-page="messages"] table.as-table thead th{text-align:center!important}'), body, hint, E('p', { 'class': 'as-caption' }, '删除会同时删除本地/远端两个分轨。')]);
@@ -147,8 +217,8 @@ function recordingsCard() {
 
 return view.extend({
 	render: function() {
-		var parts = sms.render(true);
-		return ui.page('messages', '短信与录音。', '查看/发送短信，管理设备上的通话录音。', [parts.compose, parts.inbox, recordingsCard()]);
+		var parts = sms.render(true), history=historyCard();
+		return ui.page('messages', '短信与录音。', '查看/发送短信，管理本机通话记录和录音。', [parts.compose, parts.inbox, history.card, recordingsCard(history)]);
 	},
 	handleSaveApply: null, handleSave: null, handleReset: null
 });

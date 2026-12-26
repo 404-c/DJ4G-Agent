@@ -18,7 +18,11 @@ type SMSSecrets struct {
 }
 
 var SMSPolicyMu sync.RWMutex
-var errPolicy = errors.New("SMS pairing unavailable")
+var (
+	errPolicy     = errors.New("SMS pairing unavailable")
+	ErrSMSPending = errors.New("SMS pairing incomplete")
+	ErrSMSRevoked = errors.New("SMS pairing revoked")
+)
 
 func (p SMSSecrets) Decode() ([]byte, error) {
 	key, err := base64.RawURLEncoding.Strict().DecodeString(p.Key)
@@ -64,6 +68,12 @@ func readSMSSecrets(dir string, pairing bool) (SMSSecrets, error) {
 	// legacy claim only if the prior policy never negotiated encryption.
 	if pairing && (p.Mode == "pending-legacy" || p.Mode == "revoked-legacy") && p.Key == "" {
 		return SMSSecrets{Mode: "legacy"}, nil
+	}
+	switch p.Mode {
+	case "pending-legacy", "pending-encrypted":
+		return SMSSecrets{}, ErrSMSPending
+	case "revoked-legacy", "revoked-encrypted":
+		return SMSSecrets{}, ErrSMSRevoked
 	}
 	if p.Epoch == "" || p.Owner == "" || p.Agent == "" || p.Device == "" {
 		return SMSSecrets{}, errPolicy

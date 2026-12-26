@@ -31,6 +31,7 @@ const (
 )
 
 type session struct {
+	callID string
 	base   string
 	connID uint64
 	up     *os.File
@@ -45,22 +46,23 @@ type recorder struct {
 	lastPath string
 }
 
-// callLabel 从本机电话状态取“呼入/呼出 + 号码”，用于录音文件命名。
-func callLabel() string {
+// Link only a single live call. Never infer an identity from a phone number.
+func callIdentity() (string, string) {
 	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://127.0.0.1:8575/api/calls/status")
+	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8575/api/calls/status", nil)
+	req.Header.Set("X-AirSIM-UI", "live")
+	resp, err := client.Do(req)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	defer resp.Body.Close()
 	var st struct {
-		Active *struct {
-			Direction string `json:"direction"`
-			Number    string `json:"number"`
-		} `json:"active"`
+		Active    *callRecord  `json:"active"`
+		Calls     []callRecord `json:"calls"`
+		LastError string       `json:"last_poll_error"`
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&st) != nil || st.Active == nil {
-		return ""
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 256*1024)).Decode(&st) != nil || st.Active == nil || st.LastError != "" || len(st.Calls) != 1 || st.Calls[0].ID != st.Active.ID {
+		return "", ""
 	}
 	dir := "out"
 	if strings.EqualFold(st.Active.Direction, "incoming") || strings.EqualFold(st.Active.Direction, "in") {
@@ -73,9 +75,9 @@ func callLabel() string {
 		}
 	}
 	if num.Len() == 0 {
-		return dir
+		return dir, st.Active.ID
 	}
-	return dir + "-" + num.String()
+	return dir + "-" + num.String(), st.Active.ID
 }
 
 func (r *recorder) start() error {
@@ -92,7 +94,7 @@ func (r *recorder) start() error {
 	if err := os.MkdirAll(dayDir, 0700); err != nil {
 		return err
 	}
-	label := callLabel()
+	label, id := callIdentity()
 	name := "call-" + time.Now().Format("150405")
 	if label != "" {
 		name += "-" + label
@@ -108,7 +110,7 @@ func (r *recorder) start() error {
 		os.Remove(base + ".uplink.raw")
 		return err
 	}
-	r.active = &session{base: base, connID: r.pcmID, up: up, down: down}
+	r.active = &session{callID: id, base: base, connID: r.pcmID, up: up, down: down}
 	log.Printf("recording started conn=%d", r.pcmID)
 	return nil
 }
@@ -138,6 +140,7 @@ func (r *recorder) stop() (string, error) {
 		log.Printf("recording skipped (no audio)")
 		return "", nil
 	}
+	recordingArchive.Load().attach(s.callID, path)
 	r.mu.Lock()
 	r.lastPath = path
 	r.mu.Unlock()

@@ -68,6 +68,9 @@ func (b *Bridge) Status() map[string]any {
 	if a := currentAEC.Load(); a != nil {
 		out["uplink_aec"] = a.stats()
 	}
+	snap, _ := out["last_uplink_session"].(map[string]any)
+	cloud, _ := out["cloud_uplink"].(map[string]any)
+	out["diagnosis"] = qualityHints(snap, cloud)
 	return out
 }
 

@@ -100,7 +100,7 @@ func readStoredSMS(memory string, index int) {
 	for _, ln := range strings.Split(strings.ReplaceAll(out, "\r", ""), "\n") {
 		ln = strings.TrimSpace(ln)
 		if isHexString(ln) {
-			if !ingestPDU(memory, index, ln) {
+			if !ingestPDU(memory, index, ln, false) {
 				kickSMSRescan(5*time.Second, "storage retry")
 			}
 			return
@@ -132,7 +132,7 @@ func parsePDUList(response, memory string) bool {
 			continue
 		}
 		if pendingIndex >= 0 && isHexString(line) {
-			if !ingestPDU(memory, pendingIndex, line) {
+			if !ingestPDU(memory, pendingIndex, line, true) {
 				ok = false
 			}
 			pendingIndex = -1
@@ -143,7 +143,7 @@ func parsePDUList(response, memory string) bool {
 
 // AT reads/cleanup are serialized by smsSlots. Re-select and re-read the
 // exact slot just before deletion. A late notification can name a reused slot.
-func ingestPDU(memory string, index int, encoded string) bool {
+func ingestPDU(memory string, index int, encoded string, scanned bool) bool {
 	if memory != "SM" && memory != "ME" || index < 0 {
 		return false
 	}
@@ -151,32 +151,34 @@ func ingestPDU(memory string, index int, encoded string) bool {
 	if err != nil {
 		return false
 	}
-	return acceptSMS(raw, func(owner string) {
+	return acceptSMS(raw, scanned, func(owner string) bool {
 		if callActiveFlag.Load() || modem == nil {
-			return
+			return false
 		}
 		modem.mu.Lock()
 		defer modem.mu.Unlock()
 		if callActiveFlag.Load() {
-			return
+			return false
 		}
 		cmd := modem.cmdLocked
 		if _, err := cmd(fmt.Sprintf("AT+CPMS=\"%s\",\"%s\",\"%s\"", memory, memory, memory), 3*time.Second); err != nil {
-			return
+			return false
 		}
 		out, err := cmd(fmt.Sprintf("AT+CMGR=%d", index), 3*time.Second)
 		if err != nil || !matchesStoredPDU(out, encoded) {
-			return
+			return false
 		}
 		if scopeFromModem(cmd) != owner || callActiveFlag.Load() {
-			return
+			return false
 		}
 		if !sharedSMSSettings().get() {
-			return
+			return false
 		}
 		if _, err = cmd(fmt.Sprintf("AT+CMGD=%d", index), 3*time.Second); err != nil {
 			log.Print("sms slot cleanup deferred")
+			return false
 		}
+		return true
 	})
 }
 
@@ -203,7 +205,7 @@ func matchesStoredPDU(out, want string) bool {
 	return matches == 1
 }
 
-func acceptSMS(raw []byte, release func(string)) bool {
+func acceptSMS(raw []byte, scanned bool, release func(string) bool) bool {
 	sender, text, ts, part, err := decodeATDeliver(raw)
 	if err != nil || sender == "" || ts.IsZero() {
 		return false
@@ -212,14 +214,20 @@ func acceptSMS(raw []byte, release func(string)) bool {
 	if owner == "" {
 		return false
 	}
-	m, err := db.receive(owner, sender, text, ts, part, time.Now())
+	m, err := db.receiveFrom(owner, sender, text, ts, part, time.Now(), scanned)
 	notifySMS(m) // A complete message can be durable even if its receipt needs retry.
 	if err != nil {
 		log.Print("sms commit deferred; retained module slot")
 		return false
 	}
-	if !callActiveFlag.Load() && sharedSMSSettings().get() {
-		release(owner)
+	state := "deferred"
+	if !sharedSMSSettings().get() {
+		state = "retained"
+	} else if !callActiveFlag.Load() && release(owner) {
+		state = "released"
+	}
+	if err := db.recordSlot(partKey(owner, sender, text, ts, part), state); err != nil {
+		log.Print("sms cleanup receipt unavailable")
 	}
 	return true
 }

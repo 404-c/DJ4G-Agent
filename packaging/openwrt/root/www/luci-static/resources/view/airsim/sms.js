@@ -43,6 +43,27 @@ return baseclass.extend({
   var grouping=button('按号码分组',function(){if(thread){thread='';byPeer=true;}else byPeer=!byPeer;return filterChanged();});
   var unread=button('只看未读',function(){unreadOnly=!unreadOnly;return filterChanged();});
   var pushState=E('p',{'class':'as-caption',role:'status'});
+  var warning=E('p',{'class':'as-feedback as-feedback-error',role:'status',hidden:true});
+  function showPrivacyIssue(code) {
+   var reasons={
+    pairing:'配对尚未完成，请完成配对或重新配对。',
+    revoked:'接收设备已解除配对，请重新配对。',
+    key:'短信密钥缺失或无法读取，请用原版 App 重新配对。不会改发明文。',
+    binding:'接收设备与密钥不匹配，请核对设备后重新配对。',
+    relay:'中继地址不可用，请检查云端连接设置。',
+    token:'手机推送尚未注册，请在 App 中确认通知权限和云端连接。',
+    privacy:'通知隐私设置无法读取，请检查设备存储和设置文件。'
+   };
+   var problem=reasons[code];
+   warning.hidden=!problem;
+   warning.textContent=problem?'短信通知已暂停。'+problem:'';
+   return problem || ({disabled:'已关闭云端通知',local:'仅本地模式',registration:'未找到有效的推送注册，请核对 App 配对状态。'})[code] || '';
+  }
+  function receiptText(m) {
+   var clean=({released:'模块已清理',deferred:'模块清理待复核',retained:'模块已保留',unknown:'模块清理未确认'})[m.cleanup];
+   var push=({accepted:'中继已接收',pending:'通知待发送',blocked:'通知已停发',failed:'通知重试已结束',expired:'通知已过期',rejected:'中继未接收',history:'历史补收 · 不推送'})[m.notification];
+   return [m.time,clean,m.synced?'手机已确认保存':'',push].filter(Boolean).join(' · ') || '时间未知';
+  }
   var privacy=button('仅提醒',async function(){
    if(privacy.disabled||!pushMode||pushMode==='off')return;
    var notice=pushMode!=='notice';
@@ -106,10 +127,12 @@ return baseclass.extend({
    try {
     var result = await listSMS(String(page),search.value.trim(),thread,byPeer,unreadOnly);
     if(version!==filterVersion)return;
-    pushMode=result&&result.mode;
+    if(!result || !Array.isArray(result.msgs))throw Error();
+    var issue=showPrivacyIssue(result.issue);
+    pushMode=result.mode;
     privacy.hidden=!pushMode||pushMode==='off';
     privacy.textContent=pushMode==='notice'?'恢复按配对推送':'改为仅提醒';
-    pushState.textContent=({legacy:'旧配对 · 中继可读正文',encrypted:'配对加密 · 正文仅在手机解密',notice:'仅提醒 · 不推送号码和正文',off:'云端短信通知未就绪'})[pushMode]||'';
+    pushState.textContent=({legacy:'旧配对 · 中继可读正文',encrypted:'配对加密 · 正文仅在手机解密',notice:'仅提醒 · 不推送号码和正文',off:issue||'云端短信通知未就绪'})[pushMode]||'';
     if(pushMode)pushState.textContent+=' · 待推送 '+(result.pending||0)+' · 未成功 '+(result.failed||0);
     if (!result || result.error || !Array.isArray(result.msgs)) throw new Error('unavailable');
     pages = Math.max(1, Number(result.pages) || 1);
@@ -143,7 +166,7 @@ return baseclass.extend({
       reply.hidden = !/^\+?[0-9]{1,20}$/.test(peer);
       list.appendChild(E('article', { 'class': 'as-sms-item' }, [
        E('div', { 'class': 'as-sms-meta' }, [E('strong', {}, String(m.peer || '未知号码')), E('span', {}, m.dir === 'mo' ? '已发送' : m.status === 'unread' ? '未读' : '已读')]),
-       E('p', { 'class': 'as-caption' }, String(m.time || '时间未知')+(({accepted:' · 中继已接收',pending:' · 通知待发送',blocked:' · 通知已停发',failed:' · 通知重试已结束',expired:' · 通知已过期',rejected:' · 中继未接收'})[m.notification]||'')),
+       E('p', { 'class': 'as-caption' }, receiptText(m)),
        E('p', { 'class': 'as-sms-preview' }, String(m.preview || '（无预览）')), read, reply, del
       ]));
      });
@@ -262,8 +285,8 @@ return baseclass.extend({
   full.appendChild(E('div', { 'class': 'as-buttons' }, [copy, close]));
   var root = E('section', { 'class': 'as-card as-sms', 'aria-label': '短信' }, [
    E('div', { 'class': 'as-card-heading' }, [E('h3', {}, '短信'), count]),
-   E('p', { 'class': 'as-copy' }, '查看与发送本机 SIM 卡的短信。'), phoneStatus,
-   E('details',{},[E('summary',{},'短信通知与隐私'),pushState,privacy]),
+   E('p', { 'class': 'as-copy' }, '查看与发送本机 SIM 卡的短信。'), phoneStatus,warning,
+   E('details',{'class':'as-details'},[E('summary',{},'短信通知与隐私'),pushState,privacy]),
    search,E('div',{'class':'as-buttons'},[grouping,unread,refresh]), listHint, list, E('div', { 'class': 'as-buttons as-sms-pages' }, [previous, next]), full,
    E('div', { 'class': 'as-sms-compose' }, [
     E('h4', {}, '新短信'), E('label', { 'for': 'as-sms-number', 'class': 'as-field-label' }, '收件号码'), number,

@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -340,6 +341,7 @@ func replacedCall(old, next liveCall) bool {
 type callBook struct {
 	mu sync.Mutex
 
+	archive *callArchive
 	history []callRecord
 	missed  []callRecord
 	seen    map[string]*liveCall
@@ -492,10 +494,16 @@ func (b *callBook) endLocked(id string) {
 	b.history = append(b.history, callRecord{
 		ID: endID, Index: prev.Index, Direction: prev.Direction, State: "ended",
 		Number: prev.Number, StartedAt: ts(prev.StartedAt), UpdatedAt: ended, EndedAt: &ended,
-		Missed: prev.State == "incoming", ConnectedAt: connected, AndroidID: endID,
+		Missed: prev.Direction == "incoming" && connected == nil && (prev.State == "incoming" || prev.State == "ringing" || prev.State == "waiting"), ConnectedAt: connected, AndroidID: endID,
 		SourceAgentID: localAgentID, SourceCallID: endID,
 	})
-	if h := b.history[len(b.history)-1]; h.Missed && h.ConnectedAt == nil && h.Direction == "incoming" {
+	h := b.history[len(b.history)-1]
+	end := b.missAt[id]
+	if end.IsZero() {
+		end = time.Now()
+	}
+	b.archive.add(h, end)
+	if b.archive == nil && h.Missed {
 		b.missed = append([]callRecord{h}, b.missed...)
 		b.missed = b.missed[:min(5, len(b.missed))]
 	}
@@ -625,6 +633,7 @@ func (b *callBook) snapshot() ([]callRecord, []liveCall, uint64) {
 // ---------- 短信 ----------
 
 type smsItem struct {
+	Received   int64  `json:"received_at_ms,omitempty"`
 	Sender     string `json:"sender"`
 	Content    string `json:"content"`
 	Code       string `json:"code,omitempty"`
@@ -1004,9 +1013,13 @@ func (s *server) handleCallsStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if r.Header.Get("X-AirSIM-UI") == "missed" {
-		s.book.mu.Lock()
-		payload["recent_missed"] = append([]callRecord(nil), s.book.missed...)
-		s.book.mu.Unlock()
+		if a := s.book.archive; a != nil {
+			payload["recent_missed"] = a.missed()
+		} else {
+			s.book.mu.Lock()
+			payload["recent_missed"] = append([]callRecord(nil), s.book.missed...)
+			s.book.mu.Unlock()
+		}
 	}
 	vWriteJSON(w, 200, payload)
 }
@@ -1514,7 +1527,9 @@ func (s *server) handleSMSSend(w http.ResponseWriter, r *http.Request) {
 func runVoiceServer(listen, phone string) {
 	hc := &hideck{device: "DJ4G", phone: phone}
 	initSessionBase()
-	s := &server{hc: hc, voiceAT: hc.at, book: &callBook{}, smsSet: sharedSMSSettings()}
+	a := openArchive(filepath.Join(envOr("AIRSIM_DATA_DIR", smsDataDir), "call-history.json"))
+	recordingArchive.Store(a)
+	s := &server{hc: hc, voiceAT: hc.at, book: &callBook{archive: a}, smsSet: sharedSMSSettings()}
 	go func() {
 		for range callRefreshPoke {
 			_ = s.callStatusPayload()
@@ -1559,6 +1574,7 @@ func runVoiceServer(listen, phone string) {
 	mux.HandleFunc("/api/calls/status", s.handleCallsStatus)
 	mux.HandleFunc("GET /maintenance/idle", s.maintenanceIdle)
 	registerWebSMS(mux, db)
+	a.register(mux)
 	mux.HandleFunc("/api/calls/early-media", func(w http.ResponseWriter, r *http.Request) {
 		callID := r.URL.Query().Get("call_id")
 		s.refreshCalls(false)

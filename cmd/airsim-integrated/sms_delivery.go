@@ -115,6 +115,7 @@ func (s *server) handleSMSAck(w http.ResponseWriter, r *http.Request) {
 // Keep older identifiers stable when upgrading an existing archive.
 func phoneSMS(m *smsMessage) smsItem {
 	v := toSMS(&hideckSMS{m.ID, m.Peer, m.Sender, m.Recipient, m.Content, m.Type, m.Timestamp})
+	v.Received = m.Received
 	if m.Delivery != "" {
 		v.DeliveryID = m.Delivery
 	}

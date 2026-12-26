@@ -154,7 +154,7 @@ func (s *store) listWeb(w http.ResponseWriter, r *http.Request) {
 			switch m.Push.State {
 			case "pending":
 				pending++
-			case "accepted":
+			case "accepted", "history":
 			default:
 				failed++
 			}
@@ -201,18 +201,20 @@ func (s *store) listWeb(w http.ResponseWriter, r *http.Request) {
 		if m.Push != nil {
 			notification = m.Push.State
 		}
-		out = append(out, map[string]any{"id": m.webID(), "peer": x.Peer, "time": m.Timestamp, "dir": dir, "status": status, "preview": string(preview), "count": x.Count, "unread": x.Unread, "notification": notification})
+		out = append(out, map[string]any{"id": m.webID(), "peer": x.Peer, "time": m.Timestamp, "dir": dir, "status": status, "preview": string(preview), "count": x.Count, "unread": x.Unread, "notification": notification, "cleanup": m.Slots.summary(), "synced": len(m.Ack) > 0})
 	}
 	revision := ""
 	if q == "" && filter.Peer == "" && !filter.Unread && !filter.Threads {
 		revision = webRevision(msgs)
 	}
-	mode := "off"
+	mode, issue := "off", ""
 	if d, err := readDestination(s.pushDir); err == nil {
 		mode = d.policy.Mode
 		if d.notice {
 			mode = "notice"
 		}
+	} else if code, ok := err.(notificationIssue); ok {
+		issue = string(code)
 	}
-	vWriteJSON(w, 200, map[string]any{"msgs": out, "revision": revision, "total": len(rows), "page": page, "pages": pages, "unread": unread, "mode": mode, "pending": pending, "failed": failed})
+	vWriteJSON(w, 200, map[string]any{"msgs": out, "revision": revision, "total": len(rows), "page": page, "pages": pages, "unread": unread, "mode": mode, "issue": issue, "pending": pending, "failed": failed})
 }

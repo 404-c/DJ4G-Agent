@@ -32,6 +32,7 @@ class AirSIMPhonePCM extends AudioWorkletProcessor {
     // Discard very late playback instead of allowing latency to grow.
     if(this.w-this.r>1120) this.r=this.w-480;
    } else if(data && data.type==='capture') {
+    if(data.flush){this.r=this.w;this.play=false;this.last=0;}
     this.capture=data.enabled===true;
     const db=data.gainDB;
     this.nominal=Math.pow(10,(Number.isInteger(db)&&db>=-5&&db<=10?db:defaultMicDB)/20);

@@ -33,7 +33,8 @@ func decode(b []byte) (command, bool) {
 	if dec.Decode(&c) != nil || dec.Decode(new(any)) != io.EOF {
 		return c, false
 	}
-	return c, (c.Action == "answer" && validID.MatchString(c.ID) && c.Number == "" && c.Operation == "") ||
+	return c, (c.Action == "resume" && validID.MatchString(c.ID) && c.Number == "" && validOp.MatchString(c.Operation)) ||
+		(c.Action == "answer" && validID.MatchString(c.ID) && c.Number == "" && c.Operation == "") ||
 		(c.Action == "dial" && c.ID == "" && validNumber.MatchString(c.Number) && validOp.MatchString(c.Operation))
 }
 

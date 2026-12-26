@@ -154,3 +154,7 @@ test('offer copy only for a single unambiguous code in an opened message', async
   assert.equal(t.sends().length,0);
  }
 });
+test('scanned history, handset sync and cleanup have independent receipts',async()=>{
+ const t=await setup(undefined,{total:1,unread:0,page:1,pages:1,issue:'key',mode:'off',msgs:[{id:'000002',peer:'fixture',dir:'mi',cleanup:'deferred',synced:true,notification:'history'}]});
+ for(const label of ['模块清理待复核','手机已确认保存','历史补收 · 不推送','短信密钥缺失'])assert.ok(t.root.textContent.includes(label),label);
+});

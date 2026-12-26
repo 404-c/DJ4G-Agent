@@ -52,24 +52,45 @@ type smsDestination struct {
 func (d smsDestination) scope() string {
 	return smsDigest(d.DeviceID, d.AgentID, d.DeviceSecret, d.RelayURL, d.policy.Epoch, d.policy.Mode, d.notice)
 }
+
+// Only these fixed reason codes cross the management boundary. Never send
+// raw filesystem, credential or relay errors to LuCI.
+type notificationIssue string
+
+func (e notificationIssue) Error() string { return string(e) }
 func readDestination(dir string) (smsDestination, error) {
 	var d smsDestination
-	fail := errors.New("SMS push unavailable")
 	if dir == "" || cloudagent.LocalModeBlocked(dir) {
-		return d, fail
+		return d, notificationIssue("local")
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "push.json"))
-	if err != nil || json.Unmarshal(b, &d.smsPushRegistration) != nil || d.AgentID == "" || d.DeviceID == "" || d.DeviceSecret == "" || !d.CloudEnabled || d.AlertToken == "" {
-		return d, fail
+	if err != nil || json.Unmarshal(b, &d.smsPushRegistration) != nil || d.AgentID == "" || d.DeviceID == "" || d.DeviceSecret == "" {
+		return d, notificationIssue("registration")
+	}
+	if !d.CloudEnabled {
+		return d, notificationIssue("disabled")
+	}
+	d.policy, err = cloudagent.ReadSMSSecrets(dir)
+	switch {
+	case errors.Is(err, cloudagent.ErrSMSPending):
+		return d, notificationIssue("pairing")
+	case errors.Is(err, cloudagent.ErrSMSRevoked):
+		return d, notificationIssue("revoked")
+	case err != nil:
+		return d, notificationIssue("key")
+	case d.policy.Epoch != "" && (d.policy.Device != d.DeviceID || d.policy.Agent != d.AgentID):
+		return d, notificationIssue("binding")
 	}
 	d.RelayURL = pushRelayBase(d.RelayURL)
-	d.policy, err = cloudagent.ReadSMSSecrets(dir)
-	if err != nil || d.RelayURL == "" || d.policy.Epoch != "" && (d.policy.Device != d.DeviceID || d.policy.Agent != d.AgentID) {
-		return d, fail
+	if d.RelayURL == "" {
+		return d, notificationIssue("relay")
+	}
+	if d.AlertToken == "" {
+		return d, notificationIssue("token")
 	}
 	b, err = os.ReadFile(filepath.Join(dir, "sms-notice.json"))
 	if !os.IsNotExist(err) && (err != nil || json.Unmarshal(b, &d.notice) != nil || string(bytes.TrimSpace(b)) == "null") {
-		return d, fail
+		return d, notificationIssue("privacy")
 	}
 	return d, nil
 }
@@ -79,7 +100,10 @@ func (s *store) newNotification(owner string, received time.Time) *smsJob {
 	}
 	d, err := readDestination(s.pushDir)
 	if err != nil {
-		return nil
+		if err == notificationIssue("local") || err == notificationIssue("disabled") {
+			return nil
+		}
+		return &smsJob{Received: received.UnixMilli(), State: "blocked"}
 	}
 	return &smsJob{Scope: d.scope(), SIM: owner, State: "pending", Received: received.UnixMilli()}
 }
@@ -175,7 +199,7 @@ func (d smsDestination) body(m *smsMessage) ([]byte, error) {
 var smsPushWake = make(chan struct{}, 1)
 
 func pushIncomingSMS(m *smsMessage) {
-	if m != nil && m.Push != nil {
+	if m != nil && m.Push != nil && m.Push.State == "pending" {
 		select {
 		case smsPushWake <- struct{}{}:
 		default:

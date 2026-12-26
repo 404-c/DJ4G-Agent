@@ -114,6 +114,12 @@ return baseclass.extend({
    set('uplinkPeak',live?level(d.output_peak):known?'上次最高 '+level(d.output_max):'—');
    set('duplex',!known?'暂无音频会话':!live?'上次音频会话已结束':d.elapsed_ms<1500?'正在连接':
     '上行接收 '+gap(d.receive_age_ms)+' · 写入 '+gap(d.write_age_ms)+' · 下行采集 '+gap(d.capture_age_ms)+' · 发送 '+gap(d.send_age_ms));
+   var advice={cloud_input:'云端上行中断，检查手机网络',client_input:'上行未到达，检查客户端连接',device_output:'上行写入中断，检查声卡',
+    device_input:'下行采集中断，检查声卡',client_output:'下行发送中断，检查网络',device_write:'声卡写入异常',
+    up_jitter:'上行出现抖动',down_jitter:'下行出现抖动',up_clip:'上行可能失真，调低麦克风音量',down_clip:'模块下行信号可能失真'};
+   var hints=Array.isArray(audio.diagnosis)?audio.diagnosis.map(function(k){return advice[k];}).filter(Boolean):[];
+   set('diagnosis',!online?'等待服务启动':audio.warmup_state==='failed'&&!live?'声卡预热失败，请检查音频设备':
+    !known||!Array.isArray(audio.diagnosis)?'暂无诊断':(live?'本次 · ':'上次 · ')+(d.elapsed_ms<2000?'采样时间不足':hints.join(' · ')||'未发现明显传输异常'));
    var net=audio.cloud_uplink;
    set('cloudRx',net?net.frames+' 帧 · '+gap(net.age_ms)+' · 恢复请求 '+net.hints:'—');
    set('warmState',({requested:'已请求，正在准备',ready:'已就绪',streaming:'音频通道已接管',idle:'待机',failed:'预热失败',unknown:'状态暂不可用'})[audio.warmup_state]||'—');
@@ -223,7 +229,7 @@ return baseclass.extend({
     E('section', { 'class': 'as-card as-status', 'aria-label': '设备状态' }, [
      E('div', { 'class': 'as-card-heading' }, [E('h3', {}, '设备状态'), text('live', 'span', 'as-pill')]),
      E('div', { 'class': 'as-number-block' }, [E('span', { 'class': 'as-label' }, 'SIM 本机号码'), text('number', 'div', 'as-number'), text('numberHint', 'p', 'as-caption')]),
-     E('dl', { 'class': 'as-status-list' }, [row('SIM 卡', 'sim'), row('移动网络', 'network'), row('运营商', 'operator'), row('信号强度', 'signal'), row('当前通话', 'call'), row('音频设备', 'audio'), row('音频状态', 'duplex'), row('上行接收 / 写入', 'uplinkFrames'), row('下行采集 / 发送', 'downFrames'), row('上行写入峰值', 'uplinkPeak'), row('设备地址', 'address')]),
+     E('dl', { 'class': 'as-status-list' }, [row('SIM 卡', 'sim'), row('移动网络', 'network'), row('运营商', 'operator'), row('信号强度', 'signal'), row('当前通话', 'call'), row('音频设备', 'audio'), row('音频状态', 'duplex'), row('通话诊断', 'diagnosis'), row('上行接收 / 写入', 'uplinkFrames'), row('下行采集 / 发送', 'downFrames'), row('上行写入峰值', 'uplinkPeak'), row('设备地址', 'address')]),
      E('details', { 'class': 'as-details' }, [E('summary', {}, '连接与诊断'), E('dl', {}, [row('云端 Relay', 'relay'), row('累计上行 / 下行帧', 'frames'),row('音频预热','warmState'),row('云端上行接收','cloudRx'),row('上行输入 / 写入峰值','upLevels'),row('本次上行最高值（输入 / 写入）','highest'),row('下行采集 / 发送峰值','downLevels'),row('上 / 下行间断 ≥ 80 ms','gaps'),row('上行补帧 / 丢帧','fill'),row('上 / 下行满幅采样','clip'),row('上 / 下行限幅采样','limit'), row('最近音频错误', 'audioError')]), E('p',{'class':'as-caption'},'通话中显示近 1 秒峰值，结束后显示本次最高值。网页上行已在浏览器调节。写入与发送只代表网关完成传输，无法确认对方播放。'), text('relayError', 'p', 'as-technical')]),
      text('updated', 'p', 'as-updated')
     ]),

@@ -59,6 +59,7 @@ type phone struct {
 	auth    func(context.Context, string) bool
 	device  device
 	busy    atomic.Bool
+	resume  resumeGrant // accessed only under busy
 	slots   chan struct{}
 }
 
@@ -102,7 +103,7 @@ func (p *phone) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer ws.Close()
-	p.session(r.Context(), ws, c.Value)
+	p.session(r.Context(), ws, c.Value, r.Header.Get("Origin"))
 }
 
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)

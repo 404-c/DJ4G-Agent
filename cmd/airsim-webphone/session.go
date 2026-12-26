@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"io"
 	"net"
 	"sync/atomic"
@@ -13,16 +15,30 @@ import (
 const frameBytes = 320 // 160 signed 16-bit little-endian samples, mono, 20 ms
 
 type event struct {
-	State string `json:"state"`
-	ID    string `json:"call_id,omitempty"`
-	Code  string `json:"code,omitempty"`
+	State  string `json:"state"`
+	ID     string `json:"call_id,omitempty"`
+	Code   string `json:"code,omitempty"`
+	Resume string `json:"resume_id,omitempty"`
 }
 
 func send(ws *websocket.Conn, state, id, code string) bool {
 	ws.SetWriteDeadline(time.Now().Add(2 * time.Second))
-	return ws.WriteJSON(event{state, id, code}) == nil
+	return ws.WriteJSON(event{State: state, ID: id, Code: code}) == nil
 }
-func (p *phone) session(parent context.Context, ws *websocket.Conn, sid string) {
+
+// A resume grant lives only in this process and the original browser tab.
+// It cannot answer or dial, and expires even if the browser never comes back.
+type resumeGrant struct {
+	key, id, dir, sid, origin string
+	expires                   time.Time
+}
+
+func (g resumeGrant) matches(cmd command, sid, origin string) bool {
+	return cmd.Action == "resume" && cmd.Operation != "" && cmd.Operation == g.key &&
+		cmd.ID == g.id && sid == g.sid && origin == g.origin && time.Now().Before(g.expires)
+}
+
+func (p *phone) session(parent context.Context, ws *websocket.Conn, sid, origin string) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	ws.SetReadLimit(1024)
@@ -89,34 +105,56 @@ func (p *phone) session(parent context.Context, ws *websocket.Conn, sid string) 
 			}
 		}
 	}()
-	if !p.auth(ctx, sid) || !p.device.free(ctx) {
-		send(ws, "error", "", "busy")
+	if !p.auth(ctx, sid) {
+		send(ws, "error", "", "stale")
+		return
+	}
+	reconnect := cmd.Action == "resume"
+	if reconnect && !p.resume.matches(cmd, sid, origin) {
+		send(ws, "error", "", "stale")
 		return
 	}
 	before, e := p.device.snapshot(ctx)
-	if e != nil || (cmd.Action == "answer" && (before.ID != cmd.ID || !before.ringing())) ||
+	if e != nil || (reconnect && (before.ID != cmd.ID || before.State != "active" || before.Direction != p.resume.dir)) ||
+		(cmd.Action == "answer" && (before.ID != cmd.ID || !before.ringing())) ||
 		(cmd.Action == "dial" && before.ID != "") {
 		send(ws, "error", "", "stale")
 		return
 	}
-	if ctx.Err() != nil || !send(ws, "submitting", "", "") {
+	if !p.device.free(ctx) {
+		send(ws, "error", "", "busy")
 		return
 	}
-	id, reason := p.device.start(ctx, cmd)
-	if reason != "" {
-		send(ws, "error", "", reason)
+	grant := p.resume
+	if !reconnect {
+		p.resume = resumeGrant{}
+		if ctx.Err() != nil || !send(ws, "submitting", "", "") {
+			return
+		}
+		id, reason := p.device.start(ctx, cmd)
+		if reason != "" {
+			send(ws, "error", "", reason)
+			return
+		}
+		dir := "outgoing"
+		if cmd.Action == "answer" {
+			dir = "incoming"
+		}
+		var nonce [16]byte
+		rand.Read(nonce[:])
+		grant = resumeGrant{key: hex.EncodeToString(nonce[:]), id: id, dir: dir, sid: sid, origin: origin}
+	}
+	id, dir := grant.id, grant.dir
+	ws.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	if ws.WriteJSON(event{State: "accepted", ID: id, Resume: grant.key}) != nil {
 		return
 	}
-	if !send(ws, "accepted", id, "") {
-		return
-	}
-	dir := "outgoing"
-	if cmd.Action == "answer" {
-		dir = "incoming"
+	matches := func(c call) bool {
+		return c.matches(id, dir) && (!reconnect || (c.State == "active" && time.Now().Before(grant.expires)))
 	}
 	check := func() (call, error) { return p.device.snapshot(ctx) }
 	state, e := check()
-	if e != nil || !state.matches(id, dir) || !p.device.free(ctx) {
+	if e != nil || !matches(state) || !p.device.free(ctx) {
 		send(ws, "error", id, "media")
 		return
 	}
@@ -138,7 +176,7 @@ func (p *phone) session(parent context.Context, ws *websocket.Conn, sid string) 
 			if untilReady.Err() != nil {
 				return
 			}
-			if err != nil || !c.matches(id, dir) {
+			if err != nil || !matches(c) {
 				cancel()
 				return
 			}
@@ -153,11 +191,16 @@ func (p *phone) session(parent context.Context, ws *websocket.Conn, sid string) 
 	}
 	defer pcm.Close()
 	state, e = check()
-	if e != nil || ctx.Err() != nil || !state.matches(id, dir) || !p.auth(ctx, sid) {
+	if e != nil || ctx.Err() != nil || !matches(state) || !p.auth(ctx, sid) {
 		send(ws, "error", id, "media")
 		return
 	}
+	p.resume = resumeGrant{}
 	p.bridge(ctx, ws, pcm, id, dir, state, &live, frames)
+	if live.Load() {
+		grant.expires = time.Now().Add(24 * time.Second)
+		p.resume = grant
+	}
 }
 
 // Only the writer loop touches normal WebSocket writes. The reader splits
@@ -255,6 +298,7 @@ func (p *phone) bridge(parent context.Context, ws *websocket.Conn, pcm net.Conn,
 			return
 		case c := <-states:
 			if !c.matches(id, dir) || live.Load() && c.State != "active" {
+				live.Store(false)
 				if c.ID == "" && c.State == "" {
 					send(ws, "ended", id, "")
 				} else {

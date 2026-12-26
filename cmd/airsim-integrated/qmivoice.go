@@ -94,7 +94,7 @@ func handleQMIEvent(e manager.Event) {
 		log.Printf("qmi sms ind: storage=%d index=%d format=%d pdu_len=%d",
 			e.StorageType, e.SMSIndex, e.SMSFormat, len(e.Pdu))
 		if e.SMSFormat == 0 && len(e.Pdu) > 1 {
-			go ingestQMIPdu(e.StorageType, e.SMSIndex, e.Pdu)
+			go ingestQMIPdu(e.StorageType, e.SMSIndex, e.Pdu, false)
 			return
 		}
 		go drainQMISMS("qmi new sms raw")
@@ -134,7 +134,7 @@ func drainQMISMS(reason string) {
 				continue
 			}
 			read++
-			ingestQMIPdu(storage, it.Index, pdu)
+			ingestQMIPdu(storage, it.Index, pdu, true)
 		}
 	}
 	log.Printf("qmi drain: %d message(s) read (%s)", read, reason)
@@ -147,26 +147,28 @@ func drainQMISMS(reason string) {
 
 // ingestQMIPdu 把 QMI 拿到的 PDU 解码入库；解不开就退回 AT 扫描。
 // 槽位也走 QMI 删除，整条链路都不碰串口。
-func ingestQMIPdu(storage uint8, index uint32, pdu []byte) {
-	if !acceptSMS(pdu, func(owner string) {
+func ingestQMIPdu(storage uint8, index uint32, pdu []byte, scanned bool) {
+	if !acceptSMS(pdu, scanned, func(owner string) bool {
 		if storage > 1 || callActiveFlag.Load() {
-			return
+			return false
 		}
 		smsSlots.Lock()
 		defer smsSlots.Unlock()
 		mm := qmiManager()
 		if mm == nil || callActiveFlag.Load() {
-			return
+			return false
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		current, err := mm.WMSRawReadMessage(ctx, storage, index)
 		if err != nil || !bytes.Equal(current, pdu) || owner != scopeFromModem(at) || callActiveFlag.Load() || !sharedSMSSettings().get() {
-			return
+			return false
 		}
 		if err := mm.WMSDeleteMessage(ctx, storage, index); err != nil {
 			log.Print("qmi sms slot retained for next scan")
+			return false
 		}
+		return true
 	}) {
 		kickSMSRescan(2*time.Second, "qmi sms pending")
 	}

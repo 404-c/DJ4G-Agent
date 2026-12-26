@@ -15,7 +15,7 @@ function canTalk(s) {
 }
 function closeMedia(x) {
  if (!x || x.closed) return;
- x.closed=true;clearTimeout(x.timer);clearTimeout(x.retry);
+ x.closed=true;clearTimeout(x.timer);clearTimeout(x.retry);clearTimeout(x.reconnectTimer);clearInterval(x.watch);
  if (x.ws) { x.ws.onclose=x.ws.onmessage=x.ws.onerror=null; x.ws.close(); }
  if (x.track) x.track.onended=x.track.onmute=x.track.onunmute=null;
  if (x.stream) x.stream.getTracks().forEach(function(t){t.stop();});
@@ -321,6 +321,26 @@ return baseclass.extend({
    var cmd=action==='answer'?{action:'answer',call_id:chosen.id}:{action:'dial',number:num,operation_id:token()};
    var x=active={label:'准备中',requested:cmd.call_id,display:action==='dial'?num:chosen.number||'号码隐藏',info:'请允许使用麦克风。',submitted:false,closed:false,live:false};
    nodes.callFeedback.hidden=true;feedback.hidden=true;paint();
+   function disconnected(ws){
+    if(x!==active||x.closed||ws!==x.ws)return;
+    ws.onclose=ws.onerror=ws.onmessage=null;
+    ws.close();
+    if(!x.live&&!x.reconnecting || !x.id || !x.grant || busy){lost();return;}
+    if(!x.reconnecting){x.deadline=Date.now()+22500;x.attempt=0;}
+    clearTimeout(x.timer);
+    clearInterval(x.watch);
+    x.live=false;x.reconnecting=true;x.pad=false;
+    x.track.enabled=false;
+    x.node.port.postMessage({type:'capture',enabled:false,flush:true});
+    var delay=[400,900,1800,3200,4500,4900,4900][x.attempt++];
+    if(!delay||Date.now()+delay>=x.deadline){lost();return;}
+    x.label='正在恢复网页语音';x.info='只恢复本次通话，不会重新拨号或接听。';paint();
+    x.reconnectTimer=setTimeout(function(){
+     if(x.closed||x!==active)return;
+     if(Date.now()>=x.deadline||busy){lost();return;}
+     try{connect(true);}catch(_){lost();}
+    },delay);
+   }
    function lost(){
     if(x!==active)return;
     if(x.id)fail(x,'网页语音已断开，电话可能仍在进行。请查看状态，需要结束时点挂断。');
@@ -356,22 +376,30 @@ return baseclass.extend({
      }
     };
     x.info='正在核对登录权限和通话状态。';paint();
+    x.node.port.onmessage=function(ev){
+     var wire=x.ws;
+     if(x.live&&!x.closed&&wire&&wire.readyState===1&&wire.bufferedAmount<6*320)wire.send(x.muted?new ArrayBuffer(320):ev.data);
+    };
+    var connect=function(resuming){
     var ws=x.ws=new WebSocket('wss://'+window.location.host+L.url('airsim-webphone'),'airsim-pcm-v1');
     ws.binaryType='arraybuffer';
-    ws.onclose=lost;ws.onerror=lost;
-    x.node.port.onmessage=function(ev){
-     // Allow a single 120 ms burst. Never queue unbounded stale microphone data.
-     if(x.live&&!x.closed&&ws.readyState===1&&ws.bufferedAmount<6*320)ws.send(x.muted?new ArrayBuffer(320):ev.data);
-    };
+    ws.onclose=ws.onerror=function(){disconnected(ws);};
+    if(resuming)x.timer=setTimeout(function(){disconnected(ws);},Math.min(6500,Math.max(1,x.deadline-Date.now())));
+    var sentResume=false;
     ws.onmessage=function(evt){
-     if(x.closed)return;
+     if(x.closed||ws!==x.ws||x!==active)return;
      if(evt.data instanceof ArrayBuffer){
-      if(x.id&&evt.data.byteLength===320)x.node.port.postMessage(evt.data,[evt.data]);
+      if(x.id&&!x.reconnecting&&evt.data.byteLength===320){x.lastFrame=Date.now();x.node.port.postMessage(evt.data,[evt.data]);}
       return;
      }
      var m;
      try{m=JSON.parse(evt.data);}catch(_){lost();return;}
-     if(m.state==='ready'&&!x.submitted){
+     if(m.state==='ready'&&resuming&&!sentResume){
+      sentResume=true;
+      ws.send(JSON.stringify({action:'resume',call_id:x.id,operation_id:x.grant}));
+      return;
+     }
+     if(m.state==='ready'&&!resuming&&!x.submitted){
       if(!available()||(action==='dial'?current().length:!ringing(target())||target().id!==cmd.call_id)){
        fail(x,'通话状态已变化，未提交操作。');return;
       }
@@ -380,21 +408,32 @@ return baseclass.extend({
       ws.send(JSON.stringify(cmd));paint();return;
      }
      if(m.state==='error'){
+      if(resuming){if(m.code==='busy'||m.code==='media'){disconnected(ws);return;}lost();return;}
       var texts={busy:'语音通道忙或登录已失效，未发起新的通话。',invalid:'请求无效，未发起通话。',stale:'通话状态已变化，请重新查看。',taken:'通话已由其他设备处理，未接入网页声音。',media:'通话已提交，但未能连接声音。请核对状态，需要结束时点挂断。',changed:'通话已切换或状态无法确认，网页声音已断开。',uncertain:'通话结果未确认，请先核对状态，不要重复拨号。'};
       fail(x,texts[m.code]||'语音服务暂不可用，请核对通话状态。',m.code==='uncertain');return;
      }
      if(m.state==='submitting')return;
      if(!/^mu300-[a-zA-Z0-9-]{1,100}$/.test(m.call_id)||(x.id&&m.call_id!==x.id)||(cmd.call_id&&m.call_id!==cmd.call_id)){lost();return;}
-     if(m.state==='accepted'){x.id=m.call_id;x.info='正在连接通话声音。';refresh();}
+     if(m.state==='accepted'){
+      if(resuming&&(!sentResume||m.resume_id!==x.grant)){lost();return;}
+      if(/^[0-9a-f]{32}$/.test(m.resume_id||''))x.grant=m.resume_id;
+      x.id=m.call_id;x.info='正在连接通话声音。';refresh();}
      else if(m.state==='ended'){finish(x,'通话已结束，麦克风已释放。','success');return;}
      else if(m.state==='active'||m.state==='dialing'||m.state==='ringing'||m.state==='alerting'){
-      if(!x.id){lost();return;}
+      if(!x.id||(resuming&&m.state!=='active')){lost();return;}
+      x.reconnecting=false;clearInterval(x.watch);x.lastFrame=Date.now();
+      x.watch=setInterval(function(){
+       if(x===active&&x.live&&Date.now()-x.lastFrame>10000)disconnected(ws);
+      },2000);
       clearTimeout(x.timer);x.live=m.state==='active';
       x.track.enabled=x.live&&!x.muted;if(x.live&&x.track.readyState!=='live')recover(x,false);x.node.port.postMessage({type:'capture',enabled:x.live,gainDB:x.gainDB});
-      x.label=x.live?'通话中':'等待接听';x.info=x.live?'声音已接入此浏览器，麦克风已开启。':'等待对方接听，可听到模块回铃音。';
+      x.label=x.live?'通话中':'等待接听';x.info=x.live?(x.muted?'声音已接入此浏览器，麦克风已静音。':'声音已接入此浏览器，麦克风已开启。'):'等待对方接听，可听到模块回铃音。';
      }else{lost();return;}
+     if(resuming&&x.live)recover(x,false);
      paint();
     };
+    };
+    connect(false);
    } catch(e){
     if(x.closed)return;
     fail(x,e.name==='NotAllowedError'?'麦克风权限未开启，未接听或拨号。请在网站设置中允许使用麦克风。':'麦克风或播放设备未就绪，未发送通话指令。请检查浏览器和音频设备。');

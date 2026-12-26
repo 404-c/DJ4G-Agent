@@ -379,7 +379,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	}
 
 	// Keep same-call credentials until the reconnect loop has finished.
-	rec := newCloudRecorder()
+	rec := newCloudRecorder(c.CallID)
 	defer rec.finish(logger)
 
 	go func() {
@@ -559,17 +559,18 @@ func callStillActive(callID string) bool {
 }
 
 type cloudRecorder struct {
-	base string
-	up   *os.File
-	down *os.File
+	callID string
+	base   string
+	up     *os.File
+	down   *os.File
 }
 
-func newCloudRecorder() *cloudRecorder {
+func newCloudRecorder(id string) *cloudRecorder {
 	dir := "/opt/airsim/recordings"
 	dayDir := filepath.Join(dir, time.Now().Format("2006-01-02"))
 	_ = os.MkdirAll(dayDir, 0700)
 	name := "cloud-call-" + time.Now().Format("150405")
-	if l := callLabel(); l != "" {
+	if l, current := callIdentity(); current == id && l != "" {
 		name += "-" + l
 	}
 	base := filepath.Join(dayDir, name)
@@ -584,7 +585,7 @@ func newCloudRecorder() *cloudRecorder {
 		}
 		return nil
 	}
-	return &cloudRecorder{base: base, up: up, down: down}
+	return &cloudRecorder{callID: id, base: base, up: up, down: down}
 }
 
 func (r *cloudRecorder) write(direction string, p []byte) {
@@ -616,6 +617,7 @@ func (r *cloudRecorder) finish(logger *log.Logger) {
 	_ = os.Remove(r.base + ".uplink.raw")
 	_ = os.Remove(r.base + ".downlink.raw")
 	if path != "" {
+		recordingArchive.Load().attach(r.callID, path)
 		logger.Print("recording saved")
 	}
 }

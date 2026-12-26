@@ -255,3 +255,24 @@ test('stepping, bounds, individual reset and restoring saved values do not trigg
  assert.ok(h.button('保存音量').disabled);
  assert.equal(h.requests.filter(r=>r.method==='device_write').length,0);
 });
+
+test('local call history links listed masters only and clears by explicit revision',async()=>{
+ const h=harness(), f='2026-01-01/call-110000-out.wav';
+ h.replies.call_history={ok:true,revision:'a'.repeat(32),rows:[
+  {number:'fixture',direction:'incoming',missed:true,recordings:['gone.wav']},
+  {number:'fixture',direction:'outgoing',connected:true,duration_sec:76,recordings:[f]}]};
+ h.replies.recordings_list={ok:true,files:[{name:f}]};
+ h.replies.call_history_clear={result:'stale'};
+ const page=h.load('view.airsim.messages_v51').render();await tick();
+ const find=label=>h.walk(page).find(n=>n.textContent===label);
+ assert.ok(find('fixture · 呼出 · 1 分 16 秒'));
+ assert.equal(h.walk(page).filter(n=>n.tag==='summary'&&n.textContent==='查看录音').length,1);
+ find('只看未接').attrs.click();
+ assert.ok(find('fixture · 呼入 · 未接'));assert.ok(!find('查看录音'));
+ const writes=()=>h.requests.filter(r=>r.method==='call_history_clear');
+ await find('清空通话记录').attrs.click();assert.equal(writes().length,0);
+ h.confirm(true);await find('清空通话记录').attrs.click();
+ assert.deepEqual(writes().map(r=>r.args),[['a'.repeat(32)]]);
+ assert.ok(find('记录已变化，未清空。请重新核对。'));
+ assert.ok(!h.requests.some(r=>r.method.startsWith('recordings_delete')));
+});

@@ -459,20 +459,22 @@ func atOK(cmd string, timeout time.Duration) (string, error) {
 // ---------- SMS 存储 ----------
 
 type smsMessage struct {
-	ID        int64    `json:"id"`
-	Peer      string   `json:"peer"`
-	Sender    string   `json:"sender"`
-	Recipient string   `json:"recipient"`
-	Content   string   `json:"content"`
-	Type      int      `json:"type"` // 1=收件 2=发件
-	Timestamp string   `json:"timestamp"`
-	Delivery  string   `json:"delivery_id,omitempty"`
-	Ack       []string `json:"acknowledged_by,omitempty"`
-	Unread    bool     `json:"web_unread,omitempty"`
-	Push      *smsJob  `json:"notification,omitempty"`
-	seq       int      // 长短信序号（内部用）
-	ref       int      // 长短信引用号（内部用）
-	total     int      // 长短信总片数（内部用）
+	ID        int64      `json:"id"`
+	Peer      string     `json:"peer"`
+	Sender    string     `json:"sender"`
+	Recipient string     `json:"recipient"`
+	Content   string     `json:"content"`
+	Type      int        `json:"type"` // 1=收件 2=发件
+	Timestamp string     `json:"timestamp"`
+	Delivery  string     `json:"delivery_id,omitempty"`
+	Ack       []string   `json:"acknowledged_by,omitempty"`
+	Unread    bool       `json:"web_unread,omitempty"`
+	Push      *smsJob    `json:"notification,omitempty"`
+	Slots     slotStates `json:"slots,omitempty"`
+	Received  int64      `json:"received_at_ms,omitempty"`
+	seq       int        // 长短信序号（内部用）
+	ref       int        // 长短信引用号（内部用）
+	total     int        // 长短信总片数（内部用）
 	key       string
 }
 

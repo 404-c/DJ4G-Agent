@@ -15,6 +15,7 @@
           "sms_status",
           "recordings_list",
           "run_mode",
+          "call_history",
           "sms_show",
           "sms_job"
         ]
@@ -37,6 +38,7 @@
           "device_write",
           "sms_read",
           "sms_privacy",
+          "call_history_clear",
           "sms_delete",
           "sms_delete_all",
           "recordings_delete",
