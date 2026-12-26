@@ -51,7 +51,7 @@ type device interface {
 	snapshot(context.Context) (call, error)
 	free(context.Context) bool
 	start(context.Context, command) (string, string)
-	open(context.Context) (net.Conn, error)
+	open(context.Context, string) (net.Conn, error)
 }
 
 type agent struct {
@@ -187,7 +187,10 @@ func (a *agent) start(ctx context.Context, c command) (string, string) {
 	return "", "uncertain"
 }
 
-func (a *agent) open(ctx context.Context) (net.Conn, error) {
+func (a *agent) open(ctx context.Context, id string) (net.Conn, error) {
+	if !validID.MatchString(id) {
+		return nil, unavailable
+	}
 	cn, e := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", a.pcm)
 	if e != nil {
 		return nil, e
@@ -195,7 +198,7 @@ func (a *agent) open(ctx context.Context) (net.Conn, error) {
 	stop := context.AfterFunc(ctx, func() { cn.Close() })
 	defer stop()
 	cn.SetDeadline(time.Now().Add(16 * time.Second))
-	if _, e = io.WriteString(cn, "AIRSIMPCM1\n"); e != nil {
+	if _, e = io.WriteString(cn, "AIRSIMWEB1\n"+id+"\n"); e != nil {
 		cn.Close()
 		return nil, e
 	}

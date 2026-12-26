@@ -58,6 +58,11 @@ type daemon struct {
 // 子命令模式（manage/device-worker/update-monitor 等）执行完即返回；
 // 默认服务模式会阻塞到进程被信号终止。
 func Run(args []string) {
+	RunWithWebRecorder(args, nil)
+}
+
+// RunWithWebRecorder binds only the integrated QDC507 loopback audio path.
+func RunWithWebRecorder(args []string, sink audio.WebFrameSink) {
 	fs := flag.NewFlagSet("gateway", flag.ExitOnError)
 	iface := fs.String("interface", "", "legacy trusted LAN interface override")
 	data := fs.String("data", "/mnt/mu300-disk/extra/airsim/data", "persistent private state")
@@ -195,6 +200,7 @@ func Run(args []string) {
 	}
 	if d.bridge.UseCallVolume("/etc/airsim/call-volume.json") {
 		d.gateway.AppPCMHello = audio.AppPCMHello
+		d.bridge.WebFrame = sink
 	}
 	// 本机预热入口：响铃阶段先把 QDC507 的 capture/playback 拉起来，
 	// 接听时会话直接接管，避免接通头一两秒没声音。

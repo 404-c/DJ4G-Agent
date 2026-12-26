@@ -219,7 +219,7 @@ func qdc507CheckCall(selfTest bool) error {
 	return nil
 }
 
-func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, selfTest, app bool) error {
+func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, selfTest, app bool, webID string) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	if err := CheckTools(); err != nil {
@@ -394,6 +394,9 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 	onSent := func(frame []byte) {
 		b.TX.Add(1)
 		stats.sentDown(frame, time.Now())
+		if webID != "" {
+			b.WebFrame(webID, false, frame)
+		}
 		if refs != nil {
 			refs.push(frame)
 		}
@@ -452,6 +455,9 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 			stats.input.add(receivedAt, input)
 			stats.upLimited += limited
 			stats.mu.Unlock()
+			if webID != "" {
+				b.WebFrame(webID, true, playback)
+			}
 			if playout != nil {
 				if playout.push(playback) {
 					b.Dropped.Add(1)

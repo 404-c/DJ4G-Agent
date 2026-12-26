@@ -6,7 +6,7 @@ import (
 )
 
 // AppPCMHello is confined to the integrated gateway's loopback connection.
-// The signed App protocol, watch and webphone handshakes stay unchanged.
+// The signed App protocol and watch greeting stay unchanged.
 const AppPCMHello = "AIRSIMAPP1\n"
 
 // UseCallVolume is called once, before accepting connections.

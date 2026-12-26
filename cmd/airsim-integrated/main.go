@@ -57,7 +57,8 @@ func main() {
 		Phone:       envOr("AIRSIM_PHONE", ""),
 	}
 	go supervise("agent", func() { runAgent(c) })
-	go supervise("recorder", runRecorder)
+	rec := &recorder{}
+	go supervise("recorder", func() { runRecorder(rec) })
 	go supervise("shim", runShimStub)
 	go supervise("front", runFront)
 	if relayEnabled() {
@@ -77,7 +78,7 @@ func main() {
 	go supervise("guard", runGuard)
 	go supervise("retention", runRecordingRetention)
 	go supervise("recordings", runRecordingsServer)
-	gatewayd.Run(os.Args[1:])
+	gatewayd.RunWithWebRecorder(os.Args[1:], rec.web.push)
 }
 
 // supervise 给长驻 goroutine 加 panic 隔离：单个子系统 panic 不再带走整通

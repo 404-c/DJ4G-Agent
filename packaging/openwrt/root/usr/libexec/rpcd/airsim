@@ -120,6 +120,8 @@ sms_send_json() {
 		|| printf '%s\n' '{"error":"发送结果未知，请先核对记录","uncertain":true}'
 }
 
+# Some OpenWrt jq builds omit the regex library. Keep the digit and
+# revision checks below limited to built-in string and codepoint operations.
 call_action_json() {
 	IFS= read -r request
 	# LuCI adds ubus_rpc_session after checking the write ACL. Only the
@@ -131,7 +133,8 @@ call_action_json() {
 		| if .action=="dial" then
 			select((.number|length)>0 and (.operation_id|length)>0) | {action,number,operation_id}
 		  elif .action=="dtmf" then
-			select((.call_id|length)>0 and (.number|length)==1 and (.number|test("^[0-9*#]$"))) | {action,number,call_id}
+			.number as $digit | select((.call_id|length)>0 and ($digit|length)==1
+				and ("0123456789*#" | index($digit) != null)) | {action,number,call_id}
 		  elif .action=="answer" or .action=="hangup" then
 			select((.call_id|length)>0) | {action,call_id}
 		  else {} end' 2>/dev/null) || payload=
@@ -196,7 +199,10 @@ call)
 	call_history) fetch 5 "$AGENT/maintenance/call-history" || printf '{}' ;;
 	call_history_clear)
 		IFS= read -r request
-		revision=$(printf '%s' "$request" | $JQ -er '.revision | select(type=="string" and length==32 and test("^[a-f0-9]{32}$"))') || { printf '{}'; exit 0; }
+		revision=$(printf '%s' "$request" | $JQ -esr '
+			select(length==1) | .[0].revision
+			| select(type=="string" and length==32)
+			| select(explode | all(.[]; (.>=48 and .<=57) or (.>=97 and .<=102)))') || { printf '{}'; exit 0; }
 		postjson 10 '{}' "$AGENT/maintenance/call-history/clear/$revision" || printf '{}' ;;
 	sms_show) sms_item_json show ;;
 	sms_job) fetch 3 "$AGENT/maintenance/sms/job" || printf '%s\n' '{"error":"状态未知"}' ;;

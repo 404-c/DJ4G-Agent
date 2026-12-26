@@ -19,6 +19,8 @@ import (
 const FrameBytes = 320
 
 type Bridge struct {
+	// WebFrame is set once at startup, only by the integrated gateway.
+	WebFrame        WebFrameSink
 	busy            atomic.Bool
 	uplink          atomic.Pointer[uplinkStats]
 	RX              atomic.Uint64
@@ -125,10 +127,8 @@ func (b *Bridge) Handle(ctx context.Context, c net.Conn) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(3 * time.Second))
 	r := bufio.NewReaderSize(c, 4096)
-	hello := make([]byte, len("AIRSIMPCM1\n"))
-	_, e := io.ReadFull(r, hello)
-	app := b.volumePath != "" && string(hello) == AppPCMHello
-	if e != nil || (!app && string(hello) != "AIRSIMPCM1\n") {
+	app, webID, e := b.readGreeting(r)
+	if e != nil {
 		log.Printf("[pcm] handshake failed: %v", e)
 		return
 	}
@@ -171,7 +171,7 @@ func (b *Bridge) Handle(ctx context.Context, c net.Conn) {
 		b.busy.Store(false)
 	}()
 	// No probing or unauthenticated LAN connection can create a DSP scene.
-	if e = b.serve(ctx, c, r, false, app); e != nil && !errors.Is(e, context.Canceled) && !errors.Is(e, io.EOF) && !errors.Is(e, net.ErrClosed) {
+	if e = b.serve(ctx, c, r, false, app, webID); e != nil && !errors.Is(e, context.Canceled) && !errors.Is(e, io.EOF) && !errors.Is(e, net.ErrClosed) {
 		log.Printf("[pcm] serve error: %v", e)
 		b.mu.Lock()
 		b.lastError = e.Error()
@@ -188,10 +188,10 @@ func run(ctx context.Context, name string, args ...string) error {
 	}
 	return nil
 }
-func (b *Bridge) serve(parent context.Context, c net.Conn, r io.Reader, selfTest, app bool) error {
+func (b *Bridge) serve(parent context.Context, c net.Conn, r io.Reader, selfTest, app bool, webID string) error {
 	if qdc507Profile() {
 		// 同一 TCP 会话只握手一次。硬件失败时让客户端重连，不把静音伪装成可用线路。
-		return b.serveQDC507(parent, c, r, selfTest, app)
+		return b.serveQDC507(parent, c, r, selfTest, app, webID)
 	}
 	downGain, upGain := b.streamGains()
 	ctx, cancel := context.WithCancel(parent)
@@ -369,7 +369,7 @@ func (b *Bridge) SelfTest(ctx context.Context, duration time.Duration) error {
 	defer cancel()
 	beforeRX, beforeTX := b.RX.Load(), b.TX.Load()
 	finished := make(chan error, 1)
-	go func() { defer server.Close(); finished <- b.serve(ctx, server, server, true, false) }()
+	go func() { defer server.Close(); finished <- b.serve(ctx, server, server, true, false, "") }()
 	client.SetReadDeadline(time.Now().Add(20 * time.Second))
 	ack := make([]byte, len("AIRSIMREADY"))
 	if _, e := io.ReadFull(client, ack); e != nil {

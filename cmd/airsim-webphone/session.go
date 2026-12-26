@@ -182,7 +182,7 @@ func (p *phone) session(parent context.Context, ws *websocket.Conn, sid, origin 
 			}
 		}
 	}()
-	pcm, err := p.device.open(ctx)
+	pcm, err := p.device.open(ctx, id)
 	stopCheck()
 	<-done
 	if err != nil {
@@ -205,7 +205,7 @@ func (p *phone) session(parent context.Context, ws *websocket.Conn, sid, origin 
 
 // Only the writer loop touches normal WebSocket writes. The reader splits
 // byte-stream fragments into exact PCM frames. A slow tab cannot build a
-// backlog of stale speech. No audio or phone numbers are written to disk.
+// backlog of stale speech. Only the integrated gateway owns recording files.
 func (p *phone) bridge(parent context.Context, ws *websocket.Conn, pcm net.Conn, id, dir string, initial call, live *atomic.Bool, up <-chan []byte) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()

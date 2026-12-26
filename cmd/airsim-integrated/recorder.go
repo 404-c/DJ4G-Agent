@@ -39,6 +39,7 @@ type session struct {
 }
 
 type recorder struct {
+	web      webRecording
 	mu       sync.Mutex
 	active   *session
 	nextID   uint64
@@ -111,6 +112,7 @@ func (r *recorder) start() error {
 		return err
 	}
 	r.active = &session{callID: id, base: base, connID: r.pcmID, up: up, down: down}
+	r.web.start(r.active)
 	log.Printf("recording started conn=%d", r.pcmID)
 	return nil
 }
@@ -124,10 +126,11 @@ func (r *recorder) stop() (string, error) {
 		return path, nil
 	}
 	r.active = nil
+	webErr := r.web.stop()
 	upErr, downErr := s.up.Close(), s.down.Close()
 	r.mu.Unlock()
-	if upErr != nil || downErr != nil {
-		return "", errors.New("recording close failed, raw tracks preserved")
+	if webErr != nil || upErr != nil || downErr != nil {
+		return "", errors.New("recording write or close failed, raw tracks preserved")
 	}
 
 	path, err := mixWAV(s.base)
@@ -327,12 +330,11 @@ func serveControl(r *recorder) error {
 	return server.ListenAndServe()
 }
 
-func runRecorder() {
+func runRecorder(r *recorder) {
 	// 集成版共用全局 logger，不再设置进程级前缀（否则会污染其它组件日志）。
 	if err := os.MkdirAll(recordDir, 0700); err != nil {
 		log.Fatal(err)
 	}
-	r := &recorder{}
 	go func() {
 		if err := serveControl(r); err != nil {
 			log.Fatal(err)

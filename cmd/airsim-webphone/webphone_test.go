@@ -51,7 +51,7 @@ func (d *fixtureDevice) start(ctx context.Context, c command) (string, string) {
 	}
 	return d.now.ID, ""
 }
-func (d *fixtureDevice) open(context.Context) (net.Conn, error) {
+func (d *fixtureDevice) open(_ context.Context, id string) (net.Conn, error) {
 	d.mu.Lock()
 	d.opens++
 	d.mu.Unlock()
@@ -336,8 +336,9 @@ func TestR50AgentToBrowser(t *testing.T) {
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(4 * time.Second))
-	b := make([]byte, len("AIRSIMPCM1\n"))
-	if _, e := io.ReadFull(c, b); e != nil || string(b) != "AIRSIMPCM1\n" {
+	expected := "AIRSIMWEB1\n" + id + "\n"
+	b := make([]byte, len(expected))
+	if _, e := io.ReadFull(c, b); e != nil || string(b) != expected {
 		t.Fatal("wrong PCM hello")
 	}
 	io.WriteString(c, "AIRSIM")
