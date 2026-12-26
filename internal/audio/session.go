@@ -28,12 +28,12 @@ type Bridge struct {
 	Dropped         atomic.Uint64
 	DownlinkLimited atomic.Uint64
 	UplinkLimited   atomic.Uint64
-	UplinkPeak      atomic.Int64
-	mu              sync.Mutex
-	lastError       string
-	downlinkDB      int
-	uplinkDB        int
-	volumePath      string
+
+	mu         sync.Mutex
+	lastError  string
+	downlinkDB int
+	uplinkDB   int
+	volumePath string
 }
 
 func (b *Bridge) Status() map[string]any {
@@ -42,7 +42,7 @@ func (b *Bridge) Status() map[string]any {
 	out := map[string]any{"active": b.busy.Load(), "uplink_frames": b.RX.Load(), "downlink_frames": b.TX.Load(), "silence_frames": b.Silence.Load(), "received_uplink_frames": b.Received.Load(), "dropped_uplink_frames": b.Dropped.Load(), "last_error": b.lastError,
 		"downlink_gain_db": b.downlinkDB, "uplink_gain_db": b.uplinkDB,
 		"downlink_limited_samples": b.DownlinkLimited.Load(), "uplink_limited_samples": b.UplinkLimited.Load(),
-		"uplink_peak": b.UplinkPeak.Load()}
+		"warmup_state": WarmupState(), "uplink_peak": 0}
 	if b.volumePath != "" {
 		v := b.volumeLocked()
 		out["downlink_gain_db"], out["uplink_gain_db"], out["web_uplink_gain_db"] = v.down, v.app, v.web
@@ -53,7 +53,14 @@ func (b *Bridge) Status() map[string]any {
 		out["pacer_target_frames"] = pacerTarget()
 	}
 	if st := b.uplink.Load(); st != nil {
-		out["last_uplink_session"] = st.snapshot()
+		snap := st.snapshot()
+		out["last_uplink_session"] = snap
+		if snap["running"] == true {
+			out["uplink_peak"] = snap["output_peak"]
+		}
+	}
+	if p := cloudInput.Load(); p != nil {
+		out["cloud_uplink"] = p.snapshot()
 	}
 	if p := currentPacer.Load(); p != nil {
 		out["downlink_pacer"] = p.stats()

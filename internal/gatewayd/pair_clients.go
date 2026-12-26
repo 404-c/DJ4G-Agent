@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"strings"
+
+	"airsim.local/dj4g/internal/cloudagent"
 )
 
 func pairAdminLocal(w http.ResponseWriter, r *http.Request) bool {
@@ -44,6 +46,12 @@ func (d *daemon) removePairClient(w http.ResponseWriter, r *http.Request) {
 	calls := d.callsSnapshot(r.Context())
 	if !calls.Available || len(calls.Calls) > 0 || d.bridge.Status()["active"] == true {
 		write(w, 200, map[string]string{"error": "请先结束通话；通话状态未知时不能移除配对"})
+		return
+	}
+	cloudagent.SMSPolicyMu.Lock()
+	defer cloudagent.SMSPolicyMu.Unlock()
+	if cloudagent.RevokeSMSOwner(d.dataDir, input.ID) != nil {
+		write(w, 200, map[string]string{"error": "无法停用短信通知，请重试"})
 		return
 	}
 	if err := d.gateway.RemoveClientIdle(input.ID); err != nil {

@@ -161,7 +161,7 @@ func ingestQMIPdu(storage uint8, index uint32, pdu []byte) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		current, err := mm.WMSRawReadMessage(ctx, storage, index)
-		if err != nil || !bytes.Equal(current, pdu) || owner != scopeFromModem(at) || callActiveFlag.Load() {
+		if err != nil || !bytes.Equal(current, pdu) || owner != scopeFromModem(at) || callActiveFlag.Load() || !sharedSMSSettings().get() {
 			return
 		}
 		if err := mm.WMSDeleteMessage(ctx, storage, index); err != nil {

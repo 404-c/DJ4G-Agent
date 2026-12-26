@@ -17,10 +17,15 @@ type uiCall struct {
 	State     string `json:"state"`
 	Direction string `json:"direction"`
 }
+type missedCall struct {
+	Number string `json:"number"`
+	Ended  string `json:"ended_at"`
+}
 type uiCalls struct {
-	Available bool     `json:"available"`
-	Calls     []uiCall `json:"calls"`
-	Error     string   `json:"error,omitempty"`
+	Missed    []missedCall `json:"missed,omitempty"`
+	Available bool         `json:"available"`
+	Calls     []uiCall     `json:"calls"`
+	Error     string       `json:"error,omitempty"`
 }
 
 func (d *daemon) callsSnapshot(parent context.Context) uiCalls {
@@ -28,6 +33,7 @@ func (d *daemon) callsSnapshot(parent context.Context) uiCalls {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", "http://127.0.0.1:8575/api/calls/status", nil)
+	req.Header.Set("X-AirSIM-UI", "missed")
 	resp, err := d.client.Do(req)
 	if err != nil {
 		result.Error = "无法读取通话状态，已暂停拨号操作"
@@ -35,6 +41,7 @@ func (d *daemon) callsSnapshot(parent context.Context) uiCalls {
 	}
 	defer resp.Body.Close()
 	var state struct {
+		Missed    []missedCall    `json:"recent_missed"`
 		Active    json.RawMessage `json:"active"`
 		Calls     []uiCall        `json:"calls"`
 		LastError string          `json:"last_poll_error"`
@@ -62,6 +69,15 @@ func (d *daemon) callsSnapshot(parent context.Context) uiCalls {
 			result.Calls = []uiCall{}
 			result.Error = "通话身份无效，已暂停操作"
 			return result
+		}
+	}
+	for _, m := range state.Missed {
+		if !uiDialNumber.MatchString(m.Number) {
+			m.Number = ""
+		}
+		result.Missed = append(result.Missed, m)
+		if len(result.Missed) >= 5 {
+			break
 		}
 	}
 	result.Available = true
@@ -99,6 +115,13 @@ func (d *daemon) callAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		payload["number"], payload["operation_id"] = input.Number, "luci-"+input.OperationID
+	case "dtmf":
+		if !uiCallID.MatchString(input.CallID) || len(input.Number) != 1 || !strings.Contains("0123456789*#", input.Number) || input.OperationID != "" {
+			write(w, 200, map[string]string{"error": "无效的通话或按键"})
+			return
+		}
+		payload["digit"] = input.Number
+		payload["call_id"] = input.CallID
 	case "answer", "hangup":
 		if !uiCallID.MatchString(input.CallID) {
 			write(w, 200, map[string]any{"error": "请先选择要操作的通话"})
@@ -142,7 +165,7 @@ func (d *daemon) callAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var confirmed bool
-	field := map[string]string{"dial": "dialing", "answer": "answered", "hangup": "hung_up"}[input.Action]
+	field := map[string]string{"dial": "dialing", "answer": "answered", "hangup": "hung_up", "dtmf": "ok"}[input.Action]
 	_ = json.Unmarshal(result[field], &confirmed)
 	var id string
 	_ = json.Unmarshal(result["backend_id"], &id)

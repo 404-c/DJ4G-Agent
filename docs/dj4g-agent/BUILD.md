@@ -1,8 +1,10 @@
 # 构建与部署
 
+> [0.1.2-r54 本地测试说明](R54.md) · 已发布的下载包和校验值仍对应 r53。请勿用 r53 的校验值验证本地包。
+
 [r53 变更与验证范围](R53.md) · [安装发布包](INSTALL.md) · [校验清单及签名](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r53)
 
-当前工作树运行 `make ipk` 会生成 `dist/dj4g-agent_0.1.2-r53_aarch64_cortex-a53.ipk`，同时离线编译[网页语音服务](../../cmd/airsim-webphone)和独立的 [随行号本机检查工具](../../cmd/suixinghao-check/README.md)。要复查它，请单独运行 `(cd cmd/suixinghao-check && GOPROXY=off go test -mod=vendor -race ./... && go vet -mod=vendor ./...)`。
+在 r53 发布标签下运行 `make ipk` 会生成 `dist/dj4g-agent_0.1.2-r53_aarch64_cortex-a53.ipk`，同时离线编译[网页语音服务](../../cmd/airsim-webphone)和独立的 [随行号本机检查工具](../../cmd/suixinghao-check/README.md)。要复查它，请单独运行 `(cd cmd/suixinghao-check && GOPROXY=off go test -mod=vendor -race ./... && go vet -mod=vendor ./...)`。
 
 用 `node --test scripts/manage.test.mjs scripts/console.test.mjs` 检查维护页的发布链接和更新缓存。检查通话音量功能时，另用 Node.js 运行 `node --test scripts/console.test.mjs scripts/webphone.test.mjs`，再用 Python 3 和 jq 执行 `python3 scripts/call-volume.test.py -v`。这些测试使用模拟输入和临时配置。
 

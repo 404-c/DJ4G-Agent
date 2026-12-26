@@ -40,12 +40,14 @@ var errCloudSession = errors.New("cloud session terminal")
 var mediaCredsMu sync.Mutex
 
 type creds struct {
-	CallUUID  string `json:"call_uuid"`
-	CallID    string `json:"call_id"`
-	Secret    string `json:"call_secret"`
-	Direction string `json:"direction,omitempty"`
-	ExpiresAt string `json:"expires_at"`
-	UpdatedAt int64  `json:"updated_at"`
+	PeerID     string `json:"peer_call_id"`
+	Generation uint64 `json:"generation"`
+	CallUUID   string `json:"call_uuid"`
+	CallID     string `json:"call_id"`
+	Secret     string `json:"call_secret"`
+	Direction  string `json:"direction,omitempty"`
+	ExpiresAt  string `json:"expires_at"`
+	UpdatedAt  int64  `json:"updated_at"`
 }
 
 func runCloudMedia() {
@@ -89,12 +91,13 @@ func runCloudMedia() {
 		logger.Print("media session start")
 		// 一次 relay 抖动/PCM 繁忙/WS 断开不应让本通永久无声：通话仍在且凭据
 		// 未变时重建会话（最多 3 次，500ms→1s→2s 退避）；终态错误才标记 ended。
+		var hints atomic.Int32
 		backoff := 500 * time.Millisecond
 		for attempt := 0; ; attempt++ {
 			if base != deviceRelayWSBaseURL() {
 				break
 			}
-			serr := runSession(c, *credPath, base, *pcmAddr, *pcmSign, *keyPath, logger)
+			serr := runSession(c, *credPath, base, *pcmAddr, *pcmSign, *keyPath, logger, &hints)
 			if serr == nil {
 				logger.Print("media session end")
 				ended[c.CallUUID] = true
@@ -103,7 +106,7 @@ func runCloudMedia() {
 			logger.Printf("media session error attempt=%d", attempt+1)
 			terminal := errors.Is(serr, errCloudSession) || !callStillActive(c.CallID) || attempt >= 3
 			cc, cerr := readCreds(*credPath)
-			credsChanged := cerr != nil || cc.CallUUID != c.CallUUID
+			credsChanged := cerr != nil || !c.sameMedia(cc)
 			if terminal || credsChanged {
 				logger.Print("media session ended")
 				ended[c.CallUUID] = true
@@ -176,7 +179,7 @@ func readCreds(path string) (creds, error) {
 	return c, err
 }
 
-func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath string, logger *log.Logger) error {
+func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath string, logger *log.Logger, hints *atomic.Int32) error {
 	// 每通会话独立的首帧状态：downlinkStarted 是进程级变量，不复位的话第二通
 	// 永远不会再发 pcm_first_frame。
 	downlinkStarted.Store(false)
@@ -234,6 +237,8 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	errCh := make(chan error, 6)
 	up, down := newCloudFrames(), newCloudFrames()
 	var mediaLive atomic.Bool
+	var network audio.CloudProgress
+	network.Hints.Store(hints.Load())
 	go func() {
 		for {
 			mt, data, e := ws.ReadMessage()
@@ -251,6 +256,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 			if mt != websocket.BinaryMessage || len(data) == 0 || !mediaLive.Load() {
 				continue
 			}
+			network.Add(uint64((up.used + len(data)) / audio.FrameBytes))
 			up.push(data)
 		}
 	}()
@@ -274,7 +280,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 			case <-time.After(time.Second):
 			}
 			cc, err := readCreds(credPath)
-			if err != nil || cc.CallUUID != c.CallUUID {
+			if err != nil || !c.sameMedia(cc) {
 				logger.Print("credentials changed, close session")
 				ws.Close()
 				return
@@ -349,6 +355,8 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	logger.Printf("pcm ready at %s", time.Now().Format("15:04:05.000"))
 	// PCM 握手成功后才允许上行帧进队列，并补发 pcm_ready（旧代码在 PCM 建立
 	// 之前就发 pcm_ready，App 可能在新 peer 上错过里程碑）。
+	network.Start()
+	defer network.Stop()
 	mediaLive.Store(true)
 	wsText(ws, "pcm_ready")
 	// 里程碑帧可能被 relay 丢掉，或 App 的 media peer 在帧发出后才建立
@@ -376,13 +384,20 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 
 	go func() {
 		ticks := 0
+		stall := cloudStall{budget: hints}
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(time.Second):
 			}
-			if !callStillActive(c.CallID) {
+			keep, active := cloudCallState(ctx, c.CallID)
+			frames := network.Frames.Load()
+			if stall.due(time.Now(), frames, active && c.ownsMedia(ctx, credPath)) {
+				network.Hints.Store(hints.Load())
+				sendRecovery(ctx, ws, c, credPath, &network, frames)
+			}
+			if !keep {
 				logger.Printf("call ended locally, closing media session")
 				// 旧实现直接断 WS，App 只能等超时；先发 remote_ended 让 App 立即收尾。
 				wsText(ws, "remote_ended")
@@ -706,7 +721,7 @@ func sessionControlID(session creds, id, uuid string) string {
 	if session.CallID == "" || session.CallUUID == "" || (uuid != "" && uuid != session.CallUUID) {
 		return ""
 	}
-	if id != "" && id != session.CallID && id != "outgoing-"+session.CallUUID {
+	if id != "" && id != session.CallID && id != session.PeerID && id != "outgoing-"+session.CallUUID {
 		return ""
 	}
 	return session.CallID

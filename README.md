@@ -1,5 +1,7 @@
 # DJ4G-Agent
 
+> [0.1.2-r54 本地测试说明](docs/dj4g-agent/R54.md) · 已发布的下载包和校验值仍对应 r53。请勿用 r53 的校验值验证本地包。
+
 把大疆 4G 模块（DJI Cellular，QDC507）接到 OpenWrt 路由器上，用 iPhone 的 **AirSIM** 接打电话、收发模块 SIM 卡的短信。路由器负责控制模组、传输语音和保存记录，也能在 LuCI **设备概览** 直接接打电话，在 **短信与录音** 收发短信和管理录音。
 
 [下载 r53](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r53) · [安装与配对](docs/dj4g-agent/INSTALL.md) · [离线构建](docs/dj4g-agent/BUILD.md) · [常见问题](docs/dj4g-agent/TROUBLESHOOTING.md) · [来源与许可](FORK-NOTICE.md)

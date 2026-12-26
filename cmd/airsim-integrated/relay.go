@@ -247,7 +247,7 @@ func injectSimSlot(body []byte, slot string) ([]byte, bool) {
 	if err := dec.Decode(&m); err != nil {
 		return body, false
 	}
-	if ev, _ := m["event"].(string); ev != "incoming_sms" {
+	if ev, _ := m["event"].(string); ev != "incoming_sms" || m["e2e"] != nil {
 		return body, false
 	}
 	if cur, ok := m["sim_slot"].(string); ok && strings.TrimSpace(cur) != "" {
@@ -703,7 +703,13 @@ func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdenti
 					if localID, _ := res["call_id"].(string); localID != "" {
 						cid = localID
 					}
-					writeCloudMediaCreds(cid, uuid, secret, "outgoing", logger)
+					peer, _ := c["call_id"].(string)
+					gen, _ := c["generation"].(float64)
+					var generation uint64
+					if gen > 0 && gen < 1<<53 && float64(uint64(gen)) == gen {
+						generation = uint64(gen)
+					}
+					writeCloudMediaCreds(cid, uuid, secret, "outgoing", peer, generation, logger)
 				}
 			}
 		}
@@ -872,11 +878,12 @@ func recordCloudMedia(path string, body []byte, logger *log.Logger) {
 		return
 	}
 	var v struct {
-		CallID    string `json:"call_id"`
-		CallUUID  string `json:"call_uuid"`
-		Secret    string `json:"call_secret"`
-		ExpiresAt string `json:"expires_at"`
-		Event     string `json:"event"`
+		CallID     string `json:"call_id"`
+		CallUUID   string `json:"call_uuid"`
+		Secret     string `json:"call_secret"`
+		ExpiresAt  string `json:"expires_at"`
+		Event      string `json:"event"`
+		Generation uint64 `json:"generation"`
 	}
 	if json.Unmarshal(body, &v) != nil || v.CallUUID == "" || v.Secret == "" {
 		return
@@ -891,7 +898,7 @@ func recordCloudMedia(path string, body []byte, logger *log.Logger) {
 	}
 	rec := map[string]any{
 		"call_id": v.CallID, "call_uuid": v.CallUUID, "call_secret": v.Secret,
-		"direction":  dir,
+		"direction": dir, "generation": v.Generation, "peer_call_id": v.CallID,
 		"expires_at": v.ExpiresAt, "event": v.Event, "updated_at": time.Now().Unix(),
 	}
 	b, err := json.Marshal(rec)
@@ -1046,11 +1053,11 @@ func postCallStateOnce(push pushIdentity, agentID, callID, callUUID string, gene
 
 // writeCloudMediaCreds 模拟 relay 的 /v2/events/call 凭据落盘，让云端媒体桥
 // 能处理呼出电话（原版 agent 在 dial 命令里直接拿到 call_uuid/call_secret）。
-func writeCloudMediaCreds(callID, callUUID, secret, direction string, logger *log.Logger) {
+func writeCloudMediaCreds(callID, callUUID, secret, direction, peer string, generation uint64, logger *log.Logger) {
 	rec := map[string]any{
 		"call_id": callID, "call_uuid": callUUID, "call_secret": secret,
-		"direction": direction,
-		"event":     "outgoing_call", "updated_at": time.Now().Unix(),
+		"direction": direction, "peer_call_id": peer, "generation": generation,
+		"event": direction + "_call", "updated_at": time.Now().Unix(),
 	}
 	b, err := json.Marshal(rec)
 	if err != nil {

@@ -84,9 +84,8 @@ status_json() {
 
 sms_list_json() {
 	IFS= read -r request
-	page=$(printf '%s' "$request" | $JQ -r '.page // 1' 2>/dev/null)
-	case "$page" in ''|*[!0-9]*) page=1 ;; esac
-	fetch 6 "$AGENT/maintenance/sms/list?page=$page" || printf '%s\n' '{"error":"无法读取短信"}'
+	payload=$(printf '%s' "$request" | $JQ -ce '{page:(.page//"1"),query:(.query//""),peer:(.peer//""),threads:(.threads==true),unread:(.unread==true)}') || return
+	printf '%s' "$payload" | curl -q --noproxy '*' -fs --max-time 6 -H 'Content-Type: application/json' --data-binary @- "$AGENT/maintenance/sms/filter" 2>/dev/null || printf '%s\n' '{"error":"无法读取短信"}'
 }
 
 sms_item_json() {
@@ -94,7 +93,9 @@ sms_item_json() {
 	id=$(printf '%s' "$request" | $JQ -r '.id // ""' 2>/dev/null)
 	case "$id" in ''|*[!0-9a-f]*) printf '%s\n' '{"error":"无效短信 ID"}'; return ;; esac
 	[ "${#id}" = 32 ] || { printf '%s\n' '{"error":"请刷新短信列表"}'; return; }
-	if [ "$1" = show ]; then
+	if [ "$1" = read ]; then
+		postjson 6 '{}' "$AGENT/maintenance/sms/read/$id" || printf '{}'
+	elif [ "$1" = show ]; then
 		fetch 6 "$AGENT/maintenance/sms/show/$id" || printf '%s\n' '{"error":"无法读取短信"}'
 	else
 		postjson 10 '{}' "$AGENT/maintenance/sms/delete/$id" || printf '%s\n' '{"error":"删除失败，请刷新核对"}'
@@ -129,6 +130,8 @@ call_action_json() {
 		| select((keys - ["action","number","call_id","operation_id"]) == [] and all(.[]; type=="string"))
 		| if .action=="dial" then
 			select((.number|length)>0 and (.operation_id|length)>0) | {action,number,operation_id}
+		  elif .action=="dtmf" then
+			select((.call_id|length)>0 and (.number|length)==1 and (.number|test("^[0-9*#]$"))) | {action,number,call_id}
 		  elif .action=="answer" or .action=="hangup" then
 			select((.call_id|length)>0) | {action,call_id}
 		  else {} end' 2>/dev/null) || payload=
@@ -176,7 +179,7 @@ run_mode_set() {
 
 case "$1" in
 list)
-	printf '%s\n' '{"sms_show":{"id":""},"sms_job":{},"sms_status":{},"recordings_list":{},"recordings_delete":{"name":""},"recordings_delete_all":{},"sms_delete":{"id":""},"sms_delete_all":{"revision":""},"sms_send":{"num":"","text":""},"device_read":{"config":""},"device_write":{"config":""},"sms_list":{"page":""},"pair_clients":{},"pair_remove":{"id":""},"kernel_status":{},"status":{},"selfcheck":{},"audio_catalog":{},"settings_get":{},"settings_save":{"config":""},"diagnostics":{},"updates":{"previews":true},"updates_status":{},"updates_policy":{"config":""},"update_install":{"tag":""},"pair_start":{},"pair_cancel":{},"number_refresh":{},"start":{},"stop":{},"call_action":{"action":"","number":"","call_id":"","operation_id":""},"run_mode":{},"run_mode_set":{"mode":""}}'
+	printf '%s\n' '{"sms_show":{"id":""},"sms_job":{},"sms_status":{},"recordings_list":{},"recordings_delete":{"name":""},"recordings_delete_all":{},"sms_delete":{"id":""},"sms_delete_all":{"revision":""},"sms_send":{"num":"","text":""},"device_read":{"config":""},"device_write":{"config":""},"sms_list":{"page":"","query":"","peer":"","threads":true,"unread":true},"sms_read":{"id":""},"sms_privacy":{"notice":true},"pair_clients":{},"pair_remove":{"id":""},"kernel_status":{},"status":{},"selfcheck":{},"audio_catalog":{},"settings_get":{},"settings_save":{"config":""},"diagnostics":{},"updates":{"previews":true},"updates_status":{},"updates_policy":{"config":""},"update_install":{"tag":""},"pair_start":{},"pair_cancel":{},"number_refresh":{},"start":{},"stop":{},"call_action":{"action":"","number":"","call_id":"","operation_id":""},"run_mode":{},"run_mode_set":{"mode":""}}'
 	;;
 call)
 	case "$2" in
@@ -185,6 +188,11 @@ call)
 	run_mode_set) run_mode_set ;;
 	sms_status) fetch 5 "$ADMIN/sms/status" || printf '%s\n' '{"available":false}' ;;
 	sms_list) sms_list_json ;;
+	sms_read) sms_item_json read ;;
+	sms_privacy)
+		IFS= read -r request
+		payload=$(printf '%s' "$request" | $JQ -ce 'select((.notice|type)=="boolean")|{notice}') || { printf '{}'; exit 0; }
+		postjson 15 "$payload" "$AGENT/maintenance/sms/privacy" || printf '{}' ;;
 	sms_show) sms_item_json show ;;
 	sms_job) fetch 3 "$AGENT/maintenance/sms/job" || printf '%s\n' '{"error":"状态未知"}' ;;
 	recordings_list)
@@ -246,11 +254,11 @@ call)
 		status_json | $JQ -c '{
 			product, version, running,
 			sim: {sim_inserted:.sim.sim_inserted, sim_state:.sim.sim_state, cellular_state:.sim.cellular_state, reg_status_text:.sim.reg_status_text, operator:.sim.operator, signal_dbm:.sim.signal_dbm},
-			audio: {active:.audio.active, uplink_frames:.audio.uplink_frames, downlink_frames:.audio.downlink_frames,
+			audio: {active:.audio.active,warmup_state:.audio.warmup_state, uplink_frames:.audio.uplink_frames, downlink_frames:.audio.downlink_frames,
 				silence_frames:.audio.silence_frames, downlink_limited_samples:.audio.downlink_limited_samples,
 				downlink_gain_db:.audio.downlink_gain_db, uplink_gain_db:.audio.uplink_gain_db, web_uplink_gain_db:.audio.web_uplink_gain_db, has_error:((.audio.last_error // "")!=""),
 				uplink_jitter_enabled:.audio.uplink_jitter_enabled, downlink_pacer_enabled:.audio.downlink_pacer_enabled,
-				pacer_target_frames:.audio.pacer_target_frames, last_uplink_session:.audio.last_uplink_session},
+				pacer_target_frames:.audio.pacer_target_frames, cloud_uplink:.audio.cloud_uplink,last_uplink_session:.audio.last_uplink_session},
 			gateway: {paired_clients:.gateway.paired_clients, pcm_active:.gateway.pcm_active, last_event:.gateway.last_event},
 			relay: {configured:.relay.configured, cloud_enabled:.relay.cloud_enabled},
 			ports: {control:.control_port, pairing:.pairing_port, pcm:.pcm_port}

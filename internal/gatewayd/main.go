@@ -484,7 +484,7 @@ func (d *daemon) startPair(w http.ResponseWriter, r *http.Request) {
 	d.adMu.Lock()
 	var ad *zeroconf.Server
 	if i, err := net.InterfaceByName(d.ifname); err == nil {
-		ad, _ = zeroconf.RegisterProxy("AirSIM-MU300-"+s.ID[:8], "_airsim-pair._tcp", "local.", d.settings.PairPort, "airsim-"+s.ID[:8], []string{d.lan}, []string{"v=1", "session=" + s.ID, "key=" + s.Public, fmt.Sprintf("expires=%d", s.Expires)}, []net.Interface{*i})
+		ad, _ = zeroconf.RegisterProxy("AirSIM-MU300-"+s.ID[:8], "_airsim-pair._tcp", "local.", d.settings.PairPort, "airsim-"+s.ID[:8], []string{d.lan}, []string{"v=1", "e2e=1", "session=" + s.ID, "key=" + s.Public, fmt.Sprintf("expires=%d", s.Expires)}, []net.Interface{*i})
 		if ad != nil {
 			ad.TTL(30)
 		}
@@ -539,7 +539,9 @@ func (d *daemon) pairInfo(w http.ResponseWriter, r *http.Request) {
 		write(w, 410, map[string]string{"error": "pairing_expired"})
 		return
 	}
-	write(w, 200, s.Info())
+	info := s.Info()
+	info["capabilities"] = map[string]int{"e2e_sms": 1}
+	write(w, 200, info)
 }
 func (d *daemon) claim(w http.ResponseWriter, r *http.Request) {
 	if !method(w, r, "POST") {
@@ -586,6 +588,16 @@ func (d *daemon) claim(w http.ResponseWriter, r *http.Request) {
 	result := map[string]any{"configured": true, "local_mode": true}
 	pushConfigured := false
 	localMode, _ := reg["local_mode"].(bool)
+	raw, offered := reg["e2e_key"]
+	delete(reg, "e2e_key")
+	delete(reg, "pairing_client_id")
+	if offered && localMode {
+		write(w, 400, map[string]string{"error": "invalid_sms_pairing"})
+		return
+	}
+	var policy cloudagent.SMSSecrets
+	cloudagent.SMSPolicyMu.Lock()
+	defer cloudagent.SMSPolicyMu.Unlock()
 	if localMode {
 		if enabled, _ := reg["cloud_enabled"].(bool); enabled {
 			write(w, 400, map[string]string{"error": "local_mode_cloud_conflict"})
@@ -593,6 +605,15 @@ func (d *daemon) claim(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		result = nil
+		device, _ := reg["device_id"].(string)
+		if offered || (d.dataDir != "" && device != "") {
+			var err error
+			policy, err = cloudagent.StageSMSPair(d.dataDir, device, d.deviceID, s.ID, localSecret, raw, offered)
+			if err != nil {
+				write(w, 400, map[string]string{"error": "invalid_sms_pairing"})
+				return
+			}
+		}
 		prepareRegistration(reg, d.deviceID)
 		body, _ := json.Marshal(reg)
 		defer clear(body)
@@ -630,6 +651,10 @@ func (d *daemon) claim(w http.ResponseWriter, r *http.Request) {
 		if err := cloudagent.SetLocalModeBlocked(d.dataDir, localMode); err != nil {
 			log.Printf("本地模式状态写入失败: %v", err)
 		}
+	}
+	if policy.Owner != "" && policy.Store(d.dataDir) != nil {
+		pairStorageFailure(w)
+		return
 	}
 	// Agent HTTP 200 acknowledges validation and persistence. Its configured
 	// field describes cloud push readiness, which can be false for a valid

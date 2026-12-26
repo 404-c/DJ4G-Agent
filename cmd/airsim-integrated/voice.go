@@ -2,7 +2,6 @@
 package main
 
 import (
-	"airsim.local/dj4g/internal/audio"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -21,6 +20,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"airsim.local/dj4g/internal/audio"
 )
 
 type hideck struct {
@@ -340,6 +341,7 @@ type callBook struct {
 	mu sync.Mutex
 
 	history []callRecord
+	missed  []callRecord
 	seen    map[string]*liveCall
 	missAt  map[string]time.Time
 	rev     uint64
@@ -493,6 +495,10 @@ func (b *callBook) endLocked(id string) {
 		Missed: prev.State == "incoming", ConnectedAt: connected, AndroidID: endID,
 		SourceAgentID: localAgentID, SourceCallID: endID,
 	})
+	if h := b.history[len(b.history)-1]; h.Missed && h.ConnectedAt == nil && h.Direction == "incoming" {
+		b.missed = append([]callRecord{h}, b.missed...)
+		b.missed = b.missed[:min(5, len(b.missed))]
+	}
 	if len(b.history) > 30 {
 		b.history = b.history[len(b.history)-30:]
 	}
@@ -985,13 +991,31 @@ func (s *server) uniqueRingingIncomingID() (string, bool) {
 }
 
 func (s *server) handleCallsStatus(w http.ResponseWriter, r *http.Request) {
-	vWriteJSON(w, 200, s.callStatusPayload())
+	payload := s.callStatusPayload()
+	if kind := r.Header.Get("X-AirSIM-UI"); kind == "live" || kind == "missed" {
+		_, live, _ := s.book.snapshot()
+		calls := make([]map[string]any, 0, len(live))
+		for _, m := range live {
+			calls = append(calls, map[string]any{"id": m.id(), "state": m.State, "number": m.Number, "direction": m.Direction})
+		}
+		payload["calls"] = calls
+		if len(live) == 0 {
+			payload["active"] = nil
+		}
+	}
+	if r.Header.Get("X-AirSIM-UI") == "missed" {
+		s.book.mu.Lock()
+		payload["recent_missed"] = append([]callRecord(nil), s.book.missed...)
+		s.book.mu.Unlock()
+	}
+	vWriteJSON(w, 200, payload)
 }
 
 // sessionBase 取“启动时刻毫秒数”与上一轮基线的较大值，保证重启后 revision 仍单调、
 // 客户端光标永远不会领先于服务端（否则会退化成立即返回、空转）。
 var sessionBase uint64
 var lastPersist uint64
+var persistMu sync.Mutex
 
 const baseStatePath = "/var/lib/mu300voice.revbase"
 
@@ -1002,6 +1026,8 @@ const baseStatePath = "/var/lib/mu300voice.revbase"
 // persistRevision 把“已经发给客户端的最大 revision”落盘。
 // 重启时基准取 max(现在, 落盘值)，保证 revision 单调、客户端游标不会领先。
 func persistRevision(v uint64) {
+	persistMu.Lock()
+	defer persistMu.Unlock()
 	if v <= lastPersist+2 {
 		return
 	}
@@ -1383,9 +1409,12 @@ type smsSettingsStore struct {
 	Auto bool
 }
 
+var sharedSMSSettings = sync.OnceValue(loadSMSSettings)
+
 func loadSMSSettings() *smsSettingsStore {
 	st := &smsSettingsStore{Auto: true}
-	if b, err := os.ReadFile(smsSettingsPath); err == nil {
+	if b, err := os.ReadFile(smsSettingsPath); !os.IsNotExist(err) {
+		st.Auto = false
 		var v struct {
 			AutoCleanup *bool `json:"auto_cleanup_me"`
 		}
@@ -1402,55 +1431,47 @@ func (st *smsSettingsStore) get() bool {
 	return st.Auto
 }
 
-func (st *smsSettingsStore) set(v bool) {
+func (st *smsSettingsStore) set(v bool) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if err := savePrivateJSON(smsSettingsPath, map[string]bool{"auto_cleanup_me": v}); err != nil {
+		return err
+	}
 	st.Auto = v
-	b, _ := json.Marshal(map[string]bool{"auto_cleanup_me": v})
-	_ = os.WriteFile(smsSettingsPath, b, 0600)
+	return nil
 }
 
 func (s *server) handleSMS(w http.ResponseWriter, r *http.Request) {
-	all := []smsItem{}
-	// Hideck 统一以 PDU 模式接收并持久化短信；不要再直读模组切换 CMGF，
-	// 否则新回复可能落在文本模式，被 Hideck 当成完整 TPDU 而解析失败。
-	contacts, contactErr := s.hc.smsContacts()
-	if contactErr == nil {
-		for i, ct := range contacts {
-			if i >= 20 {
-				break
-			}
-			thread, err := s.hc.smsThread(ct.Peer)
-			if err != nil {
-				continue
-			}
-			for j := range thread {
-				all = append(all, toSMS(&thread[j]))
-			}
-		}
-	}
-	if len(all) == 0 && contactErr != nil {
-		vWriteJSON(w, 502, map[string]any{"error": contactErr.Error()})
+	msgs, ok := writePhoneInbox(w, r)
+	if !ok {
 		return
 	}
-	seen := make(map[string]bool, len(all))
-	unique := all[:0]
-	for _, item := range all {
-		key := item.Sender + "\x00" + item.Content + "\x00" + item.Timestamp
-		if seen[key] {
-			continue
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte("["))
+	enc := json.NewEncoder(w)
+	for i, m := range msgs {
+		if i > 0 {
+			w.Write([]byte(","))
 		}
-		seen[key] = true
-		unique = append(unique, item)
+		if enc.Encode(phoneSMS(m)) != nil {
+			return
+		}
 	}
-	sort.SliceStable(unique, func(i, j int) bool { return unique[i].Timestamp < unique[j].Timestamp })
-	vWriteJSON(w, 200, unique)
+	w.Write([]byte("]"))
+}
+
+func requestSMSRefresh(w http.ResponseWriter, r *http.Request) {
+	select {
+	case smsRescan <- "phone":
+	default:
+	}
+	vWriteJSON(w, 200, map[string]any{"ok": true, "queued": true, "deferred": callActiveFlag.Load()})
 }
 
 func (s *server) handleSMSStatus(w http.ResponseWriter, r *http.Request) {
 	pollErr, last := smsHealth.status()
 	vWriteJSON(w, 200, map[string]any{
-		"auto_cleanup_me": true, "count": len(db.list()), "last_poll_error": pollErr,
+		"auto_cleanup_me": s.smsSet == nil || s.smsSet.get(), "count": len(db.list()), "last_poll_error": pollErr,
 		"backend": map[string]any{"source": "native", "last_success_at": last},
 	})
 }
@@ -1493,7 +1514,7 @@ func (s *server) handleSMSSend(w http.ResponseWriter, r *http.Request) {
 func runVoiceServer(listen, phone string) {
 	hc := &hideck{device: "DJ4G", phone: phone}
 	initSessionBase()
-	s := &server{hc: hc, voiceAT: hc.at, book: &callBook{}, smsSet: loadSMSSettings()}
+	s := &server{hc: hc, voiceAT: hc.at, book: &callBook{}, smsSet: sharedSMSSettings()}
 	go func() {
 		for range callRefreshPoke {
 			_ = s.callStatusPayload()
@@ -1634,8 +1655,23 @@ func runVoiceServer(listen, phone string) {
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&in)
 		vWriteJSON(w, 200, map[string]any{"ok": true, "muted": in.Muted})
 	})
+	var warmRequest atomic.Bool
 	mux.HandleFunc("/api/calls/audio/host/warmup", func(w http.ResponseWriter, r *http.Request) {
-		vWriteJSON(w, 200, map[string]any{"ok": true, "audio_available": true, "warmed_up": true})
+		host := audioHostConfig()
+		if r.Method == http.MethodPost && callActiveFlag.Load() && !audio.SessionActive() && host["warmup_state"] == "idle" && os.Getenv("AIRSIM_NO_PREWARM") == "" && warmRequest.CompareAndSwap(false, true) {
+			// Never hold up answer signalling while the audio guard starts.
+			go func() {
+				defer warmRequest.Store(false)
+				if callActiveFlag.Load() && !audio.SessionActive() && audio.WarmupState() == "idle" {
+					guardPOST(guardPrewarm + "/prewarm")
+				}
+			}()
+			host["warmup_requested"] = true
+			host["warmup_state"] = "requested"
+		} else {
+			host["warmup_requested"] = warmRequest.Load() || host["warmup_state"] == "requested"
+		}
+		vWriteJSON(w, 200, host)
 	})
 	mux.HandleFunc("/api/calls/media-owner", func(w http.ResponseWriter, r *http.Request) {
 		callID := r.URL.Query().Get("call_id")
@@ -1655,33 +1691,10 @@ func runVoiceServer(listen, phone string) {
 		} else {
 			_ = os.Remove("/run/airsim-audio-host")
 		}
-		vWriteJSON(w, 200, map[string]any{"ok": true, "audio_available": true, "registered": true})
+		vWriteJSON(w, 200, map[string]any{"ok": true, "audio_available": audioHostConfig()["audio_available"], "registered": in.Enabled})
 	})
 	mux.HandleFunc("/api/calls/audio/host/config", func(w http.ResponseWriter, r *http.Request) {
-		// 字段按 iOS MaVoAudioHostConfig 的真实 CodingKeys 输出：缺 vendor_id/product_id/
-		// location_id/route_ready 会让 App 端解码直接失败（进而反复重拉）。
-		vWriteJSON(w, 200, map[string]any{
-			"ok":                   true,
-			"audio_available":      true,
-			"vendor_id":            0x2c7c,
-			"product_id":           0x0125,
-			"location_id":          0x001d0000,
-			"route_ready":          true,
-			"route_session_ready":  true,
-			"route_running":        true,
-			"route_error":          "",
-			"statistics_available": false,
-			"pcm_host":             "airsim.example.com",
-			"pcm_port":             9545,
-			"channels":             1,
-			"frame_ms":             20,
-			"warmed_up":            true,
-			"audio_tls":            true,
-			"codec":                "pcm_s16le",
-			"sample_rate":          8000,
-			"frame_bytes":          320,
-			"mode":                 "local",
-		})
+		vWriteJSON(w, 200, audioHostConfig())
 	})
 	mux.HandleFunc("/api/system/power", func(w http.ResponseWriter, r *http.Request) {
 		// 移植自作者 agent 的 /api/system/power：只读 sysfs 的温度/电源遥测。
@@ -1775,10 +1788,14 @@ func runVoiceServer(listen, phone string) {
 		for {
 			call := s.callStatusPayload()
 			rev, _ := call["revision"].(uint64)
+			smsVersion := db.smsRevision()
+			rev += smsVersion
+			persistRevision(rev)
 			// rev != after 立即返回（含 App 用无效游标 MAX 的情况，见 /api/calls/events）。
 			if rev != after || !time.Now().Before(deadline) {
+				_, pending := db.progress(smsReader(r))
 				vWriteJSON(w, 200, map[string]any{
-					"revision": rev, "sms_revision": smsRev(), "sms_pending": smsPending(), "call": call,
+					"revision": rev, "sms_revision": sessionBase + smsVersion, "sms_pending": pending, "call": call,
 				})
 				return
 			}
@@ -1868,52 +1885,18 @@ func runVoiceServer(listen, phone string) {
 	mux.HandleFunc("/api/sms", s.handleSMS)
 	mux.HandleFunc("/api/sms/status", s.handleSMSStatus)
 	mux.HandleFunc("/api/sms/send", s.handleSMSSend)
-	mux.HandleFunc("/api/sms/ack", func(w http.ResponseWriter, r *http.Request) {
-		// App 在本地保存成功后提交已送达的 id。开启「读取后自动清理模块短信」时，
-		// 这里同步删除 Hideck 的历史，避免两端各留一份、删了又回来。
-		var in struct {
-			IDs []string `json:"ids"`
-		}
-		_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&in)
-		// 默认开启「读取后自动清理模块短信」；App 里关掉开关即停止删除。
-		deleted, failed := 0, 0
-		if s.smsSet.get() {
-			for _, id := range in.IDs {
-				rest := strings.TrimPrefix(strings.TrimSpace(id), "hideck-")
-				num := rest
-				if i := strings.IndexByte(rest, '-'); i > 0 {
-					num = rest[:i]
-				}
-				if num == "" {
-					continue
-				}
-				n, perr := strconv.ParseInt(num, 10, 64)
-				if perr != nil {
-					failed++
-					continue
-				}
-				if db.acknowledge(n) {
-					deleted++
-				} else {
-					failed++
-				}
-			}
-			if deleted > 0 {
-				if failed > 0 {
-					log.Printf("sms ack: acknowledged %d, failed %d", deleted, failed)
-				}
-			}
-		}
-		vWriteJSON(w, 200, map[string]any{"ok": true, "deleted": deleted})
-	})
-	mux.HandleFunc("/api/sms/refresh", func(w http.ResponseWriter, r *http.Request) { vWriteJSON(w, 200, map[string]any{"ok": true}) })
+	mux.HandleFunc("/api/sms/ack", s.handleSMSAck)
+	mux.HandleFunc("/api/sms/refresh", requestSMSRefresh)
 	mux.HandleFunc("/api/sms/settings", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPatch || r.Method == http.MethodPost {
 			var in struct {
 				AutoCleanup *bool `json:"auto_cleanup_me"`
 			}
 			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in) == nil && in.AutoCleanup != nil {
-				s.smsSet.set(*in.AutoCleanup)
+				if s.smsSet.set(*in.AutoCleanup) != nil {
+					vWriteJSON(w, 500, map[string]string{"error": "无法保存短信设置"})
+					return
+				}
 				log.Printf("sms settings: auto_cleanup_me=%v", *in.AutoCleanup)
 			}
 		}
@@ -2033,47 +2016,12 @@ func operationCallState(state string) string {
 	}
 }
 
-var (
-	smsMu       sync.Mutex
-	smsLastSeen        = -1
-	smsRevision uint64 = 1
-)
-
-// smsPending 返回 Agent 侧待同步的短信条数；App 靠它决定是否拉取 /api/sms。
-func smsPending() int {
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://127.0.0.1:7577/api/sms/status")
-	if err != nil {
-		return 0
-	}
-	defer resp.Body.Close()
-	var out struct {
-		Count int `json:"count"`
-	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out) != nil {
-		return 0
-	}
-	return out.Count
-}
-
-// smsRev 在待同步条数变化时递增，让 App 的事件轮询感知到“有新短信”。
-func smsRev() uint64 {
-	n := smsPending()
-	smsMu.Lock()
-	defer smsMu.Unlock()
-	if n != smsLastSeen {
-		smsLastSeen = n
-		smsRevision++
-	}
-	return smsRevision
-}
-
 // smsDeliveryID 生成全局唯一且稳定的投递 ID。
 // 不能用 agent 的数值 ID：agent 重启后 ID 会从头再来，App 会把它当成
 // 以前删除过的旧消息而过滤掉（表现为“发出去的短信不显示”）。
 func smsDeliveryID(agentID int64, sender, timestamp, content, direction string) string {
 	sum := sha256.Sum256([]byte(sender + "\x00" + timestamp + "\x00" + content + "\x00" + direction))
-	// 保留 agent 数字 ID：ack 时要用它去删模组存储里的短信。
+	// Older archives retain the original ID across upgrades.
 	return fmt.Sprintf("hideck-%d-%s", agentID, hex.EncodeToString(sum[:8]))
 }
 
@@ -2232,4 +2180,28 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// The signed direct pairing supplies the network endpoint. Do not invent
+// another PCM host. The route and actual frame counters have separate states.
+func audioHostConfig() map[string]any {
+	_, err := audio.Discover()
+	available := err == nil && audio.CheckTools() == nil
+	warmState := audio.WarmupState()
+	warm := warmState == "ready"
+	counts := audio.HostStatistics()
+	running := counts != nil
+	ready := running && counts["uplink_frames"] != int64(0) && counts["downlink_frames"] != int64(0)
+	problem := ""
+	if warmState == "failed" && !running {
+		problem = "音频预热未成功"
+	} else if !available && !warm && !running {
+		problem = "未检测到可用音频设备或工具"
+	}
+	return map[string]any{
+		"ok": true, "audio_available": available || running || warm, "vendor_id": 0x2c7c, "product_id": 0x0125, "location_id": 0x001d0000,
+		"route_ready": warm || running, "route_session_ready": ready, "route_running": running, "route_error": problem,
+		"statistics_available": running, "statistics": counts, "warmed_up": warm, "warmup_state": warmState,
+		"channels": 1, "frame_ms": 20, "codec": "pcm_s16le", "sample_rate": 8000, "frame_bytes": 320, "mode": "local",
+	}
 }

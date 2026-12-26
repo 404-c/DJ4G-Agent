@@ -171,6 +171,9 @@ func ingestPDU(memory string, index int, encoded string) bool {
 		if scopeFromModem(cmd) != owner || callActiveFlag.Load() {
 			return
 		}
+		if !sharedSMSSettings().get() {
+			return
+		}
 		if _, err = cmd(fmt.Sprintf("AT+CMGD=%d", index), 3*time.Second); err != nil {
 			log.Print("sms slot cleanup deferred")
 		}
@@ -215,7 +218,7 @@ func acceptSMS(raw []byte, release func(string)) bool {
 		log.Print("sms commit deferred; retained module slot")
 		return false
 	}
-	if !callActiveFlag.Load() {
+	if !callActiveFlag.Load() && sharedSMSSettings().get() {
 		release(owner)
 	}
 	return true

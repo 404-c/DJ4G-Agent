@@ -459,27 +459,33 @@ func atOK(cmd string, timeout time.Duration) (string, error) {
 // ---------- SMS 存储 ----------
 
 type smsMessage struct {
-	ID        int64  `json:"id"`
-	Peer      string `json:"peer"`
-	Sender    string `json:"sender"`
-	Recipient string `json:"recipient"`
-	Content   string `json:"content"`
-	Type      int    `json:"type"` // 1=收件 2=发件
-	Timestamp string `json:"timestamp"`
-	seq       int    // 长短信序号（内部用）
-	ref       int    // 长短信引用号（内部用）
-	total     int    // 长短信总片数（内部用）
+	ID        int64    `json:"id"`
+	Peer      string   `json:"peer"`
+	Sender    string   `json:"sender"`
+	Recipient string   `json:"recipient"`
+	Content   string   `json:"content"`
+	Type      int      `json:"type"` // 1=收件 2=发件
+	Timestamp string   `json:"timestamp"`
+	Delivery  string   `json:"delivery_id,omitempty"`
+	Ack       []string `json:"acknowledged_by,omitempty"`
+	Unread    bool     `json:"web_unread,omitempty"`
+	Push      *smsJob  `json:"notification,omitempty"`
+	seq       int      // 长短信序号（内部用）
+	ref       int      // 长短信引用号（内部用）
+	total     int      // 长短信总片数（内部用）
 	key       string
 }
 
 type store struct {
-	mu      sync.Mutex
-	msgs    map[string]*smsMessage
-	seen    map[string]bool
-	next    int64
-	path    string
-	pending map[string]*pendingSMS
-	failed  bool
+	mu       sync.Mutex
+	msgs     map[string]*smsMessage
+	seen     map[string]bool
+	next     int64
+	path     string
+	pending  map[string]*pendingSMS
+	failed   bool
+	revision uint64
+	pushDir  string
 }
 
 const storePath = "/root/dj4g/sms.json"
@@ -534,6 +540,7 @@ func (s *store) removeLocal(id int64) bool {
 	for key, m := range s.msgs {
 		if m.ID == id {
 			delete(s.msgs, key)
+			s.revision++
 			return true
 		}
 	}
@@ -550,6 +557,9 @@ func (s *store) deleteByID(id int64) bool {
 		if m.ID != id {
 			continue
 		}
+		if id == s.next-1 && s.preserveCursorLocked() != nil {
+			return false
+		}
 		delete(s.msgs, key)
 		if err := savePrivateJSON(s.path, s.msgs); err != nil {
 			if err == errSMSCommitUncertain {
@@ -558,6 +568,7 @@ func (s *store) deleteByID(id int64) bool {
 			s.msgs[key] = m
 			return false
 		}
+		s.revision++
 		return true
 	}
 	return false
@@ -678,6 +689,7 @@ func thread(peer string, limit int) []*smsMessage {
 
 func runAgent(c agentConfig) {
 	cfg = c
+	db.pushDir = envOr("AIRSIM_DATA_DIR", smsDataDir)
 	if err := db.load(); err != nil {
 		log.Print("sms storage unavailable; module copies retained")
 	}
@@ -719,6 +731,7 @@ func runAgent(c agentConfig) {
 	// 启动时全量校准一次（SM+ME），之后低频兜底；实时性由 +CMTI 保证。
 	flushStaleFragments()
 	readAllSMS()
+	go db.notificationLoop()
 	log.Printf("sms refresh done, %d message(s)", len(db.list()))
 	// QMI 短信事件（WMS）：这个模组不上报 +CMTI，QMI 是唯一能即时告知
 	// 「有新短信」的通道。异步、失败静默——下面的 AT 快扫照旧兜底，
@@ -735,6 +748,7 @@ func runAgent(c agentConfig) {
 		// 全量扫一次，平时把串口让给语音。
 		poll := time.NewTicker(60 * time.Second)
 		defer poll.Stop()
+		var deferred <-chan time.Time
 		for {
 			select {
 			case <-poll.C:
@@ -747,10 +761,22 @@ func runAgent(c agentConfig) {
 				if !qmiReady() {
 					go func() { _ = ensureQMI() }()
 				}
-			case reason := <-smsRescan:
+			case <-deferred:
+				deferred = nil
 				if callActiveFlag.Load() {
+					deferred = time.After(3 * time.Second)
 					continue
 				}
+				readAllSMS()
+				flushStaleFragments()
+			case reason := <-smsRescan:
+				if callActiveFlag.Load() {
+					if deferred == nil {
+						deferred = time.After(3 * time.Second)
+					}
+					continue
+				}
+				deferred = nil
 				log.Printf("sms rescan: %s", reason)
 				readAllSMS()
 				flushStaleFragments()

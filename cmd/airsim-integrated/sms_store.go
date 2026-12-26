@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ const fragmentWindow = 10 * time.Minute
 const receiptTTL = 24 * time.Hour
 
 type pendingSMS struct {
+	Owner            string `json:",omitempty"`
 	Sender           string
 	Total            int
 	First, Timestamp time.Time
@@ -80,6 +82,12 @@ func readSMSJSON(path string, dst any) error {
 	return json.Unmarshal(data, dst)
 }
 
+// Advance the durable lower bound before dropping the highest ID. A failed
+// delete may leave gaps but cannot make a future message reuse an old cursor.
+func (s *store) preserveCursorLocked() error {
+	return savePrivateJSON(s.path+".next", s.next)
+}
+
 func (s *store) load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -91,6 +99,13 @@ func (s *store) load() error {
 	}
 	if messages == nil {
 		return errors.New("empty sms database")
+	}
+	// Keep after_id valid even if the latest row was deleted before restart.
+	if err := readSMSJSON(s.path+".next", &s.next); err != nil {
+		return err
+	}
+	if s.next < 1 {
+		return errors.New("invalid sms cursor")
 	}
 	for _, m := range messages {
 		if m == nil {
@@ -138,7 +153,7 @@ func smsDigest(values ...any) string {
 	return fmt.Sprintf("%x", sha256.Sum256(b))
 }
 
-func (s *store) commitLocked(key, sender, text string, ts time.Time) (*smsMessage, error) {
+func (s *store) commitLocked(key, sender, text string, ts time.Time, owner string, received time.Time) (*smsMessage, error) {
 	if _, present := s.msgs[key]; present {
 		return nil, nil
 	}
@@ -151,6 +166,9 @@ func (s *store) commitLocked(key, sender, text string, ts time.Time) (*smsMessag
 		return nil, nil
 	}
 	m := &smsMessage{ID: s.next, key: key, Sender: sender, Peer: normPeer(sender), Content: text, Type: 1, Timestamp: stamp}
+	m.Unread = true
+	m.Delivery = "dj4g-" + rand.Text()
+	m.Push = s.newNotification(owner, received)
 	s.msgs[key] = m
 	if err := savePrivateJSON(s.path, s.msgs); err != nil {
 		if errors.Is(err, errSMSCommitUncertain) {
@@ -160,6 +178,7 @@ func (s *store) commitLocked(key, sender, text string, ts time.Time) (*smsMessag
 		return nil, err
 	}
 	s.next++
+	s.revision++
 	return m, nil
 }
 
@@ -194,7 +213,7 @@ func (s *store) finishLocked(key string, g *pendingSMS) (*smsMessage, error) {
 	}
 	scope, _, _ := strings.Cut(key, ":")
 	id := "r50:" + smsDigest(scope, g.Receipts)
-	m, err := s.commitLocked(id, g.Sender, b.String(), g.Timestamp)
+	m, err := s.commitLocked(id, g.Sender, b.String(), g.Timestamp, g.Owner, g.First)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +233,7 @@ func (s *store) receive(owner, sender, text string, ts time.Time, c concatInfo, 
 		return nil, errors.New("SMS storage or SIM unavailable")
 	}
 	if !c.IsConcat {
-		return s.commitLocked("r50:"+smsDigest(owner, sender, ts.Unix(), text), sender, text, ts)
+		return s.commitLocked("r50:"+smsDigest(owner, sender, ts.Unix(), text), sender, text, ts, owner, now)
 	}
 	if c.Total < 2 || c.Total > 255 || c.Seq < 1 || c.Seq > c.Total || (c.Bits != 8 && c.Bits != 16) {
 		return nil, errors.New("invalid SMS sequence")
@@ -247,7 +266,7 @@ func (s *store) receive(owner, sender, text string, ts time.Time, c concatInfo, 
 			return nil, errors.New("sms journal full")
 		}
 		key = scope + ":" + receipt
-		pending = &pendingSMS{Sender: sender, First: now, Timestamp: ts, Total: c.Total, Parts: map[int]string{}, Receipts: map[int]string{}}
+		pending = &pendingSMS{Owner: owner, Sender: sender, First: now, Timestamp: ts, Total: c.Total, Parts: map[int]string{}, Receipts: map[int]string{}}
 	}
 	g := *pending
 	g.Parts = maps.Clone(pending.Parts)

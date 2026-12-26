@@ -4,7 +4,9 @@
 'require poll';
 
 // The integrated PDU service owns the AT lock and returns confirmed segment counts.
-var listSMS = rpc.declare({ object: 'airsim', method: 'sms_list', params: ['page'], expect: {}, reject: true, nobatch: true });
+var listSMS = rpc.declare({ object: 'airsim', method: 'sms_list', params: ['page','query','peer','threads','unread'], expect: {}, reject: true, nobatch: true });
+var markRead = rpc.declare({object:'airsim',method:'sms_read',params:['id'],expect:{},reject:true,nobatch:true});
+var privacySMS = rpc.declare({object:'airsim',method:'sms_privacy',params:['notice'],expect:{},reject:true,nobatch:true});
 var showSMS = rpc.declare({ object: 'airsim', method: 'sms_show', params: ['id'], expect: {}, reject: true, nobatch: true });
 var sendSMS = rpc.declare({ object: 'airsim', method: 'sms_send', params: ['num', 'text'], expect: {}, reject: true, nobatch: true });
 var getPhoneSMSStatus = rpc.declare({ object: 'airsim', method: 'sms_status', expect: {}, reject: true, nobatch: true });
@@ -27,6 +29,46 @@ return baseclass.extend({
   var full = E('div', { 'class': 'as-sms-full', hidden: true }, [fullTitle, fullBody]);
   function button(label, action, style) { return E('button', { type: 'button', 'class': 'as-button ' + (style || 'as-secondary'), click: action }, label); }
   function message(kind, value) { feedback.hidden = false; feedback.className = 'as-feedback as-feedback-' + kind; feedback.textContent = value; }
+  var filterVersion=0, thread='', byPeer=false, unreadOnly=false, pushMode='', searchTimer;
+  function filterChanged() {
+   filterVersion++; page=1; signature=''; selected=''; full.hidden=true; fullBody.textContent='';
+   list.replaceChildren(); listHint.textContent='正在查找…';
+   grouping.textContent=thread?'返回会话':byPeer?'按时间查看':'按号码分组';
+   unread.textContent=unreadOnly?'显示全部':'只看未读';
+   return refreshList();
+  }
+  var search=E('input',{type:'search','class':'as-input',placeholder:'搜索号码或短信全文','aria-label':'搜索号码或短信全文',maxlength:120,autocomplete:'off',input:function(){
+   clearTimeout(searchTimer);searchTimer=setTimeout(filterChanged,220);
+  }});
+  var grouping=button('按号码分组',function(){if(thread){thread='';byPeer=true;}else byPeer=!byPeer;return filterChanged();});
+  var unread=button('只看未读',function(){unreadOnly=!unreadOnly;return filterChanged();});
+  var pushState=E('p',{'class':'as-caption',role:'status'});
+  var privacy=button('仅提醒',async function(){
+   if(privacy.disabled||!pushMode||pushMode==='off')return;
+   var notice=pushMode!=='notice';
+   if(!window.confirm(notice?'通知只显示收到新短信，手机中可能出现一条占位提醒。原文可在本页查看。切换后待发通知将停止。':'恢复按配对设置推送。未协商加密的旧配对会将正文和验证码发送给中继。切换后待发通知将停止。'))return;
+   privacy.disabled=true;
+   try {var result=await privacySMS(notice);if(!result||!result.ok)throw Error();await refreshList();}
+   catch(_){pushState.textContent='设置未确认，请刷新核对。';}finally{privacy.disabled=false;}
+  },'as-text-button');
+  function verificationCode(text) {
+   if (!/(验证码|校验码|动态码|动态密码|\bOTP\b|\bcode\b)/i.test(text)) return '';
+   var candidates = text.match(/\b[0-9]{4,8}\b/g) || [];
+   // Do not guess between multiple numbers (e.g. an order number and an OTP).
+   return candidates.length === 1 ? candidates[0] : '';
+  }
+  var copy = button('复制验证码', async function() {
+   if (full.hidden || !selected) return;
+   var code = verificationCode(fullBody.textContent), id = selected;
+   if (!code) return;
+   try {
+    await navigator.clipboard.writeText(code);
+    if (selected === id) copy.textContent = '已复制';
+   } catch (_) {
+    if (selected === id) copy.textContent = '请在正文中手动复制';
+   }
+  }, 'as-text-button');
+  copy.hidden = privacy.hidden = true;
   function valid() {
    return /^\+?[0-9]{1,20}$/.test(number.value.trim()) && body.value.trim().length > 0 && body.value.length <= 1000 && !/[\uD800-\uDFFF\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(body.value);
   }
@@ -60,19 +102,31 @@ return baseclass.extend({
   }
   async function refreshList() {
    if (loading) return;
-   loading = true; update();
+   loading = true; update(); var version=filterVersion;
    try {
-    var result = await listSMS(String(page));
+    var result = await listSMS(String(page),search.value.trim(),thread,byPeer,unreadOnly);
+    if(version!==filterVersion)return;
+    pushMode=result&&result.mode;
+    privacy.hidden=!pushMode||pushMode==='off';
+    privacy.textContent=pushMode==='notice'?'恢复按配对推送':'改为仅提醒';
+    pushState.textContent=({legacy:'旧配对 · 中继可读正文',encrypted:'配对加密 · 正文仅在手机解密',notice:'仅提醒 · 不推送号码和正文',off:'云端短信通知未就绪'})[pushMode]||'';
+    if(pushMode)pushState.textContent+=' · 待推送 '+(result.pending||0)+' · 未成功 '+(result.failed||0);
     if (!result || result.error || !Array.isArray(result.msgs)) throw new Error('unavailable');
     pages = Math.max(1, Number(result.pages) || 1);
-    if (page > pages) { page = pages; signature = ''; return; }
+    if (page > pages) { page = pages; signature = ''; }
     count.textContent = (Number(result.unread) || 0) + ' 条未读';
-    listHint.textContent = '共 ' + (Number(result.total) || 0) + ' 条 · 第 ' + page + ' / ' + pages + ' 页 · 自动刷新';
+    listHint.textContent = (thread?thread+' · ':'')+'共 ' + (Number(result.total) || 0) + (byPeer?' 个会话':' 条')+' · 第 ' + page + ' / ' + pages + ' 页 · 自动刷新';
     var current = JSON.stringify([result.revision, result.total, result.msgs]);
     if (current !== signature) {
      list.replaceChildren();
      result.msgs.forEach(function(m) {
       if (!/^(?:[0-9]{1,6}|[0-9a-f]{32})$/.test(String(m.id))) return;
+      if(byPeer){
+       var enter=button('查看会话',function(){thread=String(m.peer||'');byPeer=false;unreadOnly=false;search.value='';return filterChanged();},'as-text-button');
+       enter.disabled=!m.peer;
+       list.appendChild(E('article',{'class':'as-sms-item'},[E('strong',{},String(m.peer||'未知号码')),E('span',{'class':'as-caption'},' · '+m.count+' 条 · '+m.unread+' 未读'),E('p',{'class':'as-sms-preview'},String(m.preview||'')),enter]));
+       return;
+      }
       var read = button(m.status === 'unread' ? '查看全文 · 标记已读' : '查看全文', function() { return openMessage(String(m.id), String(m.peer || '未知号码')); }, 'as-text-button');
       var del = button('删除', async function() {
        if (!window.confirm('删除这条来自 ' + String(m.peer || '未知号码') + ' 的短信？\n删除后不可恢复。')) return;
@@ -89,12 +143,12 @@ return baseclass.extend({
       reply.hidden = !/^\+?[0-9]{1,20}$/.test(peer);
       list.appendChild(E('article', { 'class': 'as-sms-item' }, [
        E('div', { 'class': 'as-sms-meta' }, [E('strong', {}, String(m.peer || '未知号码')), E('span', {}, m.dir === 'mo' ? '已发送' : m.status === 'unread' ? '未读' : '已读')]),
-       E('p', { 'class': 'as-caption' }, String(m.time || '时间未知')),
+       E('p', { 'class': 'as-caption' }, String(m.time || '时间未知')+(({accepted:' · 中继已接收',pending:' · 通知待发送',blocked:' · 通知已停发',failed:' · 通知重试已结束',expired:' · 通知已过期',rejected:' · 中继未接收'})[m.notification]||'')),
        E('p', { 'class': 'as-sms-preview' }, String(m.preview || '（无预览）')), read, reply, del
       ]));
      });
-     if (!result.msgs.length) list.appendChild(E('p', { 'class': 'as-caption' }, '暂无短信。新短信由设备原生服务自动接收。'));
-     else if (/^[0-9a-f]{32}$/.test(result.revision) && Number.isSafeInteger(result.total) && result.total >= result.msgs.length) {
+     if (!result.msgs.length) list.appendChild(E('p', { 'class': 'as-caption' }, (thread||unreadOnly||search.value.trim())?'没有符合条件的短信。':'暂无短信。新短信由设备原生服务自动接收。'));
+     else if (!thread&&!byPeer&&!unreadOnly&&!search.value.trim()&&/^[0-9a-f]{32}$/.test(result.revision) && Number.isSafeInteger(result.total) && result.total >= result.msgs.length) {
       var clear = button('清空全部短信', async function() {
        if (clear.disabled || loading || current !== signature) return;
        if (!window.confirm('确定清空所有页面共 ' + result.total + ' 条短信？\n删除后无法恢复。如果短信列表有变化，本次清空会取消。')) return;
@@ -114,17 +168,23 @@ return baseclass.extend({
      signature = current;
     }
    } catch (_) { listHint.textContent = '短信读取失败，请检查 DJ4G-Agent 服务后刷新。'; }
-   finally { loading = false; lastList = Date.now(); update(); }
+   finally { loading = false; lastList = Date.now(); update(); if(version!==filterVersion)refreshList(); }
   }
   async function openMessage(id, peer) {
    if (reading) return;
+   copy.hidden=true;copy.textContent='复制验证码';
    reading = true; selected = id; full.hidden = false; fullTitle.textContent = peer; fullBody.textContent = '正在读取全文…';
    try {
     var result = await showSMS(id);
     if (!result || !result.ok || typeof result.text !== 'string') throw new Error('unavailable');
     var boundary = result.text.indexOf('\n---\n');
     if (boundary < 0) throw new Error('format');
-    if (selected === id) fullBody.textContent = result.text.slice(boundary + 5);
+    if (selected !== id)return;
+    fullBody.textContent = result.text.slice(boundary + 5);
+    copy.hidden = !verificationCode(fullBody.textContent);
+    if(result.unread){
+     try{var marked=await markRead(id);if(!marked.ok)throw Error();}catch(_){if(selected===id)fullTitle.textContent=peer+' · 未能标记已读';}
+    }
     await refreshList();
    } catch (_) { if (selected === id) fullBody.textContent = '未能读取全文，请重试。'; }
    finally { reading = false; }
@@ -199,11 +259,12 @@ return baseclass.extend({
   var next = button('下一页', function() { if (next.disabled) return; page++; signature = ''; return refreshList(); });
   var refresh = button('刷新短信', refreshList, 'as-text-button');
   var close = button('收起全文', function() { selected = ''; full.hidden = true; fullBody.textContent = ''; }, 'as-text-button');
-  full.appendChild(close);
+  full.appendChild(E('div', { 'class': 'as-buttons' }, [copy, close]));
   var root = E('section', { 'class': 'as-card as-sms', 'aria-label': '短信' }, [
    E('div', { 'class': 'as-card-heading' }, [E('h3', {}, '短信'), count]),
    E('p', { 'class': 'as-copy' }, '查看与发送本机 SIM 卡的短信。'), phoneStatus,
-   refresh, listHint, list, E('div', { 'class': 'as-buttons as-sms-pages' }, [previous, next]), full,
+   E('details',{},[E('summary',{},'短信通知与隐私'),pushState,privacy]),
+   search,E('div',{'class':'as-buttons'},[grouping,unread,refresh]), listHint, list, E('div', { 'class': 'as-buttons as-sms-pages' }, [previous, next]), full,
    E('div', { 'class': 'as-sms-compose' }, [
     E('h4', {}, '新短信'), E('label', { 'for': 'as-sms-number', 'class': 'as-field-label' }, '收件号码'), number,
     E('label', { 'for': 'as-sms-text', 'class': 'as-field-label' }, '短信内容'), body, counter,

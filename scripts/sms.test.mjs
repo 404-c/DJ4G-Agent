@@ -142,3 +142,15 @@ test('reply fills a short-code recipient but requires an explicit send and confi
  t.button('返回编辑').attrs.click();assert.equal(t.sends().length,0);
  const other=await setup();assert.equal(other.button('回复').hidden,true);
 });
+
+test('offer copy only for a single unambiguous code in an opened message', async () => {
+ for (const [body, visible] of [['验证码 123456',true],['OTP: 1234',true],['订单 123456',false],['订单 123456 验证码 3456',false],['验证码 123456789',false]]) {
+  const t=await setup();
+  assert.equal(t.button('复制验证码').hidden,true);
+  t.replies.sms_show=async()=>({ok:1,text:'id: 000001\n---\n'+body});
+  await t.button('查看全文 · 标记已读').attrs.click();
+  assert.equal(t.button('复制验证码').hidden,!visible);
+  await t.button('收起全文').attrs.click();
+  assert.equal(t.sends().length,0);
+ }
+});

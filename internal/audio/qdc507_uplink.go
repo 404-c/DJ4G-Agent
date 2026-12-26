@@ -14,6 +14,7 @@ func bufferedUplink() bool { return os.Getenv("AIRSIM_UPLINK_JITTER") == "1" }
 
 // 只保留当前或最近一次会话的计数，不保留音频。
 type uplinkStats struct {
+	directions
 	mu                                                                        sync.Mutex
 	started, previous, previousCapture                                        time.Time
 	captured, captureGaps, maxCaptureGap, maxWriteMS, slowWrites, writeErrors int64
@@ -64,6 +65,7 @@ func (s *uplinkStats) capturedAt(now time.Time, level captureLevels) {
 	} else {
 		s.eventLocked(now, "first_capture", 1)
 	}
+	s.capture.add(now, level)
 	s.captured++
 	s.previousCapture = now
 }
@@ -88,7 +90,8 @@ func (s *uplinkStats) received(now time.Time) {
 func (s *uplinkStats) snapshot() map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return map[string]any{
+	out := s.directionsLocked(time.Now())
+	for key, value := range map[string]any{
 		"concealed_frames": s.concealed, "events": append([]timingEvent{}, s.events...), "device_clock_available": false,
 		"device_delay_available": false, "downlink_pacer": s.paced, "prewarmed": s.warmed,
 		"capture_frames": s.captured, "capture_gaps_80ms": s.captureGaps, "max_capture_gap_ms": s.maxCaptureGap,
@@ -100,7 +103,10 @@ func (s *uplinkStats) snapshot() map[string]any {
 		"startup_fill_frames": s.startupFill, "playout_fill_frames": s.padded - s.startupFill,
 		"late_recovered_frames": s.recoveredLate, "underflows_after_quiet": s.quietUnderflows,
 		"last_underflow_ms": s.lastUnderflowMS,
-		"queued_frames":     s.depth, "peak_frames": s.peak, "target_frames": s.target}
+		"queued_frames":     s.depth, "peak_frames": s.peak, "target_frames": s.target} {
+		out[key] = value
+	}
+	return out
 }
 
 // 每帧 20 ms。满队列优先释放静音，正常播放只在积压时跳过静音。
@@ -310,6 +316,7 @@ func (b *Bridge) writeUplink(w io.Writer, stats *uplinkStats, frame []byte, fill
 		}
 	} else {
 		b.RX.Add(1)
+		stats.output.add(end, pcmLevel(frame))
 		stats.sent++
 	}
 	return nil

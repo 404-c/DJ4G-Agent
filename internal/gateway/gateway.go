@@ -286,6 +286,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(output)
 		return
 	}
+	if r.URL.Path == "/api/sms" && resp.Header.Get("X-Next-ID") != "" {
+		w.Header().Set("X-Next-ID", resp.Header.Get("X-Next-ID"))
+	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}

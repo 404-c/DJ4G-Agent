@@ -1,5 +1,7 @@
 # 安装与配置（OpenWrt + 大疆 4G 模块）
 
+> [0.1.2-r54 本地测试说明](R54.md) · 已发布的下载包和校验值仍对应 r53。请勿用 r53 的校验值验证本地包。
+
 [r53 变更与验证范围](R53.md) · [从旧版升级或回退](#6-升级与回退) · [离线构建](BUILD.md)
 
 以下步骤适用于 [DJ4G-Agent v0.1.2-r53](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r53) 的 IPK。参考设备为 Xiaomi BE10000（ipq95xx、iStoreOS/QWRT 25.12.2、Linux 5.4.213、aarch64）和大疆一代 QDC507。其他设备请先阅读[硬件适配指南](../../HARDWARE_ADAPTATION.md)。

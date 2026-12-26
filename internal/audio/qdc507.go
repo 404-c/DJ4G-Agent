@@ -17,7 +17,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/binary"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -355,6 +355,7 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 		_ = captureOut.Close()
 		_ = playIn.Close()
 		workers.Wait()
+		stats.finish(time.Now())
 		if pacer != nil {
 			currentPacer.CompareAndSwap(pacer, nil)
 			result := pacer.stats()
@@ -369,6 +370,9 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 		workers.Go(func() { failures <- b.playUplink(ctx, playout, playIn) })
 	}
 	b.uplink.Store(stats)
+	if !selfTest {
+		currentDuplex.Store(stats)
+	}
 
 	// 上行 AEC：用刚发下去的下行作为参考，消掉手机外放漏回模组的回声。
 	var (
@@ -389,6 +393,7 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 	// actual transmitted frame, including any concealment or trimming.
 	onSent := func(frame []byte) {
 		b.TX.Add(1)
+		stats.sentDown(frame, time.Now())
 		if refs != nil {
 			refs.push(frame)
 		}
@@ -434,29 +439,19 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 			now := receivedAt.UnixNano()
 			lastUplinkAt.Store(now)
 			lastAudioAt.Store(now)
-			var peak int64
-			for i := 0; i+1 < len(frame); i += 2 {
-				v := int64(int16(binary.LittleEndian.Uint16(frame[i:])))
-				if v < 0 {
-					v = -v
-				}
-				if v > peak {
-					peak = v
-				}
-			}
-			for {
-				old := b.UplinkPeak.Load()
-				if peak <= old || b.UplinkPeak.CompareAndSwap(old, peak) {
-					break
-				}
-			}
+			input := pcmLevel(frame)
 			if aec != nil && refs != nil {
 				if ref := refs.at(aecAt); ref != nil {
 					aec.process(frame, ref)
 				}
 			}
 			playback := frame
-			b.UplinkLimited.Add(upGain.apply(playback))
+			limited := upGain.apply(playback)
+			b.UplinkLimited.Add(limited)
+			stats.mu.Lock()
+			stats.input.add(receivedAt, input)
+			stats.upLimited += limited
+			stats.mu.Unlock()
 			if playout != nil {
 				if playout.push(playback) {
 					b.Dropped.Add(1)
@@ -482,8 +477,11 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 				return
 			}
 			level := applyDownlinkAttenuation(frame, downGain)
-			b.DownlinkLimited.Add(downUserGain.apply(frame))
-			b.DownlinkLimited.Add(limitDownlink(frame))
+			limited := downUserGain.apply(frame) + limitDownlink(frame)
+			b.DownlinkLimited.Add(limited)
+			stats.mu.Lock()
+			stats.downLimited += limited
+			stats.mu.Unlock()
 			now := time.Now()
 			stats.capturedAt(now, level)
 			last.Store(now.UnixNano())

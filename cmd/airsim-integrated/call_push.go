@@ -119,7 +119,7 @@ func pushIncomingCall(callID, number string) {
 			callPushMu.Unlock()
 			// 自己落一份云端媒体凭据：不依赖 relay-shim 代理 /v2/events/call
 			// 是否经过本机；自建 relay/网络抖动时媒体桥也有 uuid/secret 可用。
-			writeCloudMediaCreds(callID, callUUID, callSecret, "incoming", log.Default())
+			writeCloudMediaCreds(callID, callUUID, callSecret, "incoming", callID, 1, log.Default())
 			return
 		}
 	}()

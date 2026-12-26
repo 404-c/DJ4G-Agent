@@ -1,9 +1,14 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
+
+	"airsim.local/dj4g/internal/cloudagent"
 )
 
 // Use a stable ID for detail and delete. List position can change while a
@@ -48,7 +53,7 @@ func (s *store) clearWeb(revision string) (int, bool) {
 		}
 		visible = append(visible, m)
 	}
-	if len(visible) == 0 || webRevision(visible) != revision {
+	if len(visible) == 0 || webRevision(visible) != revision || s.preserveCursorLocked() != nil {
 		return 0, false
 	}
 	if err := savePrivateJSON(s.path, keep); err != nil {
@@ -58,6 +63,7 @@ func (s *store) clearWeb(revision string) (int, bool) {
 		return 0, false
 	}
 	s.msgs = keep
+	s.revision++
 	return len(visible), true
 }
 
@@ -69,29 +75,25 @@ func registerWebSMS(mux *http.ServeMux, s *store) {
 		}
 		vWriteJSON(w, 200, map[string]bool{"none": idle, "running": !idle})
 	})
-	mux.HandleFunc("GET /maintenance/sms/list", func(w http.ResponseWriter, r *http.Request) {
-		const size = 20
-		messages := s.list()
-		pages := max(1, (len(messages)+size-1)/size)
-		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-		page = min(pages, max(1, page))
-		out := make([]map[string]any, 0, size)
-		for i := len(messages) - 1 - (page-1)*size; i >= 0 && len(out) < size; i-- {
-			m := messages[i]
-			preview := []rune(m.Content)
-			if len(preview) > 28 {
-				preview = append(preview[:28], '…')
-			}
-			peer, dir := m.Sender, "mi"
-			if m.Type == 2 {
-				peer, dir = m.Recipient, "mo"
-			}
-			if peer == "" {
-				peer = m.Peer
-			}
-			out = append(out, map[string]any{"id": m.webID(), "peer": peer, "time": m.Timestamp, "dir": dir, "status": "read", "preview": string(preview)})
+	mux.HandleFunc("GET /maintenance/sms/list", s.listWeb)
+	mux.HandleFunc("POST /maintenance/sms/filter", s.listWeb)
+	mux.HandleFunc("POST /maintenance/sms/read/{id}", func(w http.ResponseWriter, r *http.Request) {
+		m := s.webMessage(r.PathValue("id"))
+		ok := m != nil && (!m.Unread || s.updateSMS(m, func(n *smsMessage) { n.Unread = false }))
+		vWriteJSON(w, 200, map[string]bool{"ok": ok})
+	})
+	mux.HandleFunc("POST /maintenance/sms/privacy", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Notice *bool `json:"notice"`
 		}
-		vWriteJSON(w, 200, map[string]any{"msgs": out, "revision": webRevision(messages), "total": len(messages), "page": page, "pages": pages, "unread": 0})
+		if s.pushDir == "" || json.NewDecoder(http.MaxBytesReader(w, r.Body, 256)).Decode(&in) != nil || in.Notice == nil {
+			http.Error(w, "invalid", 400)
+			return
+		}
+		cloudagent.SMSPolicyMu.Lock()
+		defer cloudagent.SMSPolicyMu.Unlock()
+		ok := savePrivateJSON(filepath.Join(s.pushDir, "sms-notice.json"), *in.Notice) == nil
+		vWriteJSON(w, 200, map[string]bool{"ok": ok})
 	})
 	mux.HandleFunc("POST /maintenance/sms/clear/{revision}", func(w http.ResponseWriter, r *http.Request) {
 		n, ok := s.clearWeb(r.PathValue("revision"))
@@ -107,7 +109,7 @@ func registerWebSMS(mux *http.ServeMux, s *store) {
 			http.NotFound(w, r)
 			return
 		}
-		vWriteJSON(w, 200, map[string]any{"ok": true, "text": "message\n---\n" + m.Content})
+		vWriteJSON(w, 200, map[string]any{"ok": true, "unread": m.Unread, "text": "message\n---\n" + m.Content})
 	})
 	mux.HandleFunc("POST /maintenance/sms/delete/{id}", func(w http.ResponseWriter, r *http.Request) {
 		m := s.webMessage(r.PathValue("id"))
@@ -117,4 +119,100 @@ func registerWebSMS(mux *http.ServeMux, s *store) {
 		}
 		vWriteJSON(w, 200, map[string]any{"ok": true, "deleted": 1})
 	})
+}
+
+func (s *store) listWeb(w http.ResponseWriter, r *http.Request) {
+	const size = 20
+	var filter struct {
+		Page, Query, Peer string
+		Unread, Threads   bool
+	}
+	if r.Method == "POST" {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&filter) != nil || len(filter.Query) > 512 || len(filter.Peer) > 256 {
+			http.Error(w, "invalid", 400)
+			return
+		}
+	} else {
+		filter.Page = r.URL.Query().Get("page")
+	}
+	q := strings.ToLower(strings.TrimSpace(filter.Query))
+	msgs := s.list()
+	type row struct {
+		M             *smsMessage
+		Peer          string
+		Count, Unread int
+	}
+	rows := []row{}
+	peers := map[string]int{}
+	unread, pending, failed := 0, 0, 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.Unread {
+			unread++
+		}
+		if m.Push != nil {
+			switch m.Push.State {
+			case "pending":
+				pending++
+			case "accepted":
+			default:
+				failed++
+			}
+		}
+		peer := m.Sender
+		if m.Type == 2 {
+			peer = m.Recipient
+		}
+		if peer == "" {
+			peer = m.Peer
+		}
+		if filter.Peer != "" && filter.Peer != peer || filter.Unread && !m.Unread || q != "" && !strings.Contains(strings.ToLower(peer), q) && !strings.Contains(strings.ToLower(m.Content), q) {
+			continue
+		}
+		idx, found := peers[peer]
+		if !found || !filter.Threads {
+			idx = len(rows)
+			peers[peer] = idx
+			rows = append(rows, row{M: m, Peer: peer})
+		}
+		rows[idx].Count++
+		if m.Unread {
+			rows[idx].Unread++
+		}
+	}
+	pages := max(1, (len(rows)+size-1)/size)
+	page, _ := strconv.Atoi(filter.Page)
+	page = min(pages, max(1, page))
+	out := make([]map[string]any, 0, size)
+	for _, x := range rows[(page-1)*size : min(len(rows), page*size)] {
+		m := x.M
+		preview := []rune(m.Content)
+		if len(preview) > 28 {
+			preview = append(preview[:28], '…')
+		}
+		dir, status := "mi", "read"
+		if m.Type == 2 {
+			dir = "mo"
+		}
+		if m.Unread {
+			status = "unread"
+		}
+		notification := ""
+		if m.Push != nil {
+			notification = m.Push.State
+		}
+		out = append(out, map[string]any{"id": m.webID(), "peer": x.Peer, "time": m.Timestamp, "dir": dir, "status": status, "preview": string(preview), "count": x.Count, "unread": x.Unread, "notification": notification})
+	}
+	revision := ""
+	if q == "" && filter.Peer == "" && !filter.Unread && !filter.Threads {
+		revision = webRevision(msgs)
+	}
+	mode := "off"
+	if d, err := readDestination(s.pushDir); err == nil {
+		mode = d.policy.Mode
+		if d.notice {
+			mode = "notice"
+		}
+	}
+	vWriteJSON(w, 200, map[string]any{"msgs": out, "revision": revision, "total": len(rows), "page": page, "pages": pages, "unread": unread, "mode": mode, "pending": pending, "failed": failed})
 }

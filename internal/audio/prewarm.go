@@ -41,15 +41,23 @@ type warmSession struct {
 }
 
 var (
-	warmMu  sync.Mutex
-	warm    *warmSession
-	warming atomic.Int32
+	warmMu          sync.Mutex
+	warm            *warmSession
+	warming         atomic.Int32
+	lastWarmFailure atomic.Int64
 )
 
 const warmTTL = 45 * time.Second
 
 // StartQDC507Prewarm 预热 QDC507 的 PCM 进程；重复调用是幂等的。
-func StartQDC507Prewarm() error {
+func StartQDC507Prewarm() (result error) {
+	defer func() {
+		if result != nil && !sessionRunning.Load() {
+			lastWarmFailure.Store(time.Now().UnixNano())
+		} else {
+			lastWarmFailure.Store(0)
+		}
+	}()
 	if !qdc507Profile() {
 		return errors.New("prewarm only available on qdc507")
 	}
@@ -324,4 +332,29 @@ func (t *teeReadCloser) Read(p []byte) (int, error) {
 		_, _ = t.w.Write(p[:n])
 	}
 	return n, err
+}
+
+// Diagnostics never start, stop or take a prewarmed stream. Do not stall
+// status, dialing or answering if prewarm is opening the hardware.
+func WarmupState() string {
+	if currentDuplex.Load() != nil {
+		return "streaming"
+	}
+	if warming.Load() > 0 {
+		return "requested"
+	}
+	if !warmMu.TryLock() {
+		return "unknown"
+	}
+	defer warmMu.Unlock()
+	if warm != nil && time.Since(warm.started) < warmTTL {
+		if !warmAlive(warm) {
+			return "failed"
+		}
+		return "ready"
+	}
+	if at := lastWarmFailure.Load(); at > 0 && time.Since(time.Unix(0, at)) < warmTTL {
+		return "failed"
+	}
+	return "idle"
 }

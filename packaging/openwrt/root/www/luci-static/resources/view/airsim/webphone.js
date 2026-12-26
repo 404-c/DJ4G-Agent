@@ -15,9 +15,9 @@ function canTalk(s) {
 }
 function closeMedia(x) {
  if (!x || x.closed) return;
- x.closed=true;clearTimeout(x.timer);
+ x.closed=true;clearTimeout(x.timer);clearTimeout(x.retry);
  if (x.ws) { x.ws.onclose=x.ws.onmessage=x.ws.onerror=null; x.ws.close(); }
- if (x.track) x.track.onended=null;
+ if (x.track) x.track.onended=x.track.onmute=x.track.onunmute=null;
  if (x.stream) x.stream.getTracks().forEach(function(t){t.stop();});
  if (x.source) x.source.disconnect();
  if (x.node) { x.node.port.onmessage=null; x.node.port.close(); x.node.disconnect(); }
@@ -42,7 +42,82 @@ return baseclass.extend({
   function button(label,style,fn){return E('button',{type:'button','class':'as-button '+style,click:fn},label);}
   var ack=button('已核对通话状态','as-secondary',function(){if(uncertain&&ready()&&!current().length){uncertain=false;feedback.hidden=true;paint();}});
   var stop=button('取消准备','as-secondary',function(){if(active&&!active.submitted)finish(active,'已取消，未发送通话指令。','info');});
-  var resume=button('恢复声音','as-secondary',function(){if(active&&active.ctx)active.ctx.resume().catch(function(){note('请在浏览器中允许声音播放。','error');});});
+  var micConfig={audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:false},video:false};
+  var resume=button('恢复声音','as-secondary',function(){return recover(active,true);});
+  var mute=button('麦克风静音','as-secondary',function(){
+   var x=active;if(!x||!x.live||x.closed)return;
+   x.muted=!x.muted;x.track.enabled=!x.muted;
+   if(!x.muted)recover(x,true);
+   paint();
+  });
+  var keys=button('按键','as-secondary',function(){if(active&&active.live){active.pad=!active.pad;paint();}});
+  var pad=E('div',{'class':'as-wp-pad',hidden:true,role:'group','aria-label':'通话按键',style:'display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;max-width:18rem;margin:10px auto'});
+  var tones='123456789*0#'.split('').map(function(digit){
+   var key=button(digit,'as-secondary',async function(){
+    var x=active,c=target();
+    if(!x||!x.live||x.closed||x.sending||!x.pad||busy||otherBusy||!c||x.id!==c.id||c.state!=='active')return;
+    x.sending=true;paint();
+    try{var r=await control('dtmf',digit,x.id,'');if(!r||!r.ok||r.error)throw Error();}
+    catch(_){if(x===active)note('本次按键未确认，请听语音提示，不会自动重试。','error');}
+    finally{x.sending=false;paint();}
+   });
+   pad.appendChild(key);return key;
+  });
+  var missed=E('details',{'class':'as-wp-options',hidden:true}),missedSig='';
+  function recent(){
+   var items=s.calls&&s.calls.missed||[];
+   missed.hidden=!!(active||current().length||!items.length);
+   if(missed.hidden||missedSig===JSON.stringify(items))return;
+   missedSig=JSON.stringify(items);
+   missed.replaceChildren(E('summary',{},'最近未接来电 · '+items.length));
+   items.forEach(function(m){
+    var action=button('填入号码','as-text-button',function(){
+     if(active||current().length||number.disabled||!ready())return;
+     number.value=m.number;number.dispatchEvent(new Event('input',{bubbles:true}));number.focus();paint();
+    });
+    action.hidden=!/^\+?[0-9]{3,20}$/.test(m.number||'');
+    var when=String(m.ended_at||'').replace('T',' ').slice(0,16);
+    missed.appendChild(E('div',{'class':'as-buttons'},[E('strong',{},m.number||'号码隐藏'),E('span',{'class':'as-caption'},when),action]));
+   });
+  }
+  function watchTrack(x){
+   x.track.onended=function(){
+    if(x!==active||x.closed)return;
+    if(!x.submitted){finish(x,'麦克风已断开，未接听或拨号。','error');return;}
+    recover(x,false);
+   };
+   x.track.onmute=x.track.onunmute=paint;
+  }
+  // Keep the same WebSocket, media owner and call ID. Reopening the input
+  // must never submit another call command or unmute an intentionally muted mic.
+  async function recover(x,manual){
+   if(!x||x!==active||x.closed||!x.submitted||x.recovering)return;
+   if(!manual&&((x.retries||0)>=3||document.hidden))return;
+   x.recovering=true;clearTimeout(x.retry);
+   try{
+    if(x.ctx.state!=='running')await x.ctx.resume();
+    if(x!==active||x.closed||x.muted)return;
+    if(x.track.readyState!=='live'||manual&&x.track.muted){
+     if(!manual)x.retries=(x.retries||0)+1;
+     var stream=await navigator.mediaDevices.getUserMedia(micConfig);
+     var next=stream.getAudioTracks()[0],src;
+     try{
+      if(x!==active||x.closed||x.muted||!x.live||!next||next.readyState!=='live')return;
+      next.enabled=false;
+      src=x.ctx.createMediaStreamSource(stream);src.connect(x.node);
+      x.track.onended=x.track.onmute=x.track.onunmute=null;
+      x.track.stop();x.source.disconnect();
+      x.stream=stream;x.track=next;x.source=src;watchTrack(x);next.enabled=true;
+      stream=null;
+     }finally{if(stream)stream.getTracks().forEach(function(t){t.stop();});}
+    }
+    if(x===active&&x.track.readyState==='live'&&x.ctx.state==='running')feedback.hidden=true;
+   }catch(_){if(x===active)note('声音已中断，请检查麦克风和浏览器权限后点恢复声音。','error');}
+   finally{x.recovering=false;if(x===active)paint();}
+  }
+  function visible(){if(!document.hidden&&active&&active.live)recover(active,false);}
+  group.appendChild(mute);group.appendChild(keys);
+  card.appendChild(pad);card.appendChild(missed);
   group.appendChild(stop);group.appendChild(resume);
   card.appendChild(secure);card.appendChild(feedback);card.appendChild(ack);
   card.appendChild(E('details',{'class':'as-wp-options'},[E('summary',{},'通话方式'),choose]));
@@ -151,7 +226,16 @@ return baseclass.extend({
    secure.hidden=true;
    controlOnly.disabled=!!(active||busy||uncertain||otherBusy);
    stop.hidden=!active||active.submitted;
-   resume.hidden=!(active&&active.ctx&&active.submitted&&active.ctx.state!=='running');
+   var live=!!(active&&active.live),broken=!!(live&&!active.muted&&(active.track.readyState!=='live'||active.track.muted));
+   resume.hidden=!(active&&active.ctx&&active.submitted&&(active.ctx.state!=='running'||broken));
+   resume.disabled=!!(active&&active.recovering);
+   mute.hidden=keys.hidden=!live;
+   mute.textContent=live&&active.muted?'开启麦克风':'麦克风静音';
+   keys.textContent=live&&active.pad?'收起按键':'按键';
+   pad.hidden=!(live&&active.pad);
+   pad.style.display=pad.hidden?'none':'grid';
+   tones.forEach(function(k){k.disabled=!!(!live||active.sending||busy||otherBusy||!c||c.state!=='active'||active.id!==c.id);});
+   recent();
    ack.hidden=!uncertain;ack.disabled=!!(!ready()||cs.length||active||busy);
    nodes.dialEntry.hidden=nodes.dialLabel.hidden=!!(cs.length||active);
    nodes.callSelect.hidden=nodes.callLabel.hidden=!cs.length||!!c;
@@ -171,7 +255,7 @@ return baseclass.extend({
    end.disabled=!!(otherBusy||busy||!ready()||!nodes.callSelect.value||active&&(!active.id||!c));
    if(!otherBusy)end.textContent=busy?'正在挂断…':'挂断';
    if(active){
-    nodes.callStatus.textContent=active.label+' · '+active.info;
+    nodes.callStatus.textContent=active.label+' · '+(active.muted?'麦克风已手动静音。':broken?'麦克风中断，请点恢复声音。':active.info);
    }else if(!talk){
     var origin=s.webphone_origin||'';
     if(/^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?$/.test(origin)&&origin!==window.location.origin){
@@ -248,7 +332,7 @@ return baseclass.extend({
     var AC=window.AudioContext||window.webkitAudioContext;
     var ctx=x.ctx=new AC({latencyHint:'interactive'});
     if(!ctx.audioWorklet)throw Error('unsupported');
-    var mic=navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:false},video:false}).then(function(stream){
+    var mic=navigator.mediaDevices.getUserMedia(micConfig).then(function(stream){
      if(x.closed)stream.getTracks().forEach(function(t){t.stop();});else x.stream=stream;
     });
     // Read the saved mic level once per call, never the slider draft.
@@ -260,19 +344,24 @@ return baseclass.extend({
     x.track=x.stream.getAudioTracks()[0];
     if(!x.track||x.track.readyState!=='live')throw Error('no mic');
     x.track.enabled=false;
-    x.track.onended=lost;
+    watchTrack(x);
     x.node=new AudioWorkletNode(ctx,'airsim-phone-pcm',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1],channelCount:1,channelCountMode:'explicit'});
     x.node.onprocessorerror=lost;
     x.source=ctx.createMediaStreamSource(x.stream);
     x.source.connect(x.node);x.node.connect(ctx.destination);
-    ctx.onstatechange=paint;
+    ctx.onstatechange=function(){
+     paint();
+     if(x===active&&x.live&&ctx.state!=='running'&&(x.resumes||0)<3){
+      x.resumes=(x.resumes||0)+1;clearTimeout(x.retry);x.retry=setTimeout(visible,300);
+     }
+    };
     x.info='正在核对登录权限和通话状态。';paint();
     var ws=x.ws=new WebSocket('wss://'+window.location.host+L.url('airsim-webphone'),'airsim-pcm-v1');
     ws.binaryType='arraybuffer';
     ws.onclose=lost;ws.onerror=lost;
     x.node.port.onmessage=function(ev){
      // Allow a single 120 ms burst. Never queue unbounded stale microphone data.
-     if(x.live&&!x.closed&&ws.readyState===1&&ws.bufferedAmount<6*320)ws.send(ev.data);
+     if(x.live&&!x.closed&&ws.readyState===1&&ws.bufferedAmount<6*320)ws.send(x.muted?new ArrayBuffer(320):ev.data);
     };
     ws.onmessage=function(evt){
      if(x.closed)return;
@@ -301,7 +390,7 @@ return baseclass.extend({
      else if(m.state==='active'||m.state==='dialing'||m.state==='ringing'||m.state==='alerting'){
       if(!x.id){lost();return;}
       clearTimeout(x.timer);x.live=m.state==='active';
-      x.track.enabled=x.live;x.node.port.postMessage({type:'capture',enabled:x.live,gainDB:x.gainDB});
+      x.track.enabled=x.live&&!x.muted;if(x.live&&x.track.readyState!=='live')recover(x,false);x.node.port.postMessage({type:'capture',enabled:x.live,gainDB:x.gainDB});
       x.label=x.live?'通话中':'等待接听';x.info=x.live?'声音已接入此浏览器，麦克风已开启。':'等待对方接听，可听到模块回铃音。';
      }else{lost();return;}
      paint();
@@ -314,8 +403,10 @@ return baseclass.extend({
   function leave(){
    if(disposed)return;
    disposed=true;closePopup();closeMedia(active);active=null;
+   if(document.removeEventListener)document.removeEventListener('visibilitychange',visible);
    window.removeEventListener('pagehide',leave);
   }
+  if(document.addEventListener)document.addEventListener('visibilitychange',visible);
   window.addEventListener('pagehide',leave);
   return {
    update:update,dispose:leave,

@@ -110,7 +110,7 @@ func TestPushTimeoutAndDiagnosticPrivacy(t *testing.T) {
 	submitSMSPush(cli, srv.URL, []byte(fixture))
 	cli.Timeout = 35 * time.Millisecond
 	submitSMSPush(cli, srv.URL, []byte(fixture))
-	if seen.Load() != 4 || !strings.Contains(logs.String(), "201") || !strings.Contains(logs.String(), "attempt 3 failed") {
+	if seen.Load() != 2 || !strings.Contains(logs.String(), "201") || !strings.Contains(logs.String(), "deferred") {
 		t.Fatal("missing receipt/timeout")
 	}
 	if files, e := os.ReadDir(dir); e != nil || len(files) != 0 {
