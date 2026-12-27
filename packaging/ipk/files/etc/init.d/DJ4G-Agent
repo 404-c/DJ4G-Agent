@@ -1,9 +1,17 @@
 #!/bin/sh /etc/rc.common
-# DJ4G-Agent 服务（opkg 包安装）
+# DJ4G-Agent 服务
 START=90
 USE_PROCD=1
 
 start_service() {
+	if [ -e /usr/libexec/airsim-storage-ready ] && ! /usr/libexec/airsim-storage-ready; then
+		logger -t DJ4G-Agent "Storage not ready, holding service"
+		return 1
+	fi
+	if pidof voice-web hideck-native-arm64 >/dev/null 2>&1; then
+		logger -t DJ4G-Agent "Phone module is owned by the vendor service"
+		return 1
+	fi
 	# 用户配置（包升级时保留）：/etc/airsim/agent.env
 	[ -f /etc/airsim/agent.env ] && . /etc/airsim/agent.env
 	# 兼容旧配置，首次在 LuCI 保存后三项增益由 call-volume.json 接管。

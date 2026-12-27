@@ -12,6 +12,10 @@
 set -u
 
 MODE_FILE=/opt/airsim/data/run-mode
+STORAGE_READY=/usr/libexec/airsim-storage-ready
+# A storage-managed host starts the saved mode only after its binds exist.
+managed_boot() { [ -e "$STORAGE_READY" ]; }
+check_storage() { ! managed_boot || "$STORAGE_READY"; }
 MODE_LOCK=/var/run/airsim-mode.flock
 SERVICE_LOCK=/var/run/airsim-service.flock
 VENDOR_CHECK=/usr/libexec/airsim-vendor-check
@@ -144,7 +148,7 @@ run_route() {
 	action=$3
 	[ -x "$script" ] || { log "缺少路由脚本 $script"; return 1; }
 	[ -x "$BASH_BIN" ] || {
-		log "缺少 $BASH_BIN（原厂路由脚本依赖 bash），请先 opkg install bash"
+		log "缺少 $BASH_BIN（原厂路由脚本依赖 bash），请先安装 bash"
 		return 1
 	}
 	ADB_LIBUSB=0 ADB_SERVER_SOCKET="$ADB_SOCK" \
@@ -197,7 +201,11 @@ usb_audio_unbind() {
 
 usb_audio_bind() {
 	[ -d "$USB_AUDIO_DRV" ] || return 0
-	pkill -f "suixinghao/native/usb-audio/pcm" 2>/dev/null
+	# Only stop the vendor PCM helper. C1 has pidof, no pkill.
+	pcm_path=$(readlink -f /root/suixinghao/native/usb-audio/pcm 2>/dev/null)
+	for pcm_pid in $(pidof pcm 2>/dev/null); do
+		[ -n "$pcm_path" ] && [ "$(readlink /proc/$pcm_pid/exe 2>/dev/null)" = "$pcm_path" ] && kill "$pcm_pid" 2>/dev/null
+	done
 	sleep 1
 	n=0
 	while [ "$n" -lt 10 ]; do
@@ -232,10 +240,12 @@ switch_to_airsim() {
 	kill_stale_voiceweb
 	vendor_route stop
 	usb_audio_bind || return 1
-	[ -x "$VOICEWEB_INIT" ] && "$VOICEWEB_INIT" disable >/dev/null 2>&1
-	[ -x "$HIDECK_INIT" ] && "$HIDECK_INIT" disable >/dev/null 2>&1
-	resume_airsim_jobs
-	"$AGENT_INIT" enable >/dev/null 2>&1
+	if ! managed_boot; then
+		[ -x "$VOICEWEB_INIT" ] && "$VOICEWEB_INIT" disable >/dev/null 2>&1
+		[ -x "$HIDECK_INIT" ] && "$HIDECK_INIT" disable >/dev/null 2>&1
+		resume_airsim_jobs
+		"$AGENT_INIT" enable >/dev/null 2>&1
+	fi
 	log "切换: 准备 AirSIM 语音路由"
 	airsim_route start || log "AirSIM 路由预启动失败，交由 agent 守卫重建"
 	"$AGENT_INIT" start >/dev/null 2>&1
@@ -258,10 +268,12 @@ switch_to_suixinghao() {
 	"$AGENT_INIT" stop >/dev/null 2>&1
 	airsim_route stop
 	usb_audio_unbind
-	pause_airsim_jobs
-	"$AGENT_INIT" disable >/dev/null 2>&1
-	"$HIDECK_INIT" enable >/dev/null 2>&1
-	"$VOICEWEB_INIT" enable >/dev/null 2>&1
+	if ! managed_boot; then
+		pause_airsim_jobs
+		"$AGENT_INIT" disable >/dev/null 2>&1
+		"$HIDECK_INIT" enable >/dev/null 2>&1
+		"$VOICEWEB_INIT" enable >/dev/null 2>&1
+	fi
 	log "切换: 启动 hideck"
 	"$HIDECK_INIT" start >/dev/null 2>&1
 	sleep 3
@@ -285,6 +297,7 @@ switch_to_suixinghao() {
 }
 
 switch_locked() {
+	check_storage || return 77
 	target=$1
 	case "$target" in airsim|suixinghao) ;; *) return 2 ;; esac
 	prev=$(current_mode)
@@ -327,8 +340,24 @@ set_mode() {
 	( switch_locked "$1" ) 8>&- 9>&-
 }
 
+# Only the storage owner invokes this on a cold boot. Never replace an
+# already running stack or switch an unverified call during boot recovery.
+boot_vendor_locked() {
+	managed_boot && check_storage && vendor_available || return 77
+	[ "$(cat "$MODE_FILE")" = suixinghao ] || return 76
+	! pidof DJ4G-Agent voice-web hideck-native-arm64 >/dev/null 2>&1 && vendor_quiet || return 76
+	switch_to_suixinghao
+}
+
+boot_vendor() {
+	exec 8>"$MODE_LOCK" 9>"$SERVICE_LOCK"
+	flock -n -x 8 && flock -n -x 9 || return 75
+	( boot_vendor_locked ) 8>&- 9>&-
+}
+
 case "${1:-status}" in
 status) current_mode ;;
+boot-vendor) boot_vendor ;;
 busy) ( flock -n -s 8 ) 8>"$MODE_LOCK" && echo false || echo true ;;
 set) [ $# -ge 2 ] || { echo "用法: airsim-mode set airsim|suixinghao" >&2; exit 2; }; set_mode "$2" ;;
 *) echo "用法: airsim-mode status|set airsim|suixinghao" >&2; exit 2 ;;

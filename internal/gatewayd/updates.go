@@ -30,11 +30,17 @@ type updatePolicy struct {
 	Previews  bool `json:"previews"`
 }
 type updateCache struct {
+	APK       bool           `json:"apk,omitempty"`
 	CheckedAt time.Time      `json:"checked_at"`
 	Previews  bool           `json:"previews"`
 	Result    map[string]any `json:"result,omitempty"`
 	Error     string         `json:"error,omitempty"`
 }
+
+func (c updateCache) compatible() bool {
+	return c.APK == usesAPK() && (!c.APK || c.Result == nil || c.Result["package_format"] == "APK")
+}
+
 type updateJob struct {
 	Phase     string    `json:"phase"`
 	Target    string    `json:"target,omitempty"`
@@ -103,11 +109,11 @@ func checkUpdatesCached(ctx context.Context, data string, previews, force bool) 
 	}
 	defer lock.Close()
 	var cache updateCache
-	if !force && updateRead(data, "update-cache.json", &cache) == nil && cache.Previews == previews && time.Since(cache.CheckedAt) >= 0 && time.Since(cache.CheckedAt) < updateInterval {
+	if !force && updateRead(data, "update-cache.json", &cache) == nil && cache.compatible() && cache.Previews == previews && time.Since(cache.CheckedAt) >= 0 && time.Since(cache.CheckedAt) < updateInterval {
 		return cache.Result, nil
 	}
 	r, e := checkUpdates(ctx, previews)
-	cache = updateCache{CheckedAt: time.Now().UTC(), Previews: previews, Result: r}
+	cache = updateCache{APK: usesAPK(), CheckedAt: time.Now().UTC(), Previews: previews, Result: r}
 	if e != nil {
 		cache.Error = e.Error()
 	}
@@ -138,6 +144,9 @@ func updateStatus(data string) map[string]any {
 	}
 	var cache updateCache
 	_ = updateRead(data, "update-cache.json", &cache)
+	if !cache.compatible() {
+		cache = updateCache{}
+	}
 	if cache.Result != nil {
 		cache.Result["current"] = version
 		if latest, ok := cache.Result["latest"].(string); ok {
@@ -162,14 +171,14 @@ func updateStatus(data string) map[string]any {
 		j.Phase = "interrupted"
 		j.Message = "上次更新中断，请检查已安装版本；不会自动重试"
 	}
-	return map[string]any{"ok": true, "policy": p, "cache": cache, "job": j, "busy": busy, "current": version, "build_source": buildSource}
+	return map[string]any{"ok": true, "policy": p, "cache": cache, "job": j, "busy": busy, "current": version, "package_format": formatName(usesAPK()), "build_source": buildSource}
 }
 func runUpdateCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
 	c := exec.CommandContext(ctx, name, args...)
 	return c.Output()
 }
 
-// 安装前确认本机满足 opkg 安装条件，并要求电话服务已停止：管理接口可达即
+// 安装前确认本机满足系统包管理器的安装条件，并要求电话服务已停止：管理接口可达即
 // 拒绝（避免通话/音频中替换二进制），连接失败说明服务已停，继续安装。
 func updatePreflight(ctx context.Context) error {
 	if err := validateUpdatePlatform(ctx, runUpdateCommand, exec.LookPath); err != nil {
@@ -274,7 +283,15 @@ func validateUpdatePlatform(ctx context.Context, run func(context.Context, strin
 	if e != nil || strings.TrimSpace(string(arch)) != "aarch64" {
 		return errors.New("此安装包需要 aarch64 架构")
 	}
-	for _, tool := range []string{"opkg", "tar", "sha256sum"} {
+	tools := []string{"opkg", "tar", "sha256sum"}
+	if usesAPK() {
+		arch, err := os.ReadFile("/etc/apk/arch")
+		if err != nil || strings.TrimSpace(string(arch)) != updatePackageArch {
+			return errors.New("不匹配的 APK 架构")
+		}
+		tools = []string{"apk", "sha256sum"}
+	}
+	for _, tool := range tools {
 		if _, e := lookup(tool); e != nil {
 			return fmt.Errorf("缺少 %s，请先安装设备所需依赖", tool)
 		}
@@ -420,6 +437,16 @@ func installedVersionMatches(list, want string) bool {
 
 func applyUpdatePackage(ctx context.Context, run func(context.Context, string, ...string) ([]byte, error), preflight func() error, report func(string, string), pkg, tag string) error {
 	report("verifying", "正在验证安装包版本和设备状态")
+	if strings.HasSuffix(pkg, ".apk") {
+		if err := checkAPK(ctx, run, pkg, tag); err != nil {
+			return err
+		}
+		if err := preflight(); err != nil {
+			return err
+		}
+		report("installing", "正在安装已验证的 APK，请勿断电")
+		return installAPK(ctx, run, pkg, tag)
+	}
 	control, e := readPackageControl(ctx, run, pkg)
 	if e != nil {
 		return e
@@ -594,6 +621,17 @@ func installUpdate(data, tag string) error {
 			return errors.New("安装包 SHA-256 校验失败")
 		}
 		pkg := filepath.Join(work, name)
+		if usesAPK() {
+			if e = validateUpdatePlatform(ctx, runUpdateCommand, exec.LookPath); e != nil {
+				return e
+			}
+			if e = prepareAPKKey(ctx, manifest, work, base); e != nil {
+				return e
+			}
+			if e = checkAPK(ctx, runUpdateCommand, pkg, tag); e != nil {
+				return e
+			}
+		}
 		// 集成版服务与更新接口同进程：先停服务释放运行期共享锁，再拿独占锁安装。
 		// 工作进程已 Setsid，停服务不会终止它。
 		set("verifying", "正在备份当前版本并停止电话服务")
@@ -610,6 +648,11 @@ func installUpdate(data, tag string) error {
 			return e
 		}
 		applyErr := applyUpdatePackage(ctx, runUpdateCommand, func() error { return updatePreflight(ctx) }, set, pkg, tag)
+		if applyErr == nil && usesAPK() {
+			if _, err := runUpdateCommand(ctx, "/etc/init.d/airsim-webphone", "restart"); err != nil {
+				applyErr = errors.New("网页语音服务重启失败")
+			}
+		}
 		guard.Close()
 		// 安装失败也必须把电话服务拉回来；若新版本装完起不来，则回滚到升级前的
 		// 二进制（备份在 <data>/DJ4G-Agent.prev）。

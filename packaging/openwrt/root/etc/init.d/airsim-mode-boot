@@ -15,7 +15,11 @@ boot() {
 		for i in $ifaces; do echo "$i" > "$drv/unbind" 2>/dev/null; done
 		;;
 	airsim|"")
-		pkill -f "suixinghao/native/usb-audio/pcm" 2>/dev/null
+		# Only stop the vendor PCM helper. C1 has pidof, no pkill.
+		pcm_path=$(readlink -f /root/suixinghao/native/usb-audio/pcm 2>/dev/null)
+		for pcm_pid in $(pidof pcm 2>/dev/null); do
+			[ -n "$pcm_path" ] && [ "$(readlink /proc/$pcm_pid/exe 2>/dev/null)" = "$pcm_path" ] && kill "$pcm_pid" 2>/dev/null
+		done
 		sleep 1
 		for i in $ifaces; do echo "$i" > "$drv/bind" 2>/dev/null; done
 		;;

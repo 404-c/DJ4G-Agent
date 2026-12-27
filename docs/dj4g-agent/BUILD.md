@@ -1,8 +1,8 @@
 # 构建与部署
 
-[r56 变更与验证范围](R56.md) · [安装发布包](INSTALL.md) · [校验清单及签名](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r56)
+[r57 变更与验证范围](R57.md) · [安装发布包](INSTALL.md) · [校验清单及签名](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r57)
 
-在 r56 发布标签下运行 `make ipk` 会生成 `dist/dj4g-agent_0.1.2-r56_aarch64_cortex-a53.ipk`，同时离线编译[网页语音服务](../../cmd/airsim-webphone)和独立的 [随行号本机检查工具](../../cmd/suixinghao-check/README.md)。要复查它，请单独运行 `(cd cmd/suixinghao-check && GOPROXY=off go test -mod=vendor -race ./... && go vet -mod=vendor ./...)`。
+在 r57 发布标签下运行 `make ipk` 会生成 `dist/dj4g-agent_0.1.2-r57_aarch64_cortex-a53.ipk`，同时离线编译[网页语音服务](../../cmd/airsim-webphone)和独立的 [随行号本机检查工具](../../cmd/suixinghao-check/README.md)。要复查它，请单独运行 `(cd cmd/suixinghao-check && GOPROXY=off go test -mod=vendor -race ./... && go vet -mod=vendor ./...)`。
 
 用 `go test -race ./cmd/airsim-integrated ./internal/gateway ./internal/cloudagent` 和 `node --test scripts/sms.test.mjs` 检查设备标识、线路选择、换卡保护、通知回执和短信界面。测试使用模拟数据。
 
@@ -10,7 +10,7 @@
 
 ## 1. 离线构建 DJ4G-Agent（推荐）
 
-以 [v0.1.2-r56](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r56) 为例。先在联网环境取得[该标签的完整源码](https://github.com/404-c/DJ4G-Agent/archive/refs/tags/v0.1.2-r56.tar.gz)和工具链。保留文件权限、`deploy/webphone/`、`vendor/`、`third_party/` 和 `packaging/`。已有完整源码时可直接进入仓库根目录。
+以 [v0.1.2-r57](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r57) 为例。先在联网环境取得[该标签的完整源码](https://github.com/404-c/DJ4G-Agent/archive/refs/tags/v0.1.2-r57.tar.gz)和工具链。保留文件权限、`deploy/webphone/`、`vendor/`、`third_party/` 和 `packaging/`。已有完整源码时可直接进入仓库根目录。
 
 - 准备 Linux 或 macOS、[Go 1.26.3 或更高版本](../../go.mod)、`make`、POSIX shell、支持 `--numeric-owner --owner=0 --group=0 --no-xattrs` 的 GNU tar 或 bsdtar、`gzip`、`md5sum` 及常用命令行工具。macOS 若缺少 `md5sum`，请先安装 GNU coreutils 并确保命令可用。
 - 构建目标为 `linux/arm64`，包架构为 `aarch64_cortex-a53`。宿主机可以使用其他架构。修改 Go 编译目标不会同时移植随包提供的助手和音频工具。
@@ -26,11 +26,11 @@
 )
 ```
 
-`make test` 运行集成入口、网页语音、音频、网关和管理服务五组测试。`make ipk` 会直接编译 `cmd/airsim-integrated`，不要求先运行 `make agent`。r56 产物为 `dist/dj4g-agent_0.1.2-r56_aarch64_cortex-a53.ipk`。
+`make test` 运行集成入口、网页语音、音频、网关和管理服务五组测试。`make ipk` 会直接编译 `cmd/airsim-integrated`，不要求先运行 `make agent`。r57 产物为 `dist/dj4g-agent_0.1.2-r57_aarch64_cortex-a53.ipk`。
 
 只需要可执行文件时，使用 `GOTOOLCHAIN=local GOPROXY=off make agent`，输出为 `dist/DJ4G-Agent`。两种方式都会写入版本号。[Makefile](../../Makefile) 和[打包脚本](../../packaging/ipk/build-ipk.sh)默认从 [VERSION](../../VERSION) 读取版本。[PUBLISHED_VERSION](../../PUBLISHED_VERSION) 对应文档下载示例。开发新版本时允许两者不同，发布时要同步更新。
 
-> 2026-12-27 已在 macOS 上使用 r56 源码、预装工具链和关闭的 Go 模块代理完成测试与打包。此检查覆盖本地构建。本机构建显示为本地测试版。仓库的标签发布流程会标记 GitHub 构建并签署校验清单。两种 IPK 的摘要不同，请使用各自对应的清单。
+> 2026-12-27 已在 macOS 上使用 r57 源码、预装工具链和关闭的 Go 模块代理完成测试与打包。此检查覆盖本地构建。本机构建显示为本地测试版。仓库的标签发布流程会标记 GitHub 构建并签署校验清单。两种 IPK 的摘要不同，请使用各自对应的清单。
 
 ## 2. 构建独立的各组件
 
@@ -74,7 +74,7 @@ GOFLAGS=-mod=vendor GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
 [打包脚本](../../packaging/ipk/build-ipk.sh)生成 gzip 压缩的 tar 包，外层包含 `./debian-binary`、`./control.tar.gz` 和 `./data.tar.gz`。可在本机检查包的版本、依赖及架构。
 
 ```sh
-pkg=dist/dj4g-agent_0.1.2-r56_aarch64_cortex-a53.ipk
+pkg=dist/dj4g-agent_0.1.2-r57_aarch64_cortex-a53.ipk
 tar -xOzf "$pkg" ./control.tar.gz | tar -xOzf - ./control
 ```
 
@@ -133,3 +133,11 @@ Agent 预期的 `/opt/qdc507pcm` 与 `/root/suixinghao/native`。运行与限制
 - [ ] 蜂窝（关 Wi-Fi）：同上，并观察控制请求是否到达（`logread | grep "POST /api/calls"`）
 - [ ] 短信：收 + 发 + 去重
 - [ ] 重启后自动恢复，历史 revision 单调
+
+## BE10000 C1 的 APK 构建
+
+先用上述步骤生成当前版本的 IPK。Linux 构建机需要 apk-tools v3、tar 和 sha256sum。以 root 或 fakeroot 在独立构建环境下执行 [APK 打包脚本](../../packaging/apk/build-apk.sh)，通过环境变量 APK 指定 apk 可执行文件，APK_SIGN_KEY 指向构建目录以外的签名私钥。输出为 dist/dj4g-agent-0.1.2-r57.apk。
+
+打包时保留网关、网页和许可证，使用系统 ALSA 与 ADB。模块侧的三个 ARMv7 文件由 C1 固件提供，不装入路由器内核。脚本只调整路由器端的短延时命令，并更新对应的文件摘要。
+
+GitHub 构建为每次发布生成独立的 APK 密钥，公钥 dj4g-agent-apk.pem 和两种安装包的摘要一起写入 SHA256SUMS，再用项目的 Ed25519 发布密钥签署清单。请核验同次发布的全部文件。固件私钥、路由器配置和原厂服务不会参与公开构建。

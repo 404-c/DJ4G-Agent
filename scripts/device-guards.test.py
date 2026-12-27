@@ -28,6 +28,42 @@ except BlockingIOError: sys.exit(1)
    self.assertEqual(c.returncode,0,c.stdout+c.stderr)
    return c.stdout.strip()
 
+ def test_ssd_start_and_boot(self):
+  branch=(rpcdir/'rpcd/airsim').read_text().split('\n\tstart)\n')[1].split('\n\t\t;;')[0]
+  branch=branch.replace('/usr/libexec/airsim-storage-ready','./ready').replace('/usr/libexec/airsim-mode busy','echo false').replace('/opt/airsim/data/run-mode','mode').replace('/etc/init.d/DJ4G-Agent','./service').replace('/tmp/airsim-start.log','start.log')
+  for mounted,selected,expected in [(True,'airsim',True),(False,'airsim',False),(True,'suixinghao',False)]:
+   out=self.shell("""pidof(){ return 1; }
+printf '#!/bin/sh\\nexit %s\\n' """+str(int(not mounted))+""" > ready
+printf '#!/bin/sh\\n[ "$1" = start ] || echo wrong >>events\\n' >service
+chmod 700 ready service
+echo """+selected+""" >mode
+(
+"""+branch+"""
+)
+wait
+[ ! -f events ]
+""")
+   self.assertEqual('"starting":true' in out,expected)
+  self.shell(mode+"""
+STORAGE_READY=./ready
+MODE_FILE=selected
+touch ready
+check_storage(){ return 0; }
+vendor_available(){ return 0; }
+vendor_quiet(){ return 0; }
+pidof(){ return 1; }
+switch_to_suixinghao(){ touch started; }
+echo airsim >selected
+boot_vendor_locked
+[ $? = 76 ] && [ ! -f started ] || exit 2
+echo suixinghao >selected
+boot_vendor_locked && [ -f started ] || exit 3
+rm started
+pidof(){ return 0; }
+boot_vendor_locked
+[ $? = 76 ] && [ ! -f started ]
+""")
+
  def test_modes(self):
   fixture=mode+"""
 MODE_FILE=$PWD/selected

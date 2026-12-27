@@ -251,6 +251,22 @@ func (q *qdcPlayout) next() (frame []byte, fill, trimmed bool) {
 		s.lastUnderflowMS = max(0, now.Sub(s.started).Milliseconds())
 		s.target = min(s.target+1, 5)
 	}
+	// A burst after a gap may begin with a quiet frame. Only trim that
+	// prefix if speech has actually arrived and would be held for refill.
+	if !q.playing && q.recovering && s.depth < s.target && s.depth > 1 {
+		first := 0
+		for first < s.depth && quietPCM(q.queue[first]) {
+			first++
+		}
+		if first > 0 && first < s.depth {
+			for i := 0; i < first; i++ {
+				q.discard(0)
+			}
+			s.discarded += int64(first)
+			s.eventLocked(time.Now(), "uplink_trim", s.discarded)
+			trimmed = true
+		}
+	}
 	// Never withhold recovered speech just to rebuild the queue. Refill
 	// during a pause or at stream startup, not in the middle of a word.
 	if !q.playing && s.depth < s.target && (!q.recovering || s.depth == 0 || quietPCM(q.queue[0])) {

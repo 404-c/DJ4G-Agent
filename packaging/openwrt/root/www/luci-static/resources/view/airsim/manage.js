@@ -137,6 +137,7 @@ return baseclass.extend({
    var valid = /^v\d+\.\d+\.\d+-r\d+$/.test(result.latest || '');
    latest = result.status === 'available' && valid ? result.latest : '';
    var messages = {available:'发现新版本',current:'当前已是此频道最新版本',ahead:'当前构建领先于公开 Release',unknown_version:'当前开发版本无法自动比较',no_release:'此频道暂时没有可安装的发布版本'};
+   if (result.package_format==='APK') messages.no_release='此频道暂无匹配的签名 APK，已跳过 IPK';
    if (sameBuild(latest)) messages.available = '本地测试版可切换到同版本 GitHub 发布包';
    updateResult.textContent = (messages[result.status] || '版本状态未知') + (valid ? ' · '+result.latest : '') + (result.prerelease ? '（开发预览）' : '') + (result.checked_at ? ' · 检查于 '+new Date(result.checked_at).toLocaleString() : '');
    updateLink.href = valid ? releasesURL+'/tag/'+result.latest : releasesURL;
@@ -146,7 +147,7 @@ return baseclass.extend({
    updateLink.href = releasesURL;
    if (!updateKnown) { latest = ''; jobResult.textContent = '更新状态暂不可用，等待重新连接；不会自动重试安装。'; return; }
    var source = updateInfo.build_source || config.build_source;
-   installed.textContent = '当前安装：'+(info.current || config.version)+(source==='local'?' · 本地测试构建':source==='github'?' · GitHub 发布构建':'');
+   installed.textContent = '当前安装：'+(info.current || config.version)+(info.package_format==='APK'?' · APK':'')+(source==='local'?' · 本地测试构建':source==='github'?' · GitHub 发布构建':'');
    if(info.policy){automatic.checked=!!info.policy.automatic;previews.checked=!!info.policy.previews;}
    var cache = info.cache || {};
    if (cache.previews === !!previews.checked && cache.result) showRelease(cache.result);

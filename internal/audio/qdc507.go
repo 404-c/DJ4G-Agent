@@ -495,8 +495,9 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 			if level.fullScale > 0 {
 				repaired = repairRailImpulses(frame)
 			}
+			nearRail := softenDownlinkPeaks(frame)
 			applyDownlinkAttenuation(frame, downGain)
-			limited := downUserGain.apply(frame) + limitDownlink(frame)
+			limited := nearRail + downUserGain.apply(frame) + limitDownlink(frame)
 			b.DownlinkLimited.Add(limited)
 			stats.mu.Lock()
 			stats.spikes += repaired
@@ -568,35 +569,12 @@ func qdc507ADBPresent() error {
 	return errors.New("adb transport for 1-1.2 not found")
 }
 
-// takePrewarmWithWait 先等一小段预热：云端桥和守护脚本同时被"接通"事件唤醒，
-// 桥可能先连上 PCM。若此时立即自己启动采集，随后守护的预热会重建语音路由，
-// 把会话的采集设备重置掉（表现为接通瞬间 session closed、整通没声音）。
-// 最多等 2 秒拿预热；拿不到再走原来的探测/自启动路径。
+// TakeQDC507Prewarm serializes with a launcher holding warmMu. Once
+// sessionRunning is set, a launcher still waiting on the route must yield;
+// polling it here would delay cold calls without producing a usable stream.
 func takePrewarmWithWait(selfTest bool) (io.ReadCloser, io.WriteCloser, *bytes.Buffer, *bytes.Buffer, func(), bool) {
 	if selfTest {
 		return nil, nil, nil, nil, nil, false
 	}
-	out, in, ce, pe, cl, ok := TakeQDC507Prewarm()
-	if ok {
-		log.Printf("[pcm] prewarm found immediately")
-		return out, in, ce, pe, cl, ok
-	}
-	// A running duplex session prevents any new prewarm from starting.
-	// Wait only for an existing attempt, never sleep 2s on a cold call.
-	if warming.Load() == 0 {
-		return out, in, ce, pe, cl, false
-	}
-	log.Printf("[pcm] prewarm in progress")
-	deadline := time.Now().Add(300 * time.Millisecond)
-	attempts := 0
-	for time.Now().Before(deadline) {
-		time.Sleep(100 * time.Millisecond)
-		attempts++
-		if out, in, ce, pe, cl, ok = TakeQDC507Prewarm(); ok {
-			log.Printf("[pcm] prewarm acquired after %d ms", attempts*100)
-			return out, in, ce, pe, cl, ok
-		}
-	}
-	log.Printf("[pcm] prewarm wait timeout after %d attempts", attempts)
-	return out, in, ce, pe, cl, false
+	return TakeQDC507Prewarm()
 }

@@ -281,7 +281,18 @@ call)
 		printf '{"ok":true,"kernel":"%s","boot_selection":"","installed_kernel":"%s","installed_tag":"","updater_73":{"status":"missing"},"choices":[]}\n' "$ver" "$ver"
 		;;
 	start)
-		/etc/init.d/DJ4G-Agent enable >/dev/null 2>&1
+		if [ -e /usr/libexec/airsim-storage-ready ]; then
+			if ! /usr/libexec/airsim-storage-ready; then
+				printf '%s\n' '{"error":"数据或录音目录未挂载，未启动电话网关"}'; exit 0
+			fi
+			if [ "$(/usr/libexec/airsim-mode busy)" != false ] ||
+				[ "$(cat /opt/airsim/data/run-mode 2>/dev/null)" != airsim ] ||
+				pidof voice-web hideck-native-arm64 >/dev/null 2>&1; then
+				printf '%s\n' '{"error":"请等待维护结束并确认已切回 AirSIM"}'; exit 0
+			fi
+		else
+			/etc/init.d/DJ4G-Agent enable >/dev/null 2>&1
+		fi
 		/etc/init.d/DJ4G-Agent start </dev/null >/tmp/airsim-start.log 2>&1 &
 		printf '%s\n' '{"starting":true}'
 		;;

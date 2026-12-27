@@ -77,6 +77,10 @@ func StartQDC507Prewarm() (result error) {
 	// 路由没就绪时启动采集会立刻失败；最多等 4 秒。
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), 4*time.Second)
 	for !UACOnly() && !qdc507RouteRunning(readyCtx) {
+		if sessionRunning.Load() {
+			readyCancel()
+			return errors.New("audio already acquired")
+		}
 		select {
 		case <-readyCtx.Done():
 			readyCancel()

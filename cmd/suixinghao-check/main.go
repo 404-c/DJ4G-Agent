@@ -95,12 +95,23 @@ func idleCLCC(raw string) bool {
 	}
 	return got
 }
+
+// /proc resolves symlinks to the actual SSD path. Compare the running
+// inode to the configured executable, never a basename or a path prefix.
+func sameProgram(procExe, expected string) bool {
+	running, err := os.Stat(procExe)
+	if err != nil || !running.Mode().IsRegular() {
+		return false
+	}
+	configured, err := os.Stat(expected)
+	return err == nil && os.SameFile(running, configured)
+}
 func check(args []string) bool {
 	if len(args) != 2 || (args[0] != "ready" && args[0] != "idle") || !regexp.MustCompile(`^[1-9][0-9]{0,7}$`).MatchString(args[1]) {
 		return false
 	}
 	base := "/proc/" + args[1] + "/"
-	if target, e := os.Readlink(base + "exe"); e != nil || target != "/root/suixinghao/native/bin/voice-web" {
+	if !sameProgram(base+"exe", "/root/suixinghao/native/bin/voice-web") {
 		return false
 	}
 	env, e := os.ReadFile(base + "environ")

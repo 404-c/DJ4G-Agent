@@ -129,3 +129,27 @@ func repairRailImpulses(frame []byte) int64 {
 	}
 	return fixed
 }
+
+// softenDownlinkPeaks rounds the top 10% of the raw PCM range before
+// calibration. The derivative starts at one and falls to zero at the rail.
+// Raw diagnostics are measured first. Lost samples cannot be reconstructed.
+func softenDownlinkPeaks(p []byte) (count uint64) {
+	const knee = 29492
+	const span = 32768 - knee
+	for i := 0; i+1 < len(p); i += 2 {
+		v := int(int16(binary.LittleEndian.Uint16(p[i:])))
+		d := max(v, -v) - knee
+		if d <= 0 {
+			continue
+		}
+		n := max(v, -v) - (d*d+span)/(2*span)
+		if v < 0 {
+			n = -n
+		}
+		if n != v {
+			binary.LittleEndian.PutUint16(p[i:], uint16(int16(n)))
+			count++
+		}
+	}
+	return count
+}

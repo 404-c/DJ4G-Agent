@@ -66,6 +66,9 @@ jobs:
           test -s dist/ipk-stage/www/luci-static/resources/view/airsim/pcm_gain.css
           echo OK
 
+      - name: 验证 C1 APK 打包、签名与解包
+        run: bash packaging/apk/ci.sh
+
       - uses: actions/upload-artifact@v7
         with:
           name: dj4g-agent-ipk

@@ -249,12 +249,16 @@ const releasePage = "https://github.com/404-c/DJ4G-Agent/releases"
 var releasesAPI = "https://api.github.com/repos/404-c/DJ4G-Agent/releases?per_page=30"
 var releaseLatestURL = releasePage + "/latest"
 
-// 本仓 Release 只发布固定架构的 ipk；资产名精确匹配，避免把校验和或其他
+// 按系统包管理器选择固定架构的资产；资产名精确匹配，避免把校验和或其他
 // Release 的文件当成安装包。
 const updatePackageName = "dj4g-agent"
 const updatePackageArch = "aarch64_cortex-a53"
 
-func releaseAssetName(tag string) string {
+func releaseAssetName(tag string) string { return assetFor(tag, usesAPK()) }
+func assetFor(tag string, apk bool) string {
+	if apk {
+		return updatePackageName + "-" + strings.TrimPrefix(tag, "v") + ".apk"
+	}
 	return updatePackageName + "_" + strings.TrimPrefix(tag, "v") + "_" + updatePackageArch + ".ipk"
 }
 
@@ -311,6 +315,9 @@ func canOffer(tag, current string) bool {
 }
 
 func selectRelease(releases []githubRelease, current string, previews bool) map[string]any {
+	return selectReleaseFor(releases, current, previews, usesAPK())
+}
+func selectReleaseFor(releases []githubRelease, current string, previews, apk bool) map[string]any {
 	var selected *githubRelease
 	for i := range releases {
 		r := &releases[i]
@@ -318,19 +325,17 @@ func selectRelease(releases []githubRelease, current string, previews bool) map[
 		if r.Draft || !valid || r.Prerelease && !previews {
 			continue
 		}
-		installable := false
+		assets := map[string]bool{}
 		for _, a := range r.Assets {
-			if a.Name == releaseAssetName(r.Tag) {
-				installable = true
-				break
-			}
+			assets[a.Name] = true
 		}
+		installable := assets[assetFor(r.Tag, apk)] && (!apk || (assets[apkPEM] && assets["SHA256SUMS"] && assets["SHA256SUMS.sig"]))
 		if installable && (selected == nil || newer(r.Tag, selected.Tag)) {
 			selected = r
 		}
 	}
 	if selected == nil {
-		return map[string]any{"ok": true, "status": "no_release", "message": "此频道最近 30 个 Release 中没有匹配的安装包", "url": releasePage}
+		return map[string]any{"ok": true, "status": "no_release", "package_format": formatName(apk), "message": "此频道最近 30 个 Release 中没有匹配的安装包", "url": releasePage}
 	}
 	_, comparable := versionParts(current)
 	status := "current"
@@ -341,7 +346,7 @@ func selectRelease(releases []githubRelease, current string, previews bool) map[
 	} else if newer(current, selected.Tag) {
 		status = "ahead"
 	}
-	return map[string]any{"ok": true, "status": status, "current": current, "latest": selected.Tag, "prerelease": selected.Prerelease, "url": releasePage + "/tag/" + selected.Tag, "checked_at": time.Now().UTC().Format(time.RFC3339)}
+	return map[string]any{"ok": true, "status": status, "package_format": formatName(apk), "current": current, "latest": selected.Tag, "prerelease": selected.Prerelease, "url": releasePage + "/tag/" + selected.Tag, "checked_at": time.Now().UTC().Format(time.RFC3339)}
 }
 
 func checkUpdates(ctx context.Context, previews bool) (map[string]any, error) {
@@ -427,6 +432,9 @@ func checkUpdatesViaLatest(ctx context.Context) (map[string]any, error) {
 	tag, ok := tagFromReleaseLocation(resp.Header.Get("Location"))
 	if !ok {
 		return nil, errors.New("备用通道无法解析最新 Release")
+	}
+	if usesAPK() {
+		return apkLatest(ctx, tag)
 	}
 	return releaseResultForLatest(tag), nil
 }

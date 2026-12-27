@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   release:
-    name: build ipk + release
+    name: build IPK and C1 APK + release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -46,16 +46,21 @@ jobs:
           VERSION: ${{ steps.ver.outputs.version }}
         run: packaging/ipk/build-ipk.sh
 
+      - name: 构建 C1 APK 并校验包签名
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: bash packaging/apk/ci.sh
+
       - name: 生成校验和
         run: |
           cd dist
-          sha256sum *.ipk > SHA256SUMS
+          sha256sum *.ipk *.apk dj4g-agent-apk.pem > SHA256SUMS
           cat SHA256SUMS
 
       - name: 签名前检查源码和发布文件
         env:
           DJ4G_PRIVATE_PATTERNS: ${{ secrets.DJ4G_PRIVATE_PATTERNS }}
-        run: python3 scripts/check-release-privacy.py dist/*.ipk dist/SHA256SUMS
+        run: python3 scripts/check-release-privacy.py dist/*.ipk dist/*.apk dist/dj4g-agent-apk.pem dist/SHA256SUMS
 
       - name: 签名校验清单
         if: github.event_name == 'push'
@@ -76,6 +81,8 @@ jobs:
           name: dj4g-agent-ipk
           path: |
             dist/*.ipk
+            dist/*.apk
+            dist/dj4g-agent-apk.pem
             dist/SHA256SUMS
 
       - name: 发布 Release（tag 触发）
@@ -84,7 +91,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
-            dist/*.ipk dist/SHA256SUMS dist/SHA256SUMS.sig \
+            dist/*.ipk dist/*.apk dist/dj4g-agent-apk.pem dist/SHA256SUMS dist/SHA256SUMS.sig \
             --verify-tag \
-            --generate-notes \
+            --notes "版本说明与安装指南 https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/dj4g-agent/R${GITHUB_REF_NAME##*-r}.md" \
             --title "DJ4G-Agent ${GITHUB_REF_NAME}"

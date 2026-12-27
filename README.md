@@ -2,15 +2,15 @@
 
 把大疆 4G 模块（DJI Cellular，QDC507）接到 OpenWrt 路由器上，用 iPhone 的 **AirSIM** 接打电话、收发模块 SIM 卡的短信。路由器负责控制模组、传输语音和保存记录，也能在 LuCI **设备概览** 直接接打电话，在 **短信与录音** 收发短信和管理录音。
 
-[下载 r56](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r56) · [安装与配对](docs/dj4g-agent/INSTALL.md) · [离线构建](docs/dj4g-agent/BUILD.md) · [常见问题](docs/dj4g-agent/TROUBLESHOOTING.md) · [来源与许可](FORK-NOTICE.md)
+[下载 r57](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r57) · [安装与配对](docs/dj4g-agent/INSTALL.md) · [离线构建](docs/dj4g-agent/BUILD.md) · [常见问题](docs/dj4g-agent/TROUBLESHOOTING.md) · [来源与许可](FORK-NOTICE.md)
 
-> 这是基于 [AirSIM](https://github.com/kai-wu-cortex/AirSIM) 和 AirSIM for MU300 的非官方个人维护版，按 [PolyForm Noncommercial 1.0.0](LICENSE) 提供源码。这里发布路由器端的 IPK。手机端请查看 [AirSIM 客户端发布页](https://github.com/kai-wu-cortex/AirSIM/releases)。
+> 这是基于 [AirSIM](https://github.com/kai-wu-cortex/AirSIM) 和 AirSIM for MU300 的非官方个人维护版，按 [PolyForm Noncommercial 1.0.0](LICENSE) 提供源码。路由器安装包分为 opkg 的 IPK 和 BE10000 C1 专用的 APK。手机端请查看 [AirSIM 客户端发布页](https://github.com/kai-wu-cortex/AirSIM/releases)。
 
 ## 当前版本与上游状态
 
-**[v0.1.2-r56](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r56) · 2026-12-27**　回复新收到的短信时，网关会核对原来的 SIM 卡，换卡后暂停发送。现在可以查看推送回执和重试原因。「短信与录音」收件号码改为单行，宽屏可并排查看通话记录和录音。[查看 r56 变更与验证范围](docs/dj4g-agent/R56.md)
+**[v0.1.2-r57](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r57) · 2026-12-27**　新增 BE10000 C1 的签名 APK 升级包。LuCI 按包管理器筛选更新，支持挂载检查和随行号切换，优化通话接通与短暂断流后的语音恢复。[查看 r57 变更与验证范围](docs/dj4g-agent/R57.md) · [r56 短信与通知](docs/dj4g-agent/R56.md)
 
-**升级提示**　请在空闲时更新完整 IPK。旧短信缺少原卡信息，回复时需要单独确认。自动清理仅限带管理标记的新录音，升级前的录音保留。[了解保留期限与空间上限](docs/dj4g-agent/R55.md#存储策略)。旧配对沿用原短信通知格式，如需隐藏发件人和正文，请在「短信与录音 → 短信通知与隐私」选择「改为仅提醒」。回退前先关闭云端短信推送。
+**升级提示**　请在空闲时按固件类型更新完整安装包。旧短信缺少原卡信息，回复时需要单独确认。自动清理仅限带管理标记的新录音，升级前的录音保留。[了解保留期限与空间上限](docs/dj4g-agent/R55.md#存储策略)。旧配对沿用原短信通知格式，如需隐藏发件人和正文，请在「短信与录音 → 短信通知与隐私」选择「改为仅提醒」。回退前先关闭云端短信推送。
 
 **网页通话可选**　使用已有的 LuCI HTTPS 地址，按[网页语音配置](docs/dj4g-agent/R51.md#可选配置)启用后再允许浏览器使用麦克风。默认不开放新端口。只用手机时无需配置网页服务。
 
@@ -18,42 +18,51 @@
 | --- | --- | --- |
 | DJ4G-Agent | 本仓库包含集成版源码、依赖、LuCI 和打包脚本 | 已安装的网关可继续运行。LuCI 从本仓库检查更新，在线更新时会校验签名和文件摘要 |
 | [AirSIM](https://github.com/kai-wu-cortex/AirSIM) | 主仓库仍可公开访问，本项目以 [v0.9.12](https://github.com/kai-wu-cortex/AirSIM/releases/tag/v0.9.12) 为代码基线 | 支持 iOS 0.9.11 起的直连配对回执。此前真机验证使用 iOS 客户端 0.9.8（build 200），新版完整通话流程仍需实测 |
-| AirSIM for MU300 | `kai-wu-cortex/airsim-mu300` 原地址公开访问返回 404，原因未确认 | r56 的安装和常规构建均无需访问该地址。依赖旧地址的下载脚本可能失败，历史版本可查[来源记录](FORK-NOTICE.md) |
+| AirSIM for MU300 | `kai-wu-cortex/airsim-mu300` 原地址公开访问返回 404，原因未确认 | r57 的安装和常规构建均无需访问该地址。依赖旧地址的下载脚本可能失败，历史版本可查[来源记录](FORK-NOTICE.md) |
 
 **现有用户无需因上游地址变化而重装或降级。** 建议保留可用的 IPK、校验清单和签名，另行加密备份配对数据、配置和证书。不要把备份上传到公开仓库或 Issue。
 
 ## 先确认设备
 
-- **路由器**　参考设备为 Xiaomi BE10000（ipq95xx、iStoreOS/QWRT 25.12.2、Linux 5.4.213）。发布包要求 `opkg` 支持 `aarch64_cortex-a53`，并有匹配的 USB 串口和音频驱动。
+- **路由器**　参考设备为 Xiaomi BE10000（ipq95xx、iStoreOS/QWRT 25.12.2、Linux 5.4.213）。IPK 要求 `opkg` 支持 `aarch64_cortex-a53`，并有匹配的 USB 串口和音频驱动。
 - **模组与 SIM 卡**　参考设备使用大疆一代 4G 模块，USB 产品名为 `Baiwang`。通话需要可用的 AT/QMI、USB 音频和运营商 VoLTE。更换硬件或内核时请按[硬件适配指南](HARDWARE_ADAPTATION.md)分别检查。
 - **手机**　使用已能正常运行的 AirSIM 客户端。安装本包不会在 iPhone 上安装 App，也不会改变 App 的签名或推送权限。
 
-## 安装 IPK
+## 选择安装包
 
-以下命令适用于**首次安装 r56**。先在路由器上运行 `opkg print-architecture`，确认架构匹配、[依赖](docs/dj4g-agent/INSTALL.md#0-安装前检查)可用且模组空闲。安装会重启服务。已安装旧版或正在用随行号时，请先看[升级、回退与双模式说明](docs/dj4g-agent/INSTALL.md)。
+| 当前系统 | 选择安装包 |
+| --- | --- |
+| opkg，架构为 aarch64_cortex-a53 | [IPK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r57/dj4g-agent_0.1.2-r57_aarch64_cortex-a53.ipk)，首次安装见下方 |
+| 已预装 DJ4G-Agent 和模块语音文件的 BE10000 C1 | [APK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r57/dj4g-agent-0.1.2-r57.apk)，仅用于升级，见 [C1 说明](docs/dj4g-agent/INSTALL.md#c1) |
+
+### 首次安装 IPK
+
+以下命令仅适用于 **opkg 首次安装 r57**。先在路由器上运行 `opkg print-architecture`，确认架构匹配、[依赖](docs/dj4g-agent/INSTALL.md#0-安装前检查)可用且模组空闲。安装会重启服务。已安装旧版或正在用随行号时，请先看[升级、回退与双模式说明](docs/dj4g-agent/INSTALL.md)。
 
 ```sh
 (
   set -e
   workdir=$(mktemp -d /tmp/dj4g.XXXXXX)
   cd "$workdir"
-  pkg=dj4g-agent_0.1.2-r56_aarch64_cortex-a53.ipk
-  base=https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r56
+  pkg=dj4g-agent_0.1.2-r57_aarch64_cortex-a53.ipk
+  base=https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r57
   wget -O "$pkg" "$base/$pkg"
-  echo "d64f7b47f6d226780924dfd4084db96c57847827ad4ff1fff6b0f25f9530ecb2  $pkg" | sha256sum -c -
+  wget -O SHA256SUMS "$base/SHA256SUMS"
+  actual=$(sha256sum "$pkg")
+  grep -Fqx "$actual" SHA256SUMS
   opkg install "$workdir/$pkg"
   /etc/init.d/DJ4G-Agent status
 )
 ```
 
-以上 SHA-256 已与 [r56 签名清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r56/SHA256SUMS)核对，仅适用于此发布包。已安装用户推荐用 LuCI 更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
+该命令比对 r57 文件和发布清单。已安装用户推荐用 LuCI 更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
 
 ### 配对与验收
 
 1. 打开 **LuCI → 服务 → AirSIM → 设备概览**，核对模组、运营商和信号。若网段或串口不同，先核对 `/etc/airsim/agent.env`。
 2. 让 iPhone 接入同一局域网，在 **设备概览** 点击 **获取配对码**，再到 AirSIM 的 **添加设备** 中选择网关并输入配对码。到 **客户端** 页确认设备已登记。
 3. 先测局域网呼入、呼出、挂断和双向声音，再单独测试短信、蜂窝网络和锁屏来电。状态页显示在线只能确认服务可达。
-4. 如已安装原厂 `hideck-native` 和 `suixinghao-native`，可在 **维护与更新 → 运行模式** 切换到随行号。两套服务共用模组，切换会中断通话。IPK 不附带随行号客户端或原厂服务。
+4. 如已安装原厂 `hideck-native` 和 `suixinghao-native`，可在 **维护与更新 → 运行模式** 切换到随行号。两套服务共用模组，切换会中断通话。两种包均不附带随行号客户端或原厂服务。
 
 ## 如何选择连接方式
 
@@ -69,7 +78,7 @@
 
 ## 从源码离线构建
 
-准备好 [r56 完整源码](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r56)、Go 1.26.3 或更高版本及[构建工具](docs/dj4g-agent/BUILD.md)，在源码根目录执行以下命令。
+准备好 [r57 完整源码](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r57)、Go 1.26.3 或更高版本及[构建工具](docs/dj4g-agent/BUILD.md)，在源码根目录执行以下命令。
 
 ```sh
 GOTOOLCHAIN=local GOPROXY=off make test
@@ -94,7 +103,7 @@ GOTOOLCHAIN=local GOPROXY=off make ipk
 | 文档 | 内容 |
 | --- | --- |
 | [安装配置](docs/dj4g-agent/INSTALL.md) · [排障](docs/dj4g-agent/TROUBLESHOOTING.md) | 模组、配对、证书、双模式、升级和回退 |
-| [构建](docs/dj4g-agent/BUILD.md) · [Makefile](Makefile) · [CI](.github/workflows/ci.yml) | 独立组件、IPK、测试和发布 |
+| [构建](docs/dj4g-agent/BUILD.md) · [Makefile](Makefile) · [CI](.github/workflows/ci.yml) | 独立组件、IPK、C1 APK、测试和发布 |
 | [补丁记录](PATCHES.md) · [开发记录](docs/dj4g-agent/WORKLOG.md) · [设备脚本](deploy/device/) | 基线变化、历史设计和单独部署的运维工具 |
 
 ## 来源与许可
