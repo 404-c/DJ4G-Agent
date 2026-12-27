@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"airsim.local/dj4g/internal/deviceprofile"
 )
 
 type localHeartbeat struct {
@@ -46,9 +48,12 @@ func applyLocalHeartbeat(dataDir string, event *agentHeartbeatEvent) {
 	if hb.UpdatedAt.IsZero() || time.Since(hb.UpdatedAt) > 2*time.Minute {
 		return
 	}
-	if hb.PhoneNumber != "" {
-		event.PhoneNumber = hb.PhoneNumber
-	}
+	event.PhoneNumber = hb.PhoneNumber
+	event.AgentKind = "standalone"
+	event.DeviceName = deviceprofile.Name
+	event.Manufacturer = deviceprofile.Manufacturer
+	event.Model = deviceprofile.Model
+	event.SimSlots = hb.SimSlots
 	switch hb.CellularState {
 	case "registered", "searching", "denied", "unregistered":
 		event.CellularState = hb.CellularState
@@ -64,7 +69,6 @@ func applyLocalHeartbeat(dataDir string, event *agentHeartbeatEvent) {
 		event.SignalObservedAtMS = hb.SignalObservedAtMS
 	}
 	if len(hb.SimSlots) > 0 {
-		event.SimSlots = hb.SimSlots
 		event.ATOK = true
 	}
 	// 状态变化时打一行，便于确认 relay 心跳确实带上了 SIM 列表（不刷屏）。

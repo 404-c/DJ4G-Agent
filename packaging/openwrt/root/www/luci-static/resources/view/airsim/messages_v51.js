@@ -34,9 +34,22 @@ function groupCalls(list) {
 var listHistory = rpc.declare({ object:'airsim', method:'call_history', expect:{}, reject:true, nobatch:true });
 var clearHistory = rpc.declare({ object:'airsim', method:'call_history_clear', params:['revision'], expect:{}, reject:true, nobatch:true });
 
+function entryLabel(number, direction, state, missed) {
+	return E('span',{'class':'as-entry-label'},[
+		E('strong',{},number||'未知号码'),
+		E('span',{'class':'as-entry-direction'},[E('span',{'class':'as-separator'},' · '),direction]),
+		E('span',{'class':missed?'as-entry-missed':'as-entry-duration'},' · '+state)
+	]);
+}
+function logCard(title, search, list, footer) {
+	var card=ui.card(title,[search,list,footer]);
+	card.classList.add('as-log-card');
+	return card;
+}
+
 function historyCard() {
  var query='',abnormal=false;
- var search=E('input',{type:'search',placeholder:'搜索号码、日期、呼入或呼出','aria-label':'搜索通话记录',style:'width:100%;box-sizing:border-box'});
+ var search=E('input',{type:'search','class':'as-input',placeholder:'搜索号码、日期、呼入或呼出','aria-label':'搜索通话记录',style:'width:100%;box-sizing:border-box'});
  search.addEventListener('input',function(){query=search.value.trim().toLowerCase();page=1;paint();});
  function redial(r){
    try{
@@ -45,20 +58,20 @@ function historyCard() {
    }catch(e){hint.textContent='无法打开拨号卡片，请在概览手动输入号码。';}
  }
 
-	var body=E('div'), hint=E('p',{'class':'as-caption','aria-live':'polite'}), page=1, per=8;
+	var body=E('div',{'class':'as-log-list'}), hint=E('p',{'class':'as-caption','aria-live':'polite'}), page=1, per=8;
 	var data=null, busy=false, missed=false, masters=new Set(), urlFor, reloadFiles;
 	function button(label, click, disabled) {
 		return E('button',{type:'button','class':'as-button as-secondary',disabled:disabled?'disabled':null,click:click},label);
 	}
 	function paint() {
 		var all=data?data.rows:[], rows=all.filter(function(r){
-   var text=(r.number||'')+' '+(r.started_at||'')+' '+(r.direction==='incoming'?'呼入':'呼出');
+   var text=(r.number||'')+' '+(r.started_at||'')+' '+fmtTime(Date.parse(r.started_at)/1000)+' '+(r.direction==='incoming'?'呼入':'呼出');
    return (!missed||r.missed)&&(!abnormal||qualityText(r.quality))&&text.toLowerCase().includes(query);
   });
   body.querySelectorAll('audio').forEach(function(el){el.pause();});
 		var pages=Math.max(1,Math.ceil(rows.length/per));
 		page=Math.min(page,pages);
-		body.replaceChildren(E('div',{'class':'as-buttons'},[
+		body.replaceChildren(E('div',{'class':'as-buttons as-log-tools'},[
 			button('刷新记录',function(){load(true);},busy),
 			button(missed?'显示全部':'只看未接',function(){missed=!missed;page=1;paint();},busy),
 			button(abnormal?'取消异常筛选':'只看异常',function(){abnormal=!abnormal;page=1;paint();},busy),
@@ -70,14 +83,18 @@ function historyCard() {
 		rows.slice((page-1)*per,page*per).forEach(function(r){
 			var dir=r.direction==='incoming'?'呼入':'呼出';
 			var state=r.missed?'未接':r.connected?fmtDur(r.duration_sec):'未接通';
-			var row=E('div',{style:'border-top:1px solid var(--as-border, #8884);padding:10px 0;overflow-wrap:anywhere'},[
-				E('strong',{},(r.number||'未知号码')+' · '+dir+' · '+state),
-				E('div',{'class':'as-caption'},fmtTime(Date.parse(r.started_at)/1000))]);
-			if(r.id&&/^\+?[0-9]{3,20}$/.test(r.number||''))row.appendChild(button('回拨填号',function(){redial(r);},busy));
+			var head=E('div',{'class':'as-entry-head'},[
+				E('div',{'class':'as-entry-info'},[
+					entryLabel(r.number,dir,state,r.missed),
+					E('span',{'class':'as-caption'},fmtTime(Date.parse(r.started_at)/1000))
+				])
+			]);
+			var row=E('article',{'class':'as-log-row as-call-entry'},[head]);
+			if(r.id&&/^\+?[0-9]{3,20}$/.test(r.number||''))head.appendChild(button('回拨填号',function(){redial(r);},busy));
    if(r.quality)row.appendChild(qualityPanel(r.quality));
    var links=(r.recordings||[]).filter(function(n){return masters.has(n);});
 			if(links.length) {
-				var player=E('details',{},[E('summary',{},'查看录音'+(links.length>1?' · '+links.length+' 段':''))]);
+				var player=E('details',{'class':'as-call-player'},[E('summary',{},'查看录音'+(links.length>1?' · '+links.length+' 段':''))]);
 				player.addEventListener('toggle',function(){
 					if(!player.open){player.querySelectorAll('audio').forEach(function(el){el.pause();});return;}
 					if(player.querySelector('audio'))return;
@@ -87,7 +104,7 @@ function historyCard() {
 			}
 			body.appendChild(row);
 		});
-		if(pages>1)body.appendChild(E('div',{'class':'as-buttons'},[
+		if(pages>1)body.appendChild(E('div',{'class':'as-buttons as-log-pages'},[
 			button('上一页',function(){page--;paint();},page<=1||busy),E('span',{},page+' / '+pages),
 			button('下一页',function(){page++;paint();},page>=pages||busy)]));
 	}
@@ -113,7 +130,7 @@ function historyCard() {
 		finally{busy=false;await load(false,note);}
 	}
 	load(false);
-	return {card:ui.card('通话记录',[search,body,hint]), update:function(files,url,reload){
+	return {card:logCard('通话记录',search,body,hint), update:function(files,url,reload){
 		masters=new Set(files.map(function(f){return f.name;}));urlFor=url;reloadFiles=reload;paint();
 	}};
 }
@@ -145,7 +162,7 @@ function trackPlayer(names, urlFor) {
 		buttons.push(b);controls.appendChild(b);
 	});
 	controls.appendChild(speed);controls.appendChild(download);
-	return E('div',{style:'display:grid;gap:8px;min-width:0;margin-top:8px'},[controls,audio]);
+	return E('div',{'class':'as-track-player'},[controls,audio]);
 }
 
 function qualityText(q) {
@@ -161,7 +178,7 @@ function qualityText(q) {
 }
 function qualityPanel(q) {
 	var text=qualityText(q);
-	return E('details',{style:'margin-top:6px'},[
+	return E('details',{'class':'as-quality'},[
 		E('summary',{},text||'通话质量报告'),
 		E('div',{'class':'as-caption'},[
 			E('div',{},'音频连接 '+q.segments+' 段 · 本机最高排队估算 '+q.queue_ms+' ms · 最长帧间隔 '+q.gap_ms+' ms'),
@@ -174,8 +191,8 @@ function qualityPanel(q) {
 }
 
 function recordingsCard(history) {
-	var files=[],calls=[],selected={},filter='',page=1,per=12,meta={},busy=false;
-	var body=E('div'),hint=E('p',{'class':'as-caption','aria-live':'polite'}),space=E('div',{'class':'as-caption'});
+	var files=[],calls=[],selected={},filter='',page=1,per=8,meta={},busy=false;
+	var body=E('div',{'class':'as-log-list'}),hint=E('p',{'class':'as-caption','aria-live':'polite'}),space=E('div',{'class':'as-caption'});
 	var search=E('input',{type:'search','class':'as-input',placeholder:'搜索号码、日期、呼入或呼出','aria-label':'搜索录音',style:'width:100%;box-sizing:border-box'});
 	search.addEventListener('input',function(){filter=search.value.trim().toLowerCase();selected={};page=1;paint();});
 	function urlFor(n){
@@ -206,30 +223,46 @@ function recordingsCard(history) {
 		body.querySelectorAll('audio').forEach(function(a){a.pause();});
 		var matched=calls.filter(function(c){return (c.stem+' '+fmtTime(c.time)+' '+direction(c)).toLowerCase().includes(filter);});
 		var pages=Math.max(1,Math.ceil(matched.length/per));page=Math.min(page,pages);
-		var rows=matched.slice((page-1)*per,page*per),chosen=calls.filter(function(c){return selected[c.key];}).map(master);
-		var blocked=meta.busy||!meta.revision,all=rows.length&&rows.every(function(c){return selected[c.key];});
-		body.replaceChildren(E('div',{'class':'as-buttons',style:'flex-wrap:wrap'},[
-			button('刷新',load),button(all?'取消全选':'全选本页',function(){rows.forEach(function(c){selected[c.key]=!all;});paint();},!rows.length),
-			button('删除选中'+(chosen.length?'（'+chosen.length+'）':''),function(){return remove(chosen,false);},!chosen.length||blocked),
+		var rows=matched.slice((page-1)*per,page*per),blocked=meta.busy||!meta.revision;
+		function chosen(){return calls.filter(function(c){return selected[c.key];}).map(master);}
+		var selectPage=button('全选本页',function(){
+			var next=!rows.every(function(c){return selected[c.key];});
+			rows.forEach(function(c,i){selected[c.key]=next;boxes[i].checked=next;});
+			updateSelection();
+		},!rows.length);
+		var removeSelected=button('删除选中',function(){return remove(chosen(),false);},true);
+		var boxes=[];
+		function updateSelection(){
+			var n=chosen().length;
+			selectPage.textContent=rows.length&&rows.every(function(c){return selected[c.key];})?'取消全选':'全选本页';
+			removeSelected.textContent='删除选中'+(n?'（'+n+'）':'');
+			removeSelected.disabled=!!(busy||blocked||!n);
+		}
+		body.replaceChildren(E('div',{'class':'as-buttons as-log-tools'},[
+			button('刷新',load),selectPage,removeSelected,
 			button('清空全部',function(){return remove(calls.map(master),true);},blocked||!calls.length||!!filter)
 		]));
+		updateSelection();
 		if(!rows.length)body.appendChild(E('p',{'class':'as-caption'},filter?'没有匹配的录音。':'暂无录音。'));
 		rows.forEach(function(c){
 			var n=(/-(?:in|out)-(\d+)/.exec(c.stem)||[])[1]||'未知号码';
-			var box=E('input',{type:'checkbox',checked:selected[c.key]?'checked':null,'aria-label':'选择 '+n,change:function(){selected[c.key]=box.checked;paint();}});
-			var details=E('details',{style:'min-width:0;flex:1 1 190px'},[E('summary',{},[
-				E('strong',{},direction(c)+' · '+n),
-				E('span',{'class':'as-caption',style:'display:block;margin-top:4px'},fmtTime(c.time)+' · '+fmtDur(Math.round(c.seconds))+' · '+fmtSize(c.size)+' · '+c.tracks.length+' 个文件')
+			var box=E('input',{type:'checkbox',checked:selected[c.key]?'checked':null,disabled:busy?'disabled':null,
+				'aria-label':'选择 '+n+' '+fmtTime(c.time),change:function(){selected[c.key]=box.checked;updateSelection();}});
+			boxes.push(box);
+			var details=E('details',{'class':'as-record-details'},[E('summary',{},[
+				entryLabel(n,direction(c),fmtDur(Math.round(c.seconds))),
+				E('span',{'class':'as-caption'},fmtTime(c.time)+' · '+fmtSize(c.size)+' · '+c.tracks.length+' 条音轨'),
+				E('span',{'class':'as-track-toggle'},'播放与下载')
 			])]);
 			details.addEventListener('toggle',function(){
 				if(!details.open){details.querySelectorAll('audio').forEach(function(a){a.pause();});return;}
 				if(!details.querySelector('audio'))details.appendChild(trackPlayer(c.tracks,urlFor));
 			});
-			body.appendChild(E('div',{style:'display:flex;align-items:flex-start;flex-wrap:wrap;gap:10px;border-top:1px solid var(--as-border,#8884);padding:12px 0'},[
-				box,details,button('删除',function(){return remove([master(c)],false);},blocked)
-			]));
+			var del=button('删除',function(){return remove([master(c)],false);},blocked);
+			del.setAttribute('aria-label','删除 '+n+' '+fmtTime(c.time)+' 的录音');
+			body.appendChild(E('article',{'class':'as-log-row as-record-entry'},[box,details,del]));
 		});
-		if(pages>1)body.appendChild(E('div',{'class':'as-buttons'},[
+		if(pages>1)body.appendChild(E('div',{'class':'as-buttons as-log-pages'},[
 			button('上一页',function(){page--;paint();},page===1),E('span',{},page+' / '+pages),button('下一页',function(){page++;paint();},page===pages)
 		]));
 	}
@@ -248,14 +281,14 @@ function recordingsCard(history) {
 		finally{busy=false;paint();}
 	}
 	load();
-	return ui.card('录音',[space,hint,search,body]);
+	return logCard('录音',search,body,E('div',{'class':'as-record-stats'},[space,hint]));
 }
 
 
 return view.extend({
 	render: function() {
 		var parts = sms.render(true), history=historyCard();
-		return ui.page('messages', '短信与录音。', '查看/发送短信，管理本机通话记录和录音。', [parts.compose, parts.inbox, history.card, recordingsCard(history)]);
+		return ui.page('messages', '短信与录音', '收发短信，查看通话记录和录音。', [parts.compose, parts.inbox, history.card, recordingsCard(history)]);
 	},
 	handleSaveApply: null, handleSave: null, handleReset: null
 });

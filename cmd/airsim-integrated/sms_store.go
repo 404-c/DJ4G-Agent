@@ -168,6 +168,8 @@ func (s *store) commitLocked(key, sender, text string, ts time.Time, owner strin
 		return nil, nil
 	}
 	m := &smsMessage{ID: s.next, key: key, Sender: sender, Peer: normPeer(sender), Content: text, Type: 1, Timestamp: stamp}
+	line := lineSnapshot(owner)
+	m.Line = &line
 	m.Unread = true
 	m.Delivery = "dj4g-" + rand.Text()
 	arrival, old := arrivalTime(scanned, ts, received)

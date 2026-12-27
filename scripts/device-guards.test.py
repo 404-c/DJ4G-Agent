@@ -159,6 +159,22 @@ call_action_json
   self.assertTrue(result['uncertain'])
   self.assertNotIn('ok',result)
 
+ def test_sms_target_projection(self):
+  import json
+  code=rpc+"""
+curl(){
+ cat >projected
+ echo '{"sent":false,"segments":0,"line_changed":true,"uncertain":false}'
+}
+sms_send_json
+cat projected
+"""
+  user={"num":"10086","text":"fixture","reply_id":"a"*32,"sim_account":"line-a","confirm_unbound":True,"ubus_rpc_session":"private"}
+  receipt,body=map(json.loads,self.shell(code,json.dumps(user)+"\n").splitlines())
+  self.assertTrue(receipt["line_changed"])
+  self.assertFalse(receipt["uncertain"])
+  self.assertEqual(body,{"phone":"10086","message":"fixture","reply_id":"a"*32,"sim_account":"line-a","confirm_unbound":True})
+
  def test_rpc_receipts(self):
   import json
   for body,expected in [

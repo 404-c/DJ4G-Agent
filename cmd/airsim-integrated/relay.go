@@ -1,14 +1,12 @@
 package main
 
 import (
-	"airsim.local/dj4g/internal/cloudagent"
 	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/gorilla/websocket"
 	"io"
 	"log"
 	"net"
@@ -19,6 +17,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"airsim.local/dj4g/internal/cloudagent"
+	"airsim.local/dj4g/internal/deviceprofile"
+	"github.com/gorilla/websocket"
 )
 
 const maxBody = 2 << 20
@@ -168,16 +170,13 @@ func injectHeartbeat(body []byte) ([]byte, bool) {
 	if ev, _ := hb["event"].(string); ev != "agent_heartbeat" {
 		return nil, false
 	}
-	phone, _ := hb["phone_number"].(string)
-	if phone == "" {
-		phone = mu300Phone()
-	}
-	slot := map[string]any{
-		"id": "sim1", "label": "SIM 1", "number": phone,
-		"default": true, "slot_index": 0,
-		"is_default_voice": true, "is_default_sms": true,
-	}
-	if sig, ok := moduleSignalForHeartbeat(); ok {
+	hb["device_name"] = deviceprofile.Name
+	hb["manufacturer"] = deviceprofile.Manufacturer
+	hb["model"] = deviceprofile.Model
+	line := lineSnapshot(currentOwner())
+	slot := line.slot()
+	hb["phone_number"] = line.Number
+	if sig, ok := moduleSignalForHeartbeat(); ok && line.Account != "" {
 		level := sig.level
 		if level > 4 {
 			level = 4 // relay 的合法区间是 0..4
@@ -185,11 +184,12 @@ func injectHeartbeat(body []byte) ([]byte, bool) {
 		slot["signal"] = map[string]any{"level": level, "observed_at_ms": sig.observedAtMS}
 		hb["signal_dbm"] = sig.dbm
 		hb["signal_observed_at_ms"] = sig.observedAtMS
-		// 能读到有效 CSQ 说明模组已在网；Agent 自己拿不到 AT，会误报 unregistered。
-		hb["cellular_state"] = "registered"
-		hb["cellular_registration"] = "已注册"
+		// Signal strength does not prove network registration. Preserve CREG.
 	}
-	hb["sim_slots"] = []any{slot}
+	hb["sim_slots"] = []any{}
+	if line.Account != "" {
+		hb["sim_slots"] = []any{slot}
+	}
 	// 模组没有电池：不报 battery（App 显示「电量待刷新」），并剥离上游残留。
 	delete(hb, "battery")
 	// App 的设备卡片右侧标签只认 standalone/avf，其余都显示「Android Agent」。
@@ -224,20 +224,6 @@ func moduleSignalForHeartbeat() (heartbeatSignal, bool) {
 		return heartbeatSignal{}, false
 	}
 	return heartbeatSignal{level: out.Level, dbm: out.DBM, observedAtMS: out.ObservedAtMS}, true
-}
-
-func mu300Phone() string {
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://127.0.0.1:8575/api/status")
-	if err != nil {
-		return ""
-	}
-	defer resp.Body.Close()
-	var st struct {
-		PhoneNumber string `json:"phone_number"`
-	}
-	json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&st)
-	return st.PhoneNumber
 }
 
 func injectSimSlot(body []byte, slot string) ([]byte, bool) {
@@ -684,7 +670,12 @@ func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdenti
 		}
 	case "dial":
 		number, _ := cmd["number"].(string)
-		res, err := dialLocal(number, id, logger)
+		account, valid := relayLine(cmd, agentID)
+		if !valid {
+			finishCommand(client, push, agentID, id, "failed", nil, "拨号设备或线路不匹配", logger)
+			return
+		}
+		res, err := dialLocal(number, id, account, logger)
 		if err != nil {
 			finishCommand(client, push, agentID, id, "failed", nil, err.Error(), logger)
 		} else {
@@ -728,7 +719,13 @@ func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdenti
 	case "send_sms":
 		number, _ := cmd["number"].(string)
 		message, _ := cmd["message"].(string)
-		res, err := sendSMSLocal(number, message, logger)
+		account, valid := relayLine(cmd, agentID)
+		target, _ := cmd["target_agent_id"].(string)
+		if !valid {
+			finishCommand(client, push, agentID, id, "failed", nil, "短信发送设备或线路不匹配", logger)
+			return
+		}
+		res, err := sendSMSLocal(number, message, account, target, logger)
 		if err != nil {
 			finishCommand(client, push, agentID, id, "failed", nil, err.Error(), logger)
 		} else {
@@ -822,8 +819,17 @@ func localReceipt(status int, body []byte, field string) (map[string]any, error)
 	return result, nil
 }
 
-func dialLocal(number, commandID string, logger *log.Logger) (map[string]any, error) {
-	params := map[string]string{"number": number}
+func relayLine(cmd map[string]any, agentID string) (string, bool) {
+	account, valid := cmd["sim_account"].(string)
+	target, ok := cmd["target_agent_id"].(string)
+	if (cmd["sim_account"] != nil && !valid) || (cmd["target_agent_id"] != nil && !ok) || (target != "" && (target != agentID || target != localAgentID)) {
+		return "", false
+	}
+	return account, true
+}
+
+func dialLocal(number, commandID, account string, logger *log.Logger) (map[string]any, error) {
+	params := map[string]string{"number": number, "sim_account": account}
 	if commandID != "" {
 		params["operation_id"] = "relay-" + commandID
 	}
@@ -843,8 +849,8 @@ func dialLocal(number, commandID string, logger *log.Logger) (map[string]any, er
 	return localReceipt(resp.StatusCode, out, "dialing")
 }
 
-func sendSMSLocal(number, message string, logger *log.Logger) (map[string]any, error) {
-	body, _ := json.Marshal(map[string]string{"phone": number, "message": message})
+func sendSMSLocal(number, message, account, target string, logger *log.Logger) (map[string]any, error) {
+	body, _ := json.Marshal(map[string]string{"phone": number, "message": message, "sim_account": account, "target_agent_id": target})
 	req, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1:8575/api/sms/send", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := (&http.Client{Timeout: 40 * time.Second}).Do(req)

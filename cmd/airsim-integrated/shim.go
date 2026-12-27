@@ -13,8 +13,9 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"time"
+
+	"airsim.local/dj4g/internal/deviceprofile"
 )
 
 // 只做一件事：airsimd 没有 /api/calls/audio/record（App 靠它判断能否录音），
@@ -60,12 +61,11 @@ func runShimStub() {
 			if level > 4 {
 				level = 4
 			}
-			number, _ := health["phone_number"].(string)
-			health["sim_slots"] = []any{map[string]any{
-				"id": "sim1", "label": "SIM 1", "number": number,
-				"default": true, "slot_index": 0,
-				"signal": map[string]any{"level": level, "observed_at_ms": sig.observedAtMS},
-			}}
+			if slots, ok := health["sim_slots"].([]any); ok && len(slots) == 1 {
+				if slot, ok := slots[0].(map[string]any); ok {
+					slot["signal"] = map[string]any{"level": level, "observed_at_ms": sig.observedAtMS}
+				}
+			}
 			health["signal_dbm"] = sig.dbm
 			health["signal_observed_at_ms"] = sig.observedAtMS
 		}
@@ -99,20 +99,12 @@ func runShimStub() {
 					if v, _ := payload["relay_url"].(string); (v == "" || strings.TrimRight(v, "/") == defaultRelayOrigin) && secureBase(os.Getenv("AIRSIM_RELAY_PUBLIC_URL")) != "" && relayBaseURL() != "" {
 						payload["relay_url"] = secureBase(os.Getenv("AIRSIM_RELAY_PUBLIC_URL"))
 					}
-					// 云端 agent 的注册是整体替换：App 注册 APNs token 时不带
-					// android_device_name，会把网关注册的名字清空，App 就只能
-					// 显示兜底的「Android 手机」。这里统一补上设备身份字段。
-					if v, _ := payload["android_device_name"].(string); strings.TrimSpace(v) == "" {
-						payload["android_device_name"] = "DJ-4G"
-					}
-					// 厂商/型号实时取自模组（AT+CGMI/CGMM），读不到再回退。
-					mfr, mdl := mu300Hardware()
-					if v, _ := payload["android_manufacturer"].(string); strings.TrimSpace(v) == "" && mfr != "" {
-						payload["android_manufacturer"] = mfr
-					}
-					if v, _ := payload["android_model"].(string); strings.TrimSpace(v) == "" && mdl != "" {
-						payload["android_model"] = mdl
-					}
+					// Use the gateway product, not the internal modem or client-supplied Android label.
+					payload["android_agent_kind"] = "standalone"
+					payload["android_device_name"] = deviceprofile.Name
+					payload["android_manufacturer"] = deviceprofile.Manufacturer
+					payload["android_model"] = deviceprofile.Model
+					payload["android_agent_id"] = localAgentID
 					if nb, err := json.Marshal(payload); err == nil {
 						body = nb
 					}
@@ -264,40 +256,4 @@ func localRelayURL() string {
 		return v
 	}
 	return relayBaseURL()
-}
-
-// mu300Hardware 读取模组厂商/型号（缓存 10 分钟，失败回退到原 AVF 标识）。
-var (
-	hwMu  sync.Mutex
-	hwAt  time.Time
-	hwMfr = "ZTE"
-	hwMdl = "MU300"
-)
-
-func mu300Hardware() (string, string) {
-	hwMu.Lock()
-	defer hwMu.Unlock()
-	if time.Since(hwAt) < 30*time.Second {
-		return hwMfr, hwMdl
-	}
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://127.0.0.1:8575/api/status")
-	if err == nil {
-		var st struct {
-			Manufacturer string `json:"manufacturer"`
-			Model        string `json:"model"`
-		}
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
-		if json.Unmarshal(raw, &st) == nil {
-			if st.Manufacturer != "" {
-				hwMfr = st.Manufacturer
-			}
-			if st.Model != "" {
-				hwMdl = st.Model
-			}
-		}
-	}
-	hwAt = time.Now()
-	return hwMfr, hwMdl
 }

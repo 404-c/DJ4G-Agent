@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"airsim.local/dj4g/internal/cloudagent"
 )
@@ -124,11 +125,11 @@ func registerWebSMS(mux *http.ServeMux, s *store) {
 func (s *store) listWeb(w http.ResponseWriter, r *http.Request) {
 	const size = 20
 	var filter struct {
-		Page, Query, Peer string
-		Unread, Threads   bool
+		Page, Query, Peer, Line string
+		Unread, Threads         bool
 	}
 	if r.Method == "POST" {
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&filter) != nil || len(filter.Query) > 512 || len(filter.Peer) > 256 {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&filter) != nil || len(filter.Query) > 512 || len(filter.Peer) > 256 || len(filter.Line) > 64 {
 			http.Error(w, "invalid", 400)
 			return
 		}
@@ -143,7 +144,9 @@ func (s *store) listWeb(w http.ResponseWriter, r *http.Request) {
 		Count, Unread int
 	}
 	rows := []row{}
-	peers := map[string]int{}
+	type threadKey struct{ peer, account string }
+	peers := map[threadKey]int{}
+	current := lineSnapshot(currentOwner())
 	unread, pending, failed := 0, 0, 0
 	for i := len(msgs) - 1; i >= 0; i-- {
 		m := msgs[i]
@@ -159,20 +162,22 @@ func (s *store) listWeb(w http.ResponseWriter, r *http.Request) {
 				failed++
 			}
 		}
-		peer := m.Sender
-		if m.Type == 2 {
-			peer = m.Recipient
+		peer := m.smsPeer()
+		line := m.line().Account
+		if line == "" {
+			line = "unbound"
 		}
-		if peer == "" {
-			peer = m.Peer
+		if filter.Line != "" && filter.Line != line {
+			continue
 		}
+		key := threadKey{peer, line}
 		if filter.Peer != "" && filter.Peer != peer || filter.Unread && !m.Unread || q != "" && !strings.Contains(strings.ToLower(peer), q) && !strings.Contains(strings.ToLower(m.Content), q) {
 			continue
 		}
-		idx, found := peers[peer]
+		idx, found := peers[key]
 		if !found || !filter.Threads {
 			idx = len(rows)
-			peers[peer] = idx
+			peers[key] = idx
 			rows = append(rows, row{M: m, Peer: peer})
 		}
 		rows[idx].Count++
@@ -197,14 +202,29 @@ func (s *store) listWeb(w http.ResponseWriter, r *http.Request) {
 		if m.Unread {
 			status = "unread"
 		}
+		line := m.line()
+		account := line.Account
+		if account == "" {
+			account = "unbound"
+		}
+		receipt := ""
+		attempts := 0
+		var nextMS, lastMS int64
 		notification := ""
 		if m.Push != nil {
 			notification = m.Push.State
+			receipt, attempts, lastMS = m.Push.Receipt, m.Push.Attempts, m.Push.LastAttempt
+			if notification == "pending" && m.Push.Next < time.UnixMilli(m.Push.Received).Add(24*time.Hour).UnixMilli() {
+				nextMS = m.Push.Next
+			}
 		}
-		out = append(out, map[string]any{"id": m.webID(), "peer": x.Peer, "time": m.Timestamp, "dir": dir, "status": status, "preview": string(preview), "count": x.Count, "unread": x.Unread, "notification": notification, "cleanup": m.Slots.summary(), "synced": len(m.Ack) > 0})
+		out = append(out, map[string]any{
+			"line": account, "carrier": line.Carrier,
+			"receipt": receipt, "attempts": attempts, "next_ms": nextMS, "last_ms": lastMS,
+			"id": m.webID(), "peer": x.Peer, "time": m.Timestamp, "dir": dir, "status": status, "preview": string(preview), "count": x.Count, "unread": x.Unread, "notification": notification, "cleanup": m.Slots.summary(), "synced": len(m.Ack) > 0})
 	}
 	revision := ""
-	if q == "" && filter.Peer == "" && !filter.Unread && !filter.Threads {
+	if q == "" && filter.Line == "" && filter.Peer == "" && !filter.Unread && !filter.Threads {
 		revision = webRevision(msgs)
 	}
 	mode, issue := "off", ""
@@ -216,5 +236,5 @@ func (s *store) listWeb(w http.ResponseWriter, r *http.Request) {
 	} else if code, ok := err.(notificationIssue); ok {
 		issue = string(code)
 	}
-	vWriteJSON(w, 200, map[string]any{"msgs": out, "revision": revision, "total": len(rows), "page": page, "pages": pages, "unread": unread, "mode": mode, "issue": issue, "pending": pending, "failed": failed})
+	vWriteJSON(w, 200, map[string]any{"current_line": current.Account, "msgs": out, "revision": revision, "total": len(rows), "page": page, "pages": pages, "unread": unread, "mode": mode, "issue": issue, "pending": pending, "failed": failed})
 }

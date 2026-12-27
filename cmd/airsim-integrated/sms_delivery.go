@@ -116,6 +116,11 @@ func (s *server) handleSMSAck(w http.ResponseWriter, r *http.Request) {
 func phoneSMS(m *smsMessage) smsItem {
 	v := toSMS(&hideckSMS{m.ID, m.Peer, m.Sender, m.Recipient, m.Content, m.Type, m.Timestamp})
 	v.Received = m.Received
+	line := m.line()
+	if line.AgentID != "" {
+		v.AgentID = line.AgentID
+	}
+	v.SimNumber, v.SimCarrier, v.SimSubID = line.Number, line.Carrier, line.SubID
 	if m.Delivery != "" {
 		v.DeliveryID = m.Delivery
 	}

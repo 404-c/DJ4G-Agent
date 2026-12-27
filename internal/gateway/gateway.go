@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"airsim.local/dj4g/internal/deviceprofile"
 )
 
 type Gateway struct {
@@ -224,9 +226,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/v1/health" {
 		w.Header().Set("Content-Type", "application/json")
-		capable, number, _ := g.agentIdentity(r.Context())
+		capable, number, slots := g.agentIdentity(r.Context())
 		// 模组没有电池：不再上报 battery，App 那行会显示「电量待刷新」。
-		health := map[string]any{"ok": true, "version": 1, "transport": "vowlan", "agent_id": g.id, "identity_proof": Sign(key, "AIRSIM-HEALTH1\n"+nonce+"\n"+g.id), "canonical_call_ids": capable, "phone_number": number, "agent_kind": "standalone", "device_name": "DJ-4G", "manufacturer": "ZTE", "model": "MU300"}
+		health := map[string]any{"ok": true, "version": 1, "transport": "vowlan", "agent_id": g.id, "identity_proof": Sign(key, "AIRSIM-HEALTH1\n"+nonce+"\n"+g.id), "canonical_call_ids": capable, "phone_number": number, "agent_kind": "standalone", "device_name": deviceprofile.Name, "manufacturer": deviceprofile.Manufacturer, "model": deviceprofile.Model, "sim_slots": slots}
 		if g.watchBackend != nil {
 			health["watch_direct_version"] = 2
 		}
@@ -311,7 +313,22 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (g *Gateway) agentIdentity(parent context.Context) (bool, string, *batteryReading) {
+// Only public line metadata belongs in the authenticated health response.
+// Never forward the raw modem status or arbitrary extension fields.
+type identitySlot struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Number   string `json:"number,omitempty"`
+	Carrier  string `json:"carrier_name,omitempty"`
+	Index    int    `json:"slot_index"`
+	SubID    int    `json:"sub_id,omitempty"`
+	Default  bool   `json:"default"`
+	Voice    bool   `json:"is_default_voice"`
+	SMS      bool   `json:"is_default_sms"`
+	Embedded bool   `json:"is_embedded"`
+}
+
+func (g *Gateway) agentIdentity(parent context.Context) (bool, string, []identitySlot) {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", "http://127.0.0.1:8575/api/health", nil)
@@ -321,16 +338,22 @@ func (g *Gateway) agentIdentity(parent context.Context) (bool, string, *batteryR
 	}
 	defer resp.Body.Close()
 	var health struct {
-		Battery   json.RawMessage `json:"battery"`
-		OK        bool            `json:"ok"`
-		Canonical bool            `json:"canonical_call_ids"`
-		Profile   string          `json:"runtime_profile"`
-		Number    string          `json:"phone_number"`
+		Slots     []identitySlot `json:"sim_slots"`
+		OK        bool           `json:"ok"`
+		Canonical bool           `json:"canonical_call_ids"`
+		Profile   string         `json:"runtime_profile"`
+		Number    string         `json:"phone_number"`
 	}
 	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 32768)).Decode(&health) != nil || health.Profile != "mu300-openwrt" {
 		return false, "", nil
 	}
-	return health.OK && health.Canonical, health.Number, validBattery(health.Battery, time.Now())
+	if !health.OK {
+		return false, "", nil
+	}
+	if len(health.Slots) != 1 || health.Slots[0].ID == "" || health.Slots[0].Label == "" {
+		health.Slots = []identitySlot{}
+	}
+	return health.Canonical, health.Number, health.Slots
 }
 
 func signedDialReceipt(request, response []byte, nonce string, key []byte) ([]byte, error) {

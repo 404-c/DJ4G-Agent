@@ -45,15 +45,15 @@ func fetchJSON(url string, out any) bool {
 
 func buildSIMHeartbeat() (*simHeartbeatFile, bool) {
 	var st struct {
-		OK              bool   `json:"ok"`
-		CellularState   string `json:"cellular_state"`
-		PhoneNumber     string `json:"phone_number"`
-		Operator        string `json:"operator"`
-		ATOK            bool   `json:"at_ok"`
-		SignalLevel     *int   `json:"signal_level"`
-		SignalDBM       *int   `json:"signal_dbm"`
-		ObservedAtMS    int64  `json:"signal_observed_at_ms"`
-		DefaultVoiceSIM string `json:"default_voice_sim"`
+		OK            bool             `json:"ok"`
+		CellularState string           `json:"cellular_state"`
+		PhoneNumber   string           `json:"phone_number"`
+		Operator      string           `json:"operator"`
+		ATOK          bool             `json:"at_ok"`
+		SignalLevel   *int             `json:"signal_level"`
+		SignalDBM     *int             `json:"signal_dbm"`
+		ObservedAtMS  int64            `json:"signal_observed_at_ms"`
+		Slots         []map[string]any `json:"sim_slots"`
 	}
 	if !fetchJSON("http://127.0.0.1:8575/api/status", &st) {
 		return nil, false
@@ -94,21 +94,11 @@ func buildSIMHeartbeat() (*simHeartbeatFile, bool) {
 		dbm := sig.DBM
 		hb.SignalDBM = &dbm
 		hb.SignalObservedAtMS = sig.ObservedAtMS
-		hb.SimSlots = []map[string]any{{
-			"id": "sim1", "label": "SIM 1", "number": st.PhoneNumber,
-			"default": true, "slot_index": 0,
-			"is_default_voice": true, "is_default_sms": true,
-			"carrier_name": st.Operator,
-			"signal":       map[string]any{"level": level, "observed_at_ms": sig.ObservedAtMS},
-		}}
-	} else if st.PhoneNumber != "" {
-		hb.SimSlots = []map[string]any{{
-			"id": "sim1", "label": "SIM 1", "number": st.PhoneNumber,
-			"default": true, "slot_index": 0,
-			"is_default_voice": true, "is_default_sms": true,
-			"carrier_name": st.Operator,
-		}}
+		if len(st.Slots) == 1 {
+			st.Slots[0]["signal"] = map[string]any{"level": level, "observed_at_ms": sig.ObservedAtMS}
+		}
 	}
+	hb.SimSlots = st.Slots
 	return hb, hb.CellularState != "" || len(hb.SimSlots) > 0
 }
 

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,6 +26,7 @@ type cloudCommandCall struct {
 }
 
 type cloudDeviceCommand struct {
+	SIMAccount    string            `json:"sim_account,omitempty"`
 	TargetAgentID string            `json:"target_agent_id,omitempty"`
 	CommandID     string            `json:"command_id"`
 	Type          string            `json:"type"`
@@ -148,7 +150,16 @@ func (a *agent) cloudCommandLoop() {
 	}
 }
 
+// When the integrated relay owns the command queue, registration and
+// cellular recovery must not race it or bypass its line checks.
+var integratedQueue atomic.Bool
+
+func UseIntegratedCommandLoop() { integratedQueue.Store(true) }
+
 func (a *agent) syncCloudCommandsOnce() error {
+	if integratedQueue.Load() {
+		return nil
+	}
 	registration, ready := a.push.commandRegistration()
 	if !ready {
 		return nil
@@ -296,6 +307,10 @@ func (a *agent) executeCloudCommandFor(command cloudDeviceCommand, origin *pushR
 			Direction: "outgoing", MediaTransport: command.Call.MediaTransport, StartedAt: time.Now(),
 		})
 	case "send_sms":
+		if command.SIMAccount != "" && command.SIMAccount != "sim1" {
+			result.Status, result.Error = "failed", "无法核实短信发送线路"
+			break
+		}
 		segments, err := a.sendSMSMessage(command.Number, command.Message)
 		if err != nil {
 			result.Status, result.Error = "failed", err.Error()

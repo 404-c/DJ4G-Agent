@@ -84,7 +84,7 @@ status_json() {
 
 sms_list_json() {
 	IFS= read -r request
-	payload=$(printf '%s' "$request" | $JQ -ce '{page:(.page//"1"),query:(.query//""),peer:(.peer//""),threads:(.threads==true),unread:(.unread==true)}') || return
+	payload=$(printf '%s' "$request" | $JQ -ce '{page:(.page//"1"),query:(.query//""),peer:(.peer//""),line:(.line//""),threads:(.threads==true),unread:(.unread==true)}') || return
 	printf '%s' "$payload" | curl -q --noproxy '*' -fs --max-time 6 -H 'Content-Type: application/json' --data-binary @- "$AGENT/maintenance/sms/filter" 2>/dev/null || printf '%s\n' '{"error":"无法读取短信"}'
 }
 
@@ -104,7 +104,7 @@ sms_item_json() {
 
 sms_send_json() {
 	IFS= read -r request
-	payload=$(printf '%s' "$request" | $JQ -ce 'select((.num|type)=="string" and (.text|type)=="string" and (.text|length)>0 and (.num|length)>0) | {phone:.num,message:.text}' 2>/dev/null)
+	payload=$(printf '%s' "$request" | $JQ -ce 'select((.num|type)=="string" and (.text|type)=="string" and (.text|length)>0 and (.num|length)>0) | select(((.reply_id // "")|type)=="string" and ((.sim_account // "")|type)=="string") | {phone:.num,message:.text,reply_id:(.reply_id // ""),sim_account:(.sim_account // ""),confirm_unbound:(.confirm_unbound==true)}' 2>/dev/null)
 	if [ -z "$payload" ]; then
 		printf '%s\n' '{"error":"号码或内容为空","uncertain":false}'; return
 	fi
@@ -115,7 +115,7 @@ sms_send_json() {
 		if .sent==true and (.segments|type)=="number" and .segments>=1 and .segments==(.segments|floor) and (.uncertain!=true) and (.error==null)
 		then {ok:true,sent:true,segments}
 		elif .sent==false and (.uncertain|type)=="boolean"
-		then {sent:false,uncertain,busy:(.busy==true),segments:(.segments // 0)}
+		then {sent:false,uncertain,busy:(.busy==true),line_changed:(.line_changed==true),segments:(.segments // 0)}
 		else error("unconfirmed") end' 2>/dev/null \
 		|| printf '%s\n' '{"error":"发送结果未知，请先核对记录","uncertain":true}'
 }
@@ -182,7 +182,7 @@ run_mode_set() {
 
 case "$1" in
 list)
-	printf '%s\n' '{"call_history":{},"call_history_clear":{"revision":""},"sms_show":{"id":""},"sms_job":{},"sms_status":{},"recordings_list":{},"recordings_delete":{"name":"","revision":""},"recordings_delete_all":{"revision":""},"sms_delete":{"id":""},"sms_delete_all":{"revision":""},"sms_send":{"num":"","text":""},"device_read":{"config":""},"device_write":{"config":""},"sms_list":{"page":"","query":"","peer":"","threads":true,"unread":true},"sms_read":{"id":""},"sms_privacy":{"notice":true},"pair_clients":{},"pair_remove":{"id":""},"kernel_status":{},"status":{},"selfcheck":{},"audio_catalog":{},"settings_get":{},"settings_save":{"config":""},"diagnostics":{},"updates":{"previews":true},"updates_status":{},"updates_policy":{"config":""},"update_install":{"tag":""},"pair_start":{},"pair_cancel":{},"number_refresh":{},"start":{},"stop":{},"call_action":{"action":"","number":"","call_id":"","operation_id":""},"run_mode":{},"run_mode_set":{"mode":""}}'
+	printf '%s\n' '{"call_history":{},"call_history_clear":{"revision":""},"sms_show":{"id":""},"sms_job":{},"sms_status":{},"recordings_list":{},"recordings_delete":{"name":"","revision":""},"recordings_delete_all":{"revision":""},"sms_delete":{"id":""},"sms_delete_all":{"revision":""},"sms_send":{"num":"","text":"","reply_id":"","sim_account":"","confirm_unbound":true},"device_read":{"config":""},"device_write":{"config":""},"sms_list":{"page":"","query":"","peer":"","threads":true,"unread":true,"line":""},"sms_read":{"id":""},"sms_privacy":{"notice":true},"pair_clients":{},"pair_remove":{"id":""},"kernel_status":{},"status":{},"selfcheck":{},"audio_catalog":{},"settings_get":{},"settings_save":{"config":""},"diagnostics":{},"updates":{"previews":true},"updates_status":{},"updates_policy":{"config":""},"update_install":{"tag":""},"pair_start":{},"pair_cancel":{},"number_refresh":{},"start":{},"stop":{},"call_action":{"action":"","number":"","call_id":"","operation_id":""},"run_mode":{},"run_mode_set":{"mode":""}}'
 	;;
 call)
 	case "$2" in

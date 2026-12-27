@@ -62,6 +62,7 @@ func main() {
 	go supervise("shim", runShimStub)
 	go supervise("front", runFront)
 	if relayEnabled() {
+		cloudagent.UseIntegratedCommandLoop()
 		go supervise("relay", runRelay)
 	} else {
 		log.Printf("relay disabled (no push registration/relay config, or no certificate)")

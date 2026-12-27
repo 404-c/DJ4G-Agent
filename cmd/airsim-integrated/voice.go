@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"airsim.local/dj4g/internal/audio"
+	"airsim.local/dj4g/internal/deviceprofile"
 )
 
 type hideck struct {
@@ -84,7 +85,7 @@ func lastLineValue(raw string) string {
 func (c *hideck) deviceInfo() devInfo {
 	c.infoMu.Lock()
 	defer c.infoMu.Unlock()
-	if c.info.imei != "" && time.Since(c.infoAt) < 30*time.Second {
+	if c.info.imei != "" && time.Since(c.infoAt) < 30*time.Second && (c.info.iccid == "" || currentOwner() == smsDigest("SIM", c.info.iccid)) {
 		return c.info
 	}
 	var d devInfo
@@ -641,6 +642,9 @@ type smsItem struct {
 	DeliveryID string `json:"delivery_id,omitempty"`
 	Direction  string `json:"direction,omitempty"`
 	SimSlot    string `json:"sim_slot,omitempty"`
+	SimNumber  string `json:"sim_number,omitempty"`
+	SimCarrier string `json:"sim_carrier,omitempty"`
+	SimSubID   int    `json:"sim_sub_id,omitempty"`
 	AgentID    string `json:"source_agent_id,omitempty"`
 }
 
@@ -1126,6 +1130,7 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Number      string `json:"number"`
 		OperationID string `json:"operation_id"`
+		Account     string `json:"sim_account"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	if dec.Decode(&in) != nil {
@@ -1187,6 +1192,11 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	if !s.readyForDial() || r.Context().Err() != nil {
 		rememberOperation(in.OperationID, "", true)
 		vWriteJSON(w, 409, map[string]any{"error": "通话状态已变化，已取消本次拨号", "operation_id": in.OperationID})
+		return
+	}
+	if in.Account != "" && in.Account != "sim1" && verifySMSLine(in.Account, at) != nil {
+		rememberOperation(in.OperationID, "", true)
+		vWriteJSON(w, 409, map[string]any{"error": "拨号线路已变化，请核对 SIM 卡", "operation_id": in.OperationID})
 		return
 	}
 	dialStart := time.Now()
@@ -1491,6 +1501,7 @@ func (s *server) handleSMSStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleSMSSend(w http.ResponseWriter, r *http.Request) {
 	var in struct {
+		smsTargetLine
 		Phone   string `json:"phone"`
 		Message string `json:"message"`
 	}
@@ -1503,7 +1514,7 @@ func (s *server) handleSMSSend(w http.ResponseWriter, r *http.Request) {
 		vWriteJSON(w, 400, map[string]any{"error": "号码或短信内容无效"})
 		return
 	}
-	segments, err := sendSMS(phone, in.Message)
+	segments, err := sendSMSOnLine(phone, in.Message, in.smsTargetLine)
 	if err != nil {
 		result := smsFailure(segments, err)
 		debugAdd("sms", "error", "短信未确认", result["error"].(string), traceFields(r))
@@ -1546,7 +1557,9 @@ func runVoiceServer(listen, phone string) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		vWriteJSON(w, 200, map[string]any{"ok": true, "version": 1, "transport": "vowlan", "phone_number": hc.number(), "agent_kind": "standalone", "device_name": "DJ-4G", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true})
+		out := deviceStatusIdentity(hc)
+		out["transport"] = "vowlan"
+		vWriteJSON(w, 200, out)
 	})
 	// App「Verbose 日志调试」的手动读取入口（网关鉴权后转发到本机 8575）。
 	mux.HandleFunc("/api/debug", s.handleDebug)
@@ -1719,7 +1732,7 @@ func runVoiceServer(listen, phone string) {
 		vWriteJSON(w, 200, cachedPower())
 	})
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
-		out := map[string]any{"ok": true, "version": 1, "phone_number": hc.number(), "device_name": "DJ-4G", "agent_kind": "standalone", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true}
+		out := deviceStatusIdentity(hc)
 		// App 的 /api/status 会解码 signal_dbm / cellular_state 等字段用于显示信号强度。
 		if raw, err := hc.at("AT+CSQ", 2000); err == nil {
 			if dbm, ok := parseCSQSignal(raw); ok {
@@ -1732,18 +1745,16 @@ func runVoiceServer(listen, phone string) {
 				out["cellular_state"] = state
 			}
 		}
-		if op := cachedOperator(hc); op != "" {
-			out["operator"] = op
-		}
+
 		d := hc.deviceInfo()
 		if d.imei != "" {
 			out["imei"] = d.imei
 		}
 		if d.manufacturer != "" {
-			out["manufacturer"] = d.manufacturer
+			out["modem_manufacturer"] = d.manufacturer
 		}
 		if d.model != "" {
-			out["model"] = d.model
+			out["modem_model"] = d.model
 		}
 		if d.firmware != "" {
 			out["firmware"] = d.firmware
@@ -2095,18 +2106,21 @@ func parseCREGStatus(raw string) (text, state string, ok bool) {
 }
 
 var operatorCache struct {
-	mu   sync.Mutex
-	at   time.Time
-	name string
+	owner string
+	mu    sync.Mutex
+	at    time.Time
+	name  string
 }
 
 // cachedOperator 每 60 秒读一次 AT+COPS?，避免状态轮询频繁占用串口。
 func cachedOperator(c *hideck) string {
 	operatorCache.mu.Lock()
 	defer operatorCache.mu.Unlock()
-	if time.Since(operatorCache.at) < time.Minute {
+	owner := currentOwner()
+	if owner == operatorCache.owner && time.Since(operatorCache.at) < time.Minute {
 		return operatorCache.name
 	}
+	operatorCache.owner = owner
 	operatorCache.at = time.Now()
 	operatorCache.name = ""
 	raw, err := c.at("AT+COPS?", 2000)
@@ -2222,4 +2236,39 @@ func audioHostConfig() map[string]any {
 		"statistics_available": running, "statistics": counts, "warmed_up": warm, "warmup_state": warmState,
 		"channels": 1, "frame_ms": 20, "codec": "pcm_s16le", "sample_rate": 8000, "frame_bytes": 320, "mode": "local",
 	}
+}
+
+// Product metadata is identical on LAN and Relay. Do not use the SIM number,
+// the router hostname or a serial number as the device name.
+func deviceStatusIdentity(hc *hideck) map[string]any {
+	out := map[string]any{"ok": true, "version": 1, "phone_number": "", "agent_id": localAgentID, "device_name": deviceprofile.Name, "manufacturer": deviceprofile.Manufacturer, "model": deviceprofile.Model, "agent_kind": "standalone", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true, "sim_slots": []any{}}
+	d := hc.deviceInfo()
+	if d.iccid == "" || !d.simInserted {
+		return out
+	}
+	owner := smsDigest("SIM", d.iccid)
+	if currentOwner() != owner {
+		return out
+	}
+	// A configured fallback may belong to a previous SIM after reboot.
+	// Only persist the modem observation for this exact card.
+	hc.number()
+	hc.numMu.Lock()
+	number := ""
+	if hc.numScope == smsDigest(d.iccid) {
+		number = hc.numVal
+	}
+	hc.numMu.Unlock()
+	carrier := cachedOperator(hc)
+	if currentOwner() != owner {
+		return out
+	}
+	observeLine(owner, number, carrier)
+	line := lineSnapshot(owner)
+	out["phone_number"] = line.Number
+	if line.Carrier != "" {
+		out["operator"] = line.Carrier
+	}
+	out["sim_slots"] = []any{line.slot()}
+	return out
 }

@@ -32,7 +32,7 @@ test('confirmation required; double click is fenced and queued is not delivered'
  const t=await setup();t.compose();t.button('发送短信').attrs.click();assert.equal(t.sends().length,0);
  let finish;t.replies.sms_send=()=>new Promise(resolve=>finish=resolve);
  const first=t.button('确认发送').attrs.click();await t.button('确认发送').attrs.click();assert.equal(t.sends().length,1);
- assert.deepEqual(t.sends()[0].args,['15550001111','测试 fixture']);
+ assert.deepEqual(t.sends()[0].args,['15550001111','测试 fixture','','',false]);
  finish({ok:1,started:1});await first;
  assert.ok(t.root.textContent.includes('正在等待基带确认'));assert.equal(t.button('发送短信').disabled,true);
  t.replies.sms_job=async()=>({done:1,ok:1});await t.poll();
@@ -134,7 +134,7 @@ test('old inbox without a snapshot cannot be cleared accidentally',async()=>{
  assert.equal(t.button('清空全部短信'),undefined);
 });
 test('reply fills a short-code recipient but requires an explicit send and confirmation',async()=>{
- const t=await setup(undefined,{total:1,pages:1,msgs:[{id:'b'.repeat(32),dir:'mt',peer:'10086',preview:'fixture'}]});
+ const t=await setup(undefined,{total:1,pages:1,current_line:'lineA',msgs:[{id:'b'.repeat(32),line:'lineA',dir:'mt',peer:'10086',preview:'fixture'}]});
  t.button('回复').attrs.click();
  assert.equal(t.number.value,'10086');assert.equal(t.body.value,'');assert.equal(t.sends().length,0);
  t.body.value='fixture';t.body.attrs.input();t.button('发送短信').attrs.click();
@@ -157,4 +157,63 @@ test('offer copy only for a single unambiguous code in an opened message', async
 test('scanned history, handset sync and cleanup have independent receipts',async()=>{
  const t=await setup(undefined,{total:1,unread:0,page:1,pages:1,issue:'key',mode:'off',msgs:[{id:'000002',peer:'fixture',dir:'mi',cleanup:'deferred',synced:true,notification:'history'}]});
  for(const label of ['模块清理待复核','手机已确认保存','历史补收 · 不推送','短信密钥缺失'])assert.ok(t.root.textContent.includes(label),label);
+});
+
+const boundList = (line = 'sim-A') => ({
+ total:1,pages:1,current_line:'sim-A',msgs:[{id:'a'.repeat(32),peer:'10086',preview:'test',dir:'mi',line}]
+});
+test('replies stay bound across refresh and refused sends keep the draft',async()=>{
+ const list=boundList(),t=await setup(undefined,list);
+ t.button('回复').attrs.click();
+ assert.ok(t.number.disabled);
+ t.body.value='reply';t.body.attrs.input();t.button('发送短信').attrs.click();
+ list.current_line='sim-B';await t.poll();
+ t.replies.sms_send=async()=>({sent:false,uncertain:false,segments:0,line_changed:true});
+ await t.button('确认发送').attrs.click();
+ assert.deepEqual(t.sends()[0].args,['10086','reply','a'.repeat(32),'sim-A',false]);
+ assert.match(t.root.textContent,/SIM 卡已变化/);
+ assert.equal(t.body.value,'reply');
+ t.button('发送短信').attrs.click();await t.button('确认发送').attrs.click();
+ assert.equal(t.sends().length,1);
+ const saved=globalThis.window;
+ try {
+  globalThis.window={confirm:()=>true};t.button('改为新短信').attrs.click();
+  assert.equal(t.number.disabled,false);assert.equal(t.body.value,'reply');
+ } finally {if(saved===undefined)delete globalThis.window;else globalThis.window=saved}
+});
+test('wrong SIM, no SIM and legacy records cannot silently select a different SIM',async()=>{
+ for (const current of ['sim-B','']) {
+  const t=await setup(undefined,{...boundList(),current_line:current});
+  t.button('回复').attrs.click();assert.equal(t.number.value,'');assert.equal(t.sends().length,0);
+  assert.match(t.root.textContent,/换回原卡|无法确认当前 SIM/);
+ }
+ const t=await setup(undefined,boundList('unbound'));
+ t.button('回复').attrs.click();t.body.value='fixture';t.body.attrs.input();
+ const saved=globalThis.window;
+ try {
+  globalThis.window={confirm:()=>false};t.button('发送短信').attrs.click();
+  await t.button('确认发送').attrs.click();assert.equal(t.sends().length,0);
+  globalThis.window.confirm=()=>true;t.button('发送短信').attrs.click();
+  await t.button('确认发送').attrs.click();
+  assert.deepEqual(t.sends()[0].args,['10086','fixture','a'.repeat(32),'sim-A',true]);
+ } finally {if(saved===undefined)delete globalThis.window;else globalThis.window=saved}
+});
+test('notification detail uses allowlisted receipts and retry times, never raw errors',async()=>{
+ for(const [receipt,state,hint] of [['pushed','accepted','APNs 已接受'],['unknown','accepted','推送结果未知'],['duplicate','accepted','未重复推送'],['apns_failed','pending','苹果推送失败'],['rate_limit','pending','中继限流'],['private-error','failed','通知重试已结束']]){
+  const list=boundList();
+  Object.assign(list.msgs[0],{receipt,notification:state,attempts:3,last_ms:1200,next_ms:3200});
+  const t=await setup(undefined,list);
+  assert.ok(t.root.textContent.includes(hint));assert.match(t.root.textContent,/已重试 2 次/);
+  assert.equal(t.root.textContent.includes('下次重试'),state==='pending');
+  assert.equal(t.root.textContent.includes('private-error'),false);
+ }
+});
+test('thread navigation preserves SIM scope only inside that conversation', async()=>{
+ const list=boundList(),t=await setup(undefined,list);
+ await t.button('按号码分组').attrs.click();
+ await t.button('查看会话').attrs.click();
+ const query=()=>t.requests.filter(r=>r.method==='sms_list').at(-1).args;
+ assert.deepEqual(query(),['1','','10086',false,false,'sim-A']);
+ await t.button('返回会话').attrs.click();
+ assert.deepEqual(query(),['1','','',true,false,'']);
 });

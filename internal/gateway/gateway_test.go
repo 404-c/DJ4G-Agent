@@ -30,7 +30,7 @@ func TestSignedHealthIncludesLiveSIMNumber(t *testing.T) {
 		if r.URL.String() != "http://127.0.0.1:8575/api/health" {
 			t.Fatal("unexpected backend")
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"canonical_call_ids":true,"runtime_profile":"mu300-openwrt","phone_number":"15550001111"}`))}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"canonical_call_ids":true,"sim_slots":[{"id":"lineA","label":"SIM 1","sub_id":7,"iccid":"do-not-forward"}],"runtime_profile":"mu300-openwrt","phone_number":"15550001111"}`))}, nil
 	})}
 	w := signed(g, "/v1/health", "number-check", key)
 	var health map[string]any
@@ -39,6 +39,13 @@ func TestSignedHealthIncludesLiveSIMNumber(t *testing.T) {
 	}
 	if w.Code != 200 || health["phone_number"] != "15550001111" || health["canonical_call_ids"] != true || health["identity_proof"] == "" {
 		t.Fatal("authenticated SIM metadata missing")
+	}
+	if health["manufacturer"] != "DJI" || health["model"] != "QDC507" || health["device_name"] != "DJ4G" || health["agent_id"] != "mu300-test" || strings.Contains(w.Body.String(), "do-not-forward") {
+		t.Fatal("product or identity projection")
+	}
+	slot := health["sim_slots"].([]any)[0].(map[string]any)
+	if slot["id"] != "lineA" || slot["sub_id"] != float64(7) {
+		t.Fatal("line metadata missing")
 	}
 }
 

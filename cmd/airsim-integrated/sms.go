@@ -177,15 +177,18 @@ func smsFailure(confirmed int, err error) map[string]any {
 		msg = fmt.Sprintf("已有 %d 段提交成功，其余分段未确认，请勿整条重发", confirmed)
 	case unknown:
 		msg = "短信提交结果未知，请先核对记录，勿重复发送"
+	case errors.Is(err, errSMSLine):
+		msg = "原短信或发送线路已变化，未提交。请核对 SIM 卡和收件人"
 	case errors.Is(err, errSMSBusy):
 		msg = "设备忙，未提交本次短信"
 	}
-	return map[string]any{"sent": false, "segments": confirmed, "uncertain": unknown, "error": msg, "busy": errors.Is(err, errSMSBusy)}
+	return map[string]any{"sent": false, "segments": confirmed, "uncertain": unknown, "error": msg, "line_changed": errors.Is(err, errSMSLine), "busy": errors.Is(err, errSMSBusy)}
 }
 
 var errSMSBusy = errors.New("SMS busy")
 
-func sendSMS(number, text string) (int, error) {
+func sendSMS(number, text string) (int, error) { return sendSMSOnLine(number, text, smsTargetLine{}) }
+func sendSMSOnLine(number, text string, target smsTargetLine) (int, error) {
 	// 防止长短信分片交叉发出，也让维护探测识别正在提交的短信。
 	if !smsSubmitMu.TryLock() {
 		return 0, errSMSBusy
@@ -193,6 +196,13 @@ func sendSMS(number, text string) (int, error) {
 	defer smsSubmitMu.Unlock()
 	if modeChanging() {
 		return 0, errSMSBusy
+	}
+	account, err := db.expectedLine(normalizeDialNumber(number), target)
+	if err != nil {
+		return 0, err
+	}
+	if err = verifySMSLine(account, at); err != nil {
+		return 0, err
 	}
 	pdus, err := encodeSMSSubmit(number, text)
 	if err != nil {
@@ -217,7 +227,7 @@ func sendSMS(number, text string) (int, error) {
 		if err != nil {
 			return i, fmt.Errorf("segment %d/%d: build pdu: %w", i+1, len(pdus), err)
 		}
-		if _, err := modem.sendCMGS(pdu, 60*time.Second); err != nil {
+		if _, err := modem.sendCMGS(pdu, 60*time.Second, account); err != nil {
 			return i, fmt.Errorf("segment %d/%d: %w", i+1, len(pdus), err)
 		}
 	}

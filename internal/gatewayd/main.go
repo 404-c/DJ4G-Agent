@@ -22,6 +22,7 @@ import (
 
 	"airsim.local/dj4g/internal/audio"
 	"airsim.local/dj4g/internal/cloudagent"
+	"airsim.local/dj4g/internal/deviceprofile"
 	"airsim.local/dj4g/internal/gateway"
 	"airsim.local/dj4g/internal/pairing"
 	"github.com/grandcat/zeroconf"
@@ -246,7 +247,7 @@ func RunWithWebRecorder(args []string, sink audio.WebFrameSink) {
 		log.Fatal(e)
 	}
 	gwAd, e := zeroconf.Register("AirSIM-DJ4G-"+id[len(id)-8:], "_airsim-vowlan._tcp", "local.", settings.ControlPort,
-		[]string{"v=1", "agent_id=" + id, "agent_kind=standalone", "device_name=DJ-4G", "manufacturer=ZTE", "model=MU300", "host=" + lan, "control_port=" + portText(settings.ControlPort), "pcm_port=" + portText(settings.PCMPort), "caps=control,pcm"}, []net.Interface{*lanInterface})
+		[]string{"v=1", "agent_id=" + id, "agent_kind=standalone", "device_name=" + deviceprofile.Name, "manufacturer=" + deviceprofile.Manufacturer, "model=" + deviceprofile.Model, "host=" + lan, "control_port=" + portText(settings.ControlPort), "pcm_port=" + portText(settings.PCMPort), "caps=control,pcm"}, []net.Interface{*lanInterface})
 	if e != nil {
 		log.Print("Bonjour unavailable; manual IP pairing remains available")
 	} else {
@@ -491,7 +492,7 @@ func (d *daemon) startPair(w http.ResponseWriter, r *http.Request) {
 	d.adMu.Lock()
 	var ad *zeroconf.Server
 	if i, err := net.InterfaceByName(d.ifname); err == nil {
-		ad, _ = zeroconf.RegisterProxy("AirSIM-MU300-"+s.ID[:8], "_airsim-pair._tcp", "local.", d.settings.PairPort, "airsim-"+s.ID[:8], []string{d.lan}, []string{"v=1", "e2e=1", "session=" + s.ID, "key=" + s.Public, fmt.Sprintf("expires=%d", s.Expires)}, []net.Interface{*i})
+		ad, _ = zeroconf.RegisterProxy("AirSIM-DJ4G-"+s.ID[:8], "_airsim-pair._tcp", "local.", d.settings.PairPort, "airsim-"+s.ID[:8], []string{d.lan}, []string{"v=1", "e2e=1", "session=" + s.ID, "key=" + s.Public, fmt.Sprintf("expires=%d", s.Expires)}, []net.Interface{*i})
 		if ad != nil {
 			ad.TTL(30)
 		}
@@ -708,7 +709,7 @@ func prepareRegistration(reg map[string]any, deviceID string) {
 	delete(reg, "notification_forwarding")
 	reg["android_agent_id"] = deviceID
 	reg["android_agent_kind"] = "standalone"
-	reg["android_device_name"] = "DJ-4G"
-	reg["android_manufacturer"] = "ZTE"
-	reg["android_model"] = "MU300"
+	reg["android_device_name"] = deviceprofile.Name
+	reg["android_manufacturer"] = deviceprofile.Manufacturer
+	reg["android_model"] = deviceprofile.Model
 }

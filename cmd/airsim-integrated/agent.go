@@ -275,9 +275,13 @@ func firstLineOf(s string) string {
 }
 
 // sendCMGS：AT+CMGS=<len> → 等 > 提示 → 发 PDU+CtrlZ → 等 OK。
-func (m *serialModem) sendCMGS(pdu string, timeout time.Duration) (string, error) {
+func (m *serialModem) sendCMGS(pdu string, timeout time.Duration, account string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Keep the final card check inside the same serial lock as each CMGS.
+	if err := verifySMSLine(account, m.cmdLocked); err != nil {
+		return "", err
+	}
 	// 3GPP 27.005：CMGS 的 <length> 是 TPDU 长度，不含 SMSC 部分
 	// （1 字节 SMSC 长度 + SMSC 内容），否则模组回 +CMS ERROR: 304。
 	total := len(pdu) / 2
@@ -469,6 +473,7 @@ type smsMessage struct {
 	Delivery  string     `json:"delivery_id,omitempty"`
 	Ack       []string   `json:"acknowledged_by,omitempty"`
 	Unread    bool       `json:"web_unread,omitempty"`
+	Line      *smsLine   `json:"line,omitempty"`
 	Push      *smsJob    `json:"notification,omitempty"`
 	Slots     slotStates `json:"slots,omitempty"`
 	Received  int64      `json:"received_at_ms,omitempty"`
@@ -820,15 +825,15 @@ func runAgent(c agentConfig) {
 	})
 	mux.HandleFunc("/api/sms/send", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
+			smsTargetLine
 			Phone   string `json:"phone"`
 			Message string `json:"message"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&in)
-		if in.Phone == "" || in.Message == "" {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&in) != nil || in.Phone == "" || in.Message == "" {
 			writeJSON(w, 400, map[string]any{"error": "phone/message required"})
 			return
 		}
-		segments, err := sendSMS(in.Phone, in.Message)
+		segments, err := sendSMSOnLine(in.Phone, in.Message, in.smsTargetLine)
 		if err != nil {
 			writeJSON(w, 502, smsFailure(segments, err))
 			return

@@ -119,6 +119,9 @@ func TestWebFilterFullTextAndRead(t *testing.T) {
 	}
 }
 func TestNotificationJournalAndPrivacy(t *testing.T) {
+	isolateCard(t)
+	currentCard.Store(&simScopeCache{"sim", time.Now()})
+	observeLine("sim", "1234567", "fixture-carrier")
 	t.Setenv("AIRSIM_RELAY_OUR_HOSTS", "")
 	dir := t.TempDir()
 	seen := atomic.Int32{}
@@ -130,7 +133,7 @@ func TestNotificationJournalAndPrivacy(t *testing.T) {
 		}
 		b, _ := io.ReadAll(r.Body)
 		var v map[string]any
-		if json.Unmarshal(b, &v) != nil || bytes.Contains(b, []byte("fixture-text")) || v["code"] != nil || v["sender"] != nil || v["content"] != nil || v["sim_slot"] != nil || v["e2e"] == nil {
+		if json.Unmarshal(b, &v) != nil || bytes.Contains(b, []byte("fixture-text")) || v["code"] != nil || v["sender"] != nil || v["content"] != nil || v["sim_slot"] != nil || v["e2e"] == nil || v["sim_sub_id"] != nil || v["sim_number"] != nil || v["sim_carrier"] != nil || bytes.Contains(b, []byte("fixture-carrier")) {
 			t.Error("plaintext escaped")
 		}
 		if _, ok := injectSimSlot(b, "SIM 1"); ok {
@@ -168,6 +171,9 @@ func TestNotificationJournalAndPrivacy(t *testing.T) {
 		t.Fatal("first attempt")
 	}
 	m = s.webMessage(m.webID())
+	if m.Push.Receipt != "rate_limit" || m.Push.Attempts != 1 || m.Push.LastAttempt != now.UnixMilli() {
+		t.Fatal("retry details missing")
+	}
 	if m.Push.Next < now.Add(30*time.Second).UnixMilli() || s.attemptSMS(m, "sim", now.Add(time.Second), relay.Client()) {
 		t.Fatal("retry-after ignored")
 	}
@@ -184,7 +190,7 @@ func TestNotificationJournalAndPrivacy(t *testing.T) {
 		}
 	}
 	m = s.webMessage(m.webID())
-	if m.Push.State != "accepted" || m.Push.Attempts != 3 || seen.Load() != 3 {
+	if m.Push.Receipt != "unknown" || m.Push.Next != 0 || m.Push.State != "accepted" || m.Push.Attempts != 3 || seen.Load() != 3 {
 		t.Fatal("delivery receipt")
 	}
 	for i := 0; i < 3; i++ {
