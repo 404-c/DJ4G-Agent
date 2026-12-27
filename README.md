@@ -35,6 +35,8 @@
 | opkg，架构为 aarch64_cortex-a53 | [IPK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r57/dj4g-agent_0.1.2-r57_aarch64_cortex-a53.ipk)，首次安装见下方 |
 | 已预装 DJ4G-Agent 和模块语音文件的 BE10000 C1 | [APK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r57/dj4g-agent-0.1.2-r57.apk)，仅用于升级，见 [C1 说明](docs/dj4g-agent/INSTALL.md#c1) |
 
+[查看两种安装包与 APK 公钥的 SHA-256](docs/dj4g-agent/INSTALL.md#sha256)。
+
 ### 安装 IPK
 
 以下命令仅适用于 **opkg 首次安装 r57**。先在路由器上运行 `opkg print-architecture`，确认架构匹配、[依赖](docs/dj4g-agent/INSTALL.md#0-安装前检查)可用且模组空闲。安装会重启服务。已安装旧版或正在用随行号时，请先看[升级、回退与双模式说明](docs/dj4g-agent/INSTALL.md)。
@@ -47,15 +49,13 @@
   pkg=dj4g-agent_0.1.2-r57_aarch64_cortex-a53.ipk
   base=https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r57
   wget -O "$pkg" "$base/$pkg"
-  wget -O SHA256SUMS "$base/SHA256SUMS"
-  actual=$(sha256sum "$pkg")
-  grep -Fqx "$actual" SHA256SUMS
+  echo "cd19f31f7a1b8b5e32c446a7908ea42fecf954f59f1b9d860d67c419fefab47b  $pkg" | sha256sum -c -
   opkg install "$workdir/$pkg"
   /etc/init.d/DJ4G-Agent status
 )
 ```
 
-该命令比对 r57 文件和发布清单。已安装用户推荐用 LuCI 更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
+以上 SHA-256 已与 [r57 签名清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r57/SHA256SUMS)核对，仅适用于此 IPK。已安装用户推荐用 LuCI 更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
 
 ### 配对与验收
 
