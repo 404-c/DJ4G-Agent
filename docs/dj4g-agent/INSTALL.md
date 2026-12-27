@@ -14,6 +14,17 @@
 
 C3 的启动和存储检查由固件提供。请保留现有启动脚本和挂载配置，不要用 C1 的脚本覆盖。r58 的 C3 验证使用本地网关程序，详见[验证范围](R58.md#验证范围)。
 
+<a id="sha256"></a>
+## r58 发布文件校验
+
+以下摘要已与同一版本的[签名清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r58/SHA256SUMS)核对。请按固件选择一种安装包，APK 用户还需要同版公钥。
+
+```text
+37fbab64aff6ef6d83dd87efb5af9034cf6e51c66cc299efb12e3a4b807bd230  dj4g-agent_0.1.2-r58_aarch64_cortex-a53.ipk
+42ab462751ed033f1c7496bec65c91718504911777f86e29b23593b197a8ea49  dj4g-agent-0.1.2-r58.apk
+0e7d18c3f6a70f797360f7bdb1ba4f7e9336fb9d5a3eab4accc21406efc9fe7e  dj4g-agent-apk.pem
+```
+
 ## IPK 安装范围
 
 以下步骤适用于 [DJ4G-Agent v0.1.2-r58](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r58) 的 IPK。参考设备为 Xiaomi BE10000（ipq95xx、iStoreOS/QWRT 25.12.2、Linux 5.4.213、aarch64）和大疆一代 QDC507。其他设备请先阅读[硬件适配指南](../../HARDWARE_ADAPTATION.md)。
@@ -44,20 +55,19 @@ df -h /tmp /overlay
 
 从[本仓库的 r58 发布页](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r58)获取 `dj4g-agent_0.1.2-r58_aarch64_cortex-a53.ipk`、`SHA256SUMS` 和 `SHA256SUMS.sig`。路由器能访问 GitHub 时，可直接使用[首页的下载、校验和安装命令](../../README.md#安装-ipk)。
 
-路由器无法访问 GitHub 时，可在电脑下载，并通过可信的管理连接将 IPK 和同版 `SHA256SUMS` 上传至路由器的 `/tmp`。在路由器上执行下列命令，校验失败即停止。
+路由器无法访问 GitHub 时，可在电脑下载，并通过可信的管理连接将 IPK 上传至路由器的 `/tmp`。在路由器上执行下列命令，校验失败即停止。
 
 ```sh
 (
   set -e
   cd /tmp
   pkg=dj4g-agent_0.1.2-r58_aarch64_cortex-a53.ipk
-  actual=$(sha256sum "$pkg")
-  grep -Fqx "$actual" SHA256SUMS
+  echo "37fbab64aff6ef6d83dd87efb5af9034cf6e51c66cc299efb12e3a4b807bd230  $pkg" | sha256sum -c -
   opkg install "/tmp/$pkg"
 )
 ```
 
-请使用 [r58 的校验清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r58/SHA256SUMS)。手动安装仅比对文件摘要。使用 LuCI 内置更新时，程序还会用[内置公钥](../../internal/gatewayd/signing.go)验证校验清单的签名。离线安装前请确保路由器已具备所有运行依赖。
+上述 SHA-256 来自 [r58 的校验清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r58/SHA256SUMS)。手动安装仅比对文件摘要。使用 LuCI 内置更新时，程序还会用[内置公钥](../../internal/gatewayd/signing.go)验证校验清单的签名。离线安装前请确保路由器已具备所有运行依赖。
 
 安装后刷新 LuCI，打开 **服务 → AirSIM → 设备概览**。确认已选择 AirSIM 模式，再在路由器上检查以下项目。
 

@@ -4,7 +4,7 @@
 
 [下载 r58](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r58) · [安装与配对](docs/dj4g-agent/INSTALL.md) · [离线构建](docs/dj4g-agent/BUILD.md) · [常见问题](docs/dj4g-agent/TROUBLESHOOTING.md) · [来源与许可](FORK-NOTICE.md)
 
-> 这是基于 [AirSIM](https://github.com/kai-wu-cortex/AirSIM) 和 AirSIM for MU300 的非官方个人维护版，按 [PolyForm Noncommercial 1.0.0](LICENSE) 提供源码。路由器安装包分为 opkg 的 IPK 和 预装版 BE10000 的 APK 升级包。手机端请查看 [AirSIM 客户端发布页](https://github.com/kai-wu-cortex/AirSIM/releases)。
+> 这是基于 [AirSIM](https://github.com/kai-wu-cortex/AirSIM) 和 AirSIM for MU300 的非官方个人维护版，按 [PolyForm Noncommercial 1.0.0](LICENSE) 提供源码。使用 opkg 的设备请选 IPK，预装版 BE10000 可用 APK 升级。手机端请查看 [AirSIM 客户端发布页](https://github.com/kai-wu-cortex/AirSIM/releases)。
 
 ## 当前版本与上游状态
 
@@ -35,6 +35,8 @@
 | opkg，架构为 aarch64_cortex-a53 | [IPK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r58/dj4g-agent_0.1.2-r58_aarch64_cortex-a53.ipk)，首次安装见下方 |
 | 已预装 DJ4G-Agent 和模块语音文件的 BE10000 C1 / C3 | [APK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r58/dj4g-agent-0.1.2-r58.apk)，仅用于升级，见 [APK 升级条件](docs/dj4g-agent/INSTALL.md#c1) |
 
+[查看两种安装包与 APK 公钥的 SHA-256](docs/dj4g-agent/INSTALL.md#sha256)。
+
 ### 安装 IPK
 
 以下命令仅适用于 **opkg 首次安装 r58**。先在路由器上运行 `opkg print-architecture`，确认架构匹配、[依赖](docs/dj4g-agent/INSTALL.md#0-安装前检查)可用且模组空闲。安装会重启服务。已安装旧版或正在用随行号时，请先看[升级、回退与双模式说明](docs/dj4g-agent/INSTALL.md)。
@@ -47,15 +49,13 @@
   pkg=dj4g-agent_0.1.2-r58_aarch64_cortex-a53.ipk
   base=https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r58
   wget -O "$pkg" "$base/$pkg"
-  wget -O SHA256SUMS "$base/SHA256SUMS"
-  actual=$(sha256sum "$pkg")
-  grep -Fqx "$actual" SHA256SUMS
+  echo "37fbab64aff6ef6d83dd87efb5af9034cf6e51c66cc299efb12e3a4b807bd230  $pkg" | sha256sum -c -
   opkg install "$workdir/$pkg"
   /etc/init.d/DJ4G-Agent status
 )
 ```
 
-该命令比对 r58 文件和发布清单。已安装用户推荐用 LuCI 更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
+上述 SHA-256 仅适用于此 IPK，已与 [r58 签名清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r58/SHA256SUMS) 核对。已安装用户推荐用 LuCI 更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
 
 ### 配对与验收
 
