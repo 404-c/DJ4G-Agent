@@ -217,3 +217,56 @@ test('thread navigation preserves SIM scope only inside that conversation', asyn
  await t.button('返回会话').attrs.click();
  assert.deepEqual(query(),['1','','',true,false,'']);
 });
+
+test('SMS labels show the carrier and warn only when SIM identity differs or cannot be verified', async()=>{
+ const card='dj4g-example-7b2f';
+ for(const [current,line,carrier,expected] of [
+  [card,card,'中国移动','中国移动'],
+  [card,card,'',''],
+  ['another',card,'中国移动','中国移动 · 非当前卡'],
+  ['another',card,'','非当前卡'],
+  ['',card,'中国移动','中国移动 · 待核对'],
+  [card,'unbound','','原卡未知']
+ ]){
+  const list=boundList(line);
+  list.current_line=current;
+  Object.assign(list.msgs[0],{carrier,time:'2026-01-02T12:34:56Z',cleanup:'released',count:2,unread:1});
+  const t=await setup(undefined,list);
+  const caption=()=>t.elements.filter(e=>e.tag==='article').at(-1).children[1].textContent;
+  assert.equal(caption(),['2026-01-02 12:34',expected,'模块已清理'].filter(Boolean).join(' · '));
+  await t.button('按号码分组').attrs.click();
+  assert.equal(caption(),' · '+[expected,'2 条','1 未读'].filter(Boolean).join(' · '));
+  assert.equal(t.sends().length,0);
+ }
+});
+
+test('reply and confirmation hide opaque SIM labels while retaining the bound account', async()=>{
+ for(const carrier of ['中国移动','']){
+  const card='dj4g-example-7b2f',list=boundList(card);
+  list.current_line=card;
+  list.msgs[0].carrier=carrier;
+  const t=await setup(undefined,list);
+  t.button('回复').attrs.click();
+  assert.ok(t.elements.some(e=>e.tag==='p' && e.textContent===(carrier?'回复原短信 · 中国移动':'回复原短信')));
+  t.body.value='fixture';t.body.attrs.input();t.button('发送短信').attrs.click();
+  assert.doesNotMatch(t.root.textContent,/7b2f|设备内标识|发送卡 /i);
+  assert.match(t.root.textContent,/可能产生短信费用/);
+  await t.button('确认发送').attrs.click();
+  assert.deepEqual(t.sends()[0].args,['10086','fixture','a'.repeat(32),card,false]);
+ }
+});
+
+test('refresh detects a SIM swap even if both cards have the same visible suffix',async()=>{
+ const list=boundList('dj4g-a-7b2f');
+ list.current_line=list.msgs[0].line;
+ list.msgs[0].carrier='中国移动';
+ const t=await setup(undefined,list);
+ assert.doesNotMatch(t.root.textContent,/非当前卡/);
+ list.current_line='dj4g-b-7b2f';
+ await t.button('刷新短信').attrs.click();
+ assert.match(t.root.textContent,/中国移动 · 非当前卡/);
+ t.elements.filter(e=>e.tag==='button'&&e.textContent==='回复').at(-1).attrs.click();
+ assert.match(t.root.textContent,/换回原卡/);
+ assert.equal(t.number.value,'');
+ assert.equal(t.sends().length,0);
+});

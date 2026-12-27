@@ -78,23 +78,26 @@ func guardEnv() []string {
 	return append(os.Environ(), "ADB_LIBUSB=0", "ADB_SERVER_SOCKET="+guardADBSock)
 }
 
-func guardADBOnce(ctx string) error {
+func guardADBOnce(script string) error {
 	deadline, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(deadline, guardADBBin, "-s", guardADBSerial, "shell", ctx)
+	cmd := exec.CommandContext(deadline, guardADBBin, "-s", guardADBSerial, "shell", script)
 	cmd.WaitDelay = time.Second
 	cmd.Env = guardEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
+	if !audio.QDC507RouteConfirmed(out) {
+		return fmt.Errorf("module voice route not ready")
+	}
 	return nil
 }
 
 // guardADB 失败时清理抢占 USB ADB 接口的陈旧 adb server（如 hideck 遗留进程），
 // 重新拉起自己的 server 后重试一次。
-func guardADB(ctx string) error {
-	err := guardADBOnce(ctx)
+func guardADB(script string) error {
+	err := guardADBOnce(script)
 	if err == nil {
 		return nil
 	}
@@ -113,7 +116,7 @@ func guardADB(ctx string) error {
 	time.Sleep(time.Second)
 	guardEnsureADB()
 	time.Sleep(2 * time.Second)
-	return guardADBOnce(ctx)
+	return guardADBOnce(script)
 }
 
 func guardEnsureADB() {
@@ -186,80 +189,89 @@ func guardAudioActive() bool {
 	return st.Audio.Active
 }
 
-func guardRouteReady() bool {
-	script := `f=/run/suixinghao-voice-route.pid
-test -s "$f" || exit 1
-p=$(cut -d" " -f1 "$f")
-test -n "$p" && test -d "/proc/$p" || exit 1
-test "$(cat /sys/class/android_usb/f_audio/audio_enable 2>/dev/null)" = 1 || exit 1
-grep -q "state: RUNNING" /proc/asound/card0/pcm4c/sub0/status || exit 1
-grep -q "state: RUNNING" /proc/asound/card0/pcm4p/sub0/status || exit 1
-echo READY`
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+func guardRouteReady(parent context.Context) bool {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, guardADBBin, "-s", guardADBSerial, "shell", script)
+	cmd := exec.CommandContext(ctx, guardADBBin, "-s", guardADBSerial, "shell", audio.QDC507RouteProbe)
 	cmd.Env = guardEnv()
 	cmd.WaitDelay = time.Second
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return false
-	}
-	return strings.Contains(string(out), "READY")
+	out, err := cmd.Output()
+	return err == nil && audio.QDC507RouteConfirmed(out)
 }
 
 // guardRouteLock 与 cron 的 /root/airsim-ensure-voice-route.sh 共用锁：
 // 避免守护重建与每 2 分钟的路由看门狗同时 start-route.sh 打断彼此。
-const guardRouteLock = "/var/run/airsim-ensure-voice-route.lock"
+var guardRouteLock = "/var/run/airsim-ensure-voice-route.lock"
 
 func guardAcquireRouteLock() func() {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	unlock, err := audio.LockQDC507Route(ctx)
+	if err != nil {
+		return nil
+	}
 	for i := 0; i < 6; i++ {
 		if err := os.Mkdir(guardRouteLock, 0755); err == nil {
-			return func() { _ = os.Remove(guardRouteLock) }
+			return func() { _ = os.Remove(guardRouteLock); unlock() }
 		}
 		time.Sleep(400 * time.Millisecond)
 	}
+	unlock()
 	return nil // 等待下一轮；不能和 cron 同时重建
 }
 
-func guardRebuildFast() bool {
-	release := guardAcquireRouteLock()
-	if release == nil {
+// A cold module loses /tmp and its two voice drivers. Never stop the
+// bridge until both scripts and both PCM devices are present. Probe in
+// the same shell in case f_audio hides adb from subsequent connections.
+func guardRestartModuleRoute() bool {
+	const restart = `test -f /tmp/suixinghao-voice/stop-route.sh || exit 1
+test -f /tmp/suixinghao-voice/start-route.sh || exit 1
+test -c /dev/snd/pcmC0D4c && test -c /dev/snd/pcmC0D4p || exit 1
+sh /tmp/suixinghao-voice/stop-route.sh >/dev/null 2>&1 || exit 1
+sleep 0.2
+sh /tmp/suixinghao-voice/start-route.sh >/dev/null 2>&1 || exit 1
+sleep 0.3
+` + audio.QDC507RouteProbe
+	if err := guardADB(restart); err != nil {
+		guardLog("fast rebuild not confirmed: %v", err)
 		return false
 	}
-	defer release()
-	if audio.SessionActive() {
-		return false
-	}
-	if err := guardADB(`sh /tmp/suixinghao-voice/stop-route.sh >/dev/null 2>&1; sleep 0.2; sh /tmp/suixinghao-voice/start-route.sh >/dev/null 2>&1`); err != nil {
-		guardLog("fast rebuild adb: %v", err)
-		return false
-	}
-	// 语音路由一旦激活，USB adbd 会被 f_audio 抢占而 offline——重建命令成功
-	// 后 route_ready 探测失败是正常现象（原 shell 守护也因此只在 +300ms 探一次）。
-	// 因此命令成功即视为重建完成，探测仅作诊断。
-	time.Sleep(300 * time.Millisecond)
-	if !guardRouteReady() {
-		guardLog("fast rebuild: route check deferred (adbd hidden by f_audio)")
-	}
-	markRouteRebuilt()
 	return true
 }
 
-func guardRebuildFull() bool {
+// guardPrepareRoute runs the same fallback for outgoing and incoming
+// calls. Keep a single lock across the fast attempt and cold recovery.
+func guardPrepareRoute() (method string, ready bool) {
 	release := guardAcquireRouteLock()
 	if release == nil {
-		return false
+		return "", false
 	}
 	defer release()
 	if audio.SessionActive() {
-		return false
+		return "", false
 	}
-	if guardRouteReady() {
-		return true
+	if guardRestartModuleRoute() {
+		markRouteRebuilt()
+		return "fast", true
 	}
+	if audio.SessionActive() || !guardRebuildFull() {
+		return "", false
+	}
+	markRouteRebuilt()
+	return "full", true
+}
+
+// Called only with the module route lock held.
+func guardRebuildFull() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/bash", "./scripts/module-route.sh", "start")
+	if guardRouteReady(ctx) {
+		return true
+	}
+	if audio.SessionActive() {
+		return false
+	}
+	cmd := exec.CommandContext(ctx, "/bin/bash", envOr("AIRSIM_MODULE_ROUTE", "./scripts/module-route.sh"), "start")
 	cmd.WaitDelay = time.Second
 	cmd.Dir = guardNativeDir
 	cmd.Env = append(guardEnv(),
@@ -274,13 +286,11 @@ func guardRebuildFull() bool {
 		guardLog("full rebuild failed")
 		return false
 	}
-	for i := 0; i < 10; i++ {
-		time.Sleep(300 * time.Millisecond)
-		if guardRouteReady() {
-			return true
-		}
+	if !audio.WaitQDC507Route(ctx, guardRouteReady) {
+		guardLog("full rebuild readiness not confirmed")
+		return false
 	}
-	return false
+	return true
 }
 
 func guardTail(s string) string {
@@ -302,6 +312,47 @@ func guardPrewarmReady() bool {
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 	return strings.Contains(string(raw), `"warm":true`)
 }
+
+// Only a positive cold-boot reply permits an idle load. An unavailable
+// transport can mean that the USB audio function already owns the device.
+func guardStartupRoute(idle func(context.Context) bool) {
+	if audio.UACOnly() || os.Getenv("AIRSIM_QDC507_UAC") != "1" || audio.SessionActive() || dialPreparing.Load() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if guardRouteReady(ctx) {
+		guardLog("startup: module voice route verified")
+		return
+	}
+	if modeChanging() {
+		return
+	}
+	release := guardAcquireRouteLock()
+	if release == nil {
+		return
+	}
+	defer release()
+	const cold = `test "$(cat /sys/class/android_usb/f_audio/audio_enable)" = 0 &&
+test ! -e /tmp/suixinghao-voice/start-route.sh &&
+test ! -e /run/alsaucm_test &&
+test ! -e /dev/snd/pcmC0D4c && test ! -e /dev/snd/pcmC0D4p &&
+test -r /proc/modules && ! grep -q "^qdc507" /proc/modules && echo QDC507_COLD`
+	cmd := exec.CommandContext(ctx, guardADBBin, "-s", guardADBSerial, "shell", cold)
+	cmd.Env = guardEnv()
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(out)) != "QDC507_COLD" || !idle(ctx) ||
+		audio.SessionActive() || dialPreparing.Load() || modeChanging() {
+		return
+	}
+	if guardRebuildFull() {
+		guardLog("startup: cold module voice route restored")
+	} else {
+		guardLog("startup: module route not confirmed, retry at call setup")
+	}
+}
+
 func runGuard() {
 	f, err := os.OpenFile(guardLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err == nil {
@@ -314,6 +365,7 @@ func runGuard() {
 	} else {
 		guardEnsureADB()
 	}
+	startup := !uacOnly
 	armed, warm, rec := "", false, false
 	for {
 		id, state, known := guardVoiceState()
@@ -322,6 +374,13 @@ func runGuard() {
 			continue
 		}
 		act := guardAudioActive()
+		if startup {
+			startup = false
+			if id == "" && !act {
+				guardStartupRoute(audio.QDC507Idle)
+				continue // refresh the call snapshot after the check
+			}
+		}
 
 		if id != "" && id != armed {
 			if uacOnly {
@@ -336,12 +395,11 @@ func runGuard() {
 				armed = id
 				continue
 			}
-			ok := guardRebuildFast()
-			if ok {
+			method, ok := guardPrepareRoute()
+			if method == "fast" {
 				guardLog("call %s: fast rebuild", id)
 				debugAdd("voice-route", "result", "语音路由快速重建成功", "", map[string]string{"call_id": id})
-			} else if guardRebuildFull() {
-				ok = true
+			} else if ok {
 				guardLog("call %s: full rebuild", id)
 				debugAdd("voice-route", "result", "语音路由完整重建成功", "", map[string]string{"call_id": id})
 			} else {

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Convert the trusted IPK payload to an upgrade for pre-integrated C1 systems.
+# Convert the trusted IPK payload to an upgrade for pre-integrated BE10000 systems.
 # Run as root/fakeroot in a disposable Linux builder with apk-tools v3.
 set -eu
 umask 022
@@ -41,7 +41,7 @@ cp "$root/usr/bin/DJ4G-Agent" "$root/usr/libexec/airsim-agent.bin"
 chmod 700 "$root/usr/libexec/airsim-agent.bin"
 chown -Rh 0:0 "$root"
 "$apktool" mkpkg --info "name:dj4g-agent" --info "version:$version" \
- --info "arch:aarch64_cortex-a53" --info "description:DJ4G-Agent for BE10000 C1" \
+ --info "arch:aarch64_cortex-a53" --info "description:DJ4G-Agent for pre-integrated BE10000" \
  --info "depends:adb alsa-lib alsa-utils bash ca-bundle curl flock jq libc luci-base rpcd" \
  --info "provides:dj4g-agent-any" --info "origin:feeds/base/devices/dj4g-agent" \
  --files "$root" --sign-key "$key" --output "$out/dj4g-agent-$version.apk"

@@ -40,7 +40,8 @@ return baseclass.extend({
   function clearReply(){replyTo=null;replyHint.hidden=detach.hidden=true;replyHint.textContent='';}
   function lineName(m){
    if(!m.line || m.line==='unbound')return '原卡未知';
-   return [m.carrier,'卡 '+m.line.slice(-4).toUpperCase(),currentLine?(currentLine===m.line?'当前卡':'其他卡'):'待核对'].filter(Boolean).join(' · ');
+   var warning = !currentLine ? '待核对' : m.line !== currentLine ? '非当前卡' : '';
+   return [m.carrier, warning].filter(Boolean).join(' · ');
   }
   var filterVersion=0, thread='', byPeer=false, unreadOnly=false, pushMode='', searchTimer;
   function filterChanged() {
@@ -184,7 +185,7 @@ return baseclass.extend({
       if(byPeer){
        var enter=button('查看会话',function(){thread=String(m.peer||'');threadLine=m.line||'';byPeer=false;unreadOnly=false;search.value='';return filterChanged();},'as-text-button');
        enter.disabled=!m.peer;
-       list.appendChild(E('article',{'class':'as-sms-item'},[E('strong',{},String(m.peer||'未知号码')),E('span',{'class':'as-caption'},' · '+lineName(m)+' · '+m.count+' 条 · '+m.unread+' 未读'),E('p',{'class':'as-sms-preview'},String(m.preview||'')),enter]));
+       list.appendChild(E('article',{'class':'as-sms-item'},[E('strong',{},String(m.peer||'未知号码')),E('span',{'class':'as-caption'},' · '+[lineName(m),m.count+' 条',m.unread+' 未读'].filter(Boolean).join(' · ')),E('p',{'class':'as-sms-preview'},String(m.preview||'')),enter]));
        return;
       }
       var read = button(m.status === 'unread' ? '查看全文 · 标记已读' : '查看全文', function() { return openMessage(String(m.id), String(m.peer || '未知号码')); }, 'as-text-button');
@@ -200,7 +201,7 @@ return baseclass.extend({
        if(!currentLine){message('error','暂时无法确认当前 SIM 卡，请刷新后再回复。');return;}
        if(m.line && m.line!=='unbound' && m.line!==currentLine){message('error','这条短信来自其他 SIM 卡。请换回原卡后再回复。');return;}
        replyTo={id:String(m.id),account:currentLine,unbound:!m.line||m.line==='unbound',peer:peer};
-       replyHint.textContent=replyTo.unbound?'旧短信无法确认原卡。请核对当前 SIM 卡后再发送。':'回复原短信 · '+lineName(m);
+       replyHint.textContent=replyTo.unbound?'旧短信无法确认原卡。请核对当前 SIM 卡后再发送。':['回复原短信',lineName(m)].filter(Boolean).join(' · ');
        replyHint.hidden=detach.hidden=false;
        number.value = peer; update(); body.focus();
        if (body.scrollIntoView) body.scrollIntoView({block:'center'});
@@ -283,7 +284,6 @@ return baseclass.extend({
    if(replyTo && replyTo.unbound && !window.confirm('此记录没有原卡信息。确认使用当前 SIM 卡回复？'))return;
    draft = {number:number.value.trim(),text:body.value,replyID:replyTo?replyTo.id:'',account:currentLine,unbound:!!(replyTo&&replyTo.unbound)};
    confirmationText.textContent = '确认发送至 ' + draft.number + '？将使用 DJ4G 的 SIM 卡，可能产生短信费用。';
-   if(draft.account)confirmationText.textContent+=' 发送卡 '+draft.account.slice(-4).toUpperCase()+'（设备内标识）';
    confirmationBody.textContent = draft.text;
    confirmation.hidden = false; update(); confirm.focus();
   }

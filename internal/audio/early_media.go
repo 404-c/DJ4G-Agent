@@ -141,12 +141,13 @@ func startQDC507EarlyCapture(ctx context.Context) (io.ReadCloser, func(), error)
 	if err := qdc507CheckCall(false); err != nil {
 		return nil, nil, err
 	}
-	if !qdc507RouteRunning(ctx) {
+	if !UACOnly() && !qdc507RouteRunning(ctx) {
 		routeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		cmd := exec.CommandContext(routeCtx, "/bin/sh", qdc507Route)
-		cmd.Env = qdc507Env()
-		_ = cmd.Run()
+		err := qdc507RouteAction(routeCtx, "start")
 		cancel()
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	var capture *exec.Cmd
 	if qdc507UAC() {

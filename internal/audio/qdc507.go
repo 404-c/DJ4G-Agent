@@ -127,24 +127,61 @@ func qdc507ADBSocket() string {
 func qdc507Env() []string {
 	return append(os.Environ(),
 		"VOICE_WEB_ADB="+qdc507ADB,
-		"VOICE_WEB_ADB_SERIAL=usb:1-1.2",
+		"VOICE_WEB_ADB_SERIAL="+audioEnv("AIRSIM_ADB_SERIAL", "usb:1-1.2"),
 		"VOICE_WEB_MODULE_USB_DEVICE="+qdc507USB,
 		"VOICE_WEB_DATA_DIR=/root/suixinghao/data",
-		"VOICE_WEB_MODULE_ASSETS=/root/suixinghao/native/assets",
+		"VOICE_WEB_MODULE_ASSETS="+audioEnv("AIRSIM_MODULE_ASSETS", "/root/suixinghao/native/assets"),
 		"ADB_LIBUSB=0",
 		"ADB_SERVER_SOCKET="+qdc507ADBSocket(),
 	)
 }
 
-// qdc507RouteRunning 复刻随行号 module-route.sh 的判据：模组侧 pid 文件在、
-// f_audio 已使能、pcm4c/pcm4p 都是 RUNNING，才认为语音路由已就绪。
+// Legacy adb shell can exit 0 even when the remote command exits nonzero.
+// Require the module itself to attest to both directions before prewarming.
+const QDC507RouteProbe = `f=/run/suixinghao-voice-route.pid
+test -s "$f" || exit 1
+read p started < "$f" || exit 1
+case "$p" in ""|*[!0-9]*) exit 1;; esac
+test -n "$started" && test "$(cut -d" " -f22 /proc/$p/stat 2>/dev/null)" = "$started" || exit 1
+test "$(cat /sys/class/android_usb/f_audio/audio_enable 2>/dev/null)" = 1 || exit 1
+grep -q "state: RUNNING" /proc/asound/card0/pcm4c/sub0/status || exit 1
+grep -q "state: RUNNING" /proc/asound/card0/pcm4p/sub0/status || exit 1
+echo QDC507_ROUTE_READY`
+
+func QDC507RouteConfirmed(out []byte) bool {
+	return strings.TrimSpace(string(out)) == "QDC507_ROUTE_READY"
+}
+
 func qdc507RouteRunning(ctx context.Context) bool {
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `ADB_LIBUSB=0 ADB_SERVER_SOCKET="`+qdc507ADBSocket()+`" /root/suixinghao/native/adb-wrapper.sh -s usb:1-1.2 shell 'f=/run/suixinghao-voice-route.pid; test -s "$f" || exit 1; p=$(cut -d" " -f1 "$f"); test -n "$p" && test -d "/proc/$p" || exit 1; test "$(cat /sys/class/android_usb/f_audio/audio_enable 2>/dev/null)" = 1 || exit 1; grep -q "state: RUNNING" /proc/asound/card0/pcm4c/sub0/status || exit 1; grep -q "state: RUNNING" /proc/asound/card0/pcm4p/sub0/status || exit 1'`)
+	cmd := exec.CommandContext(ctx, qdc507ADB, "-s", audioEnv("AIRSIM_ADB_SERIAL", "usb:1-1.2"), "shell", QDC507RouteProbe)
 	cmd.Env = qdc507Env()
-	return cmd.Run() == nil
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	return err == nil && QDC507RouteConfirmed(out)
+}
+
+// The call guard and media endpoints can discover a missing route at the
+// same time. Only one of them may upload files or start the bridge.
+var qdc507RouteWriter = make(chan struct{}, 1)
+
+func LockQDC507Route(ctx context.Context) (release func(), err error) {
+	select {
+	case qdc507RouteWriter <- struct{}{}:
+		return func() { <-qdc507RouteWriter }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func qdc507RouteAction(ctx context.Context, action string) error {
+	release, err := LockQDC507Route(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if action == "start" && qdc507RouteRunning(ctx) {
+		return nil
+	}
 	cmd := exec.CommandContext(ctx, "/bin/bash", qdc507Route, action)
 	cmd.Env = qdc507Env()
 	cmd.Stdout = io.Discard
@@ -152,7 +189,27 @@ func qdc507RouteAction(ctx context.Context, action string) error {
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("QDC507 audio route %s: %w", action, err)
 	}
+	if action == "start" && !WaitQDC507Route(ctx, qdc507RouteRunning) {
+		return errors.New("QDC507 audio route readiness not confirmed")
+	}
 	return nil
+}
+
+// WaitQDC507Route allows the PCM bridge time to open both devices. An
+// older helper may return 0 as soon as the remote script has been sent.
+func WaitQDC507Route(ctx context.Context, probe func(context.Context) bool) bool {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	for {
+		if probe(ctx) {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
 }
 
 // qdc507ADBAction starts or stops hideck's adb server, which owns the same USB
@@ -176,9 +233,8 @@ func qdc507HasCall(status []byte) (bool, error) {
 	return len(active) > 0 && !bytes.Equal(active, []byte("null")), nil
 }
 
-// The self-test never initiates a route or call. Consult the running
-// Agent through its explicit, non-cached idle check before using the PCM.
-func qdc507TestIdle(ctx context.Context) bool {
+// QDC507Idle asks the running Agent for a non-cached idle check.
+func QDC507Idle(ctx context.Context) bool {
 	req, err := http.NewRequestWithContext(ctx, "GET", "http://127.0.0.1:8575/maintenance/idle", nil)
 	if err != nil {
 		return false
@@ -225,7 +281,7 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 	if err := CheckTools(); err != nil {
 		return err
 	}
-	if selfTest && !qdc507TestIdle(ctx) {
+	if selfTest && !QDC507Idle(ctx) {
 		return errors.New("idle state not confirmed")
 	}
 	if !selfTest {
@@ -241,11 +297,10 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 	preOut, preIn, preCapErr, prePlayErr, preCleanup, warmed := takePrewarmWithWait(selfTest)
 	if warmed {
 		log.Printf("[pcm] using prewarmed capture/playback (route checks skipped)")
-	} else if !selfTest {
+	} else if !selfTest && !UACOnly() {
 		// 先花 ~50ms 探一次 adb：语音路由一旦激活，adbd 必然被 f_audio 抢走而
 		// offline；此时根本跑不了 route 脚本，之前的 kill/start + 1.5s 等待
 		// 纯属空耗，正是“接通后前几秒没声音”的主要来源。这里改成先探测再决定。
-		routeStarted := false
 		if adbErr := qdc507ADBPresent(); adbErr != nil {
 			// route 已在运行：直接从 USB bulk 端点取流。
 		} else if probeCtx, probeCancel := context.WithTimeout(ctx, 8*time.Second); qdc507RouteRunning(probeCtx) {
@@ -254,19 +309,19 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 		} else {
 			probeCancel()
 			routeCtx, routeCancel := context.WithTimeout(ctx, 25*time.Second)
-			if err := qdc507RouteAction(routeCtx, "start"); err == nil {
-				routeStarted = true
-			}
+			err := qdc507RouteAction(routeCtx, "start")
 			routeCancel()
-			// 路由不再随通话结束拆掉：随行号的做法就是让 module-route 常驻、由
-			// cron watchdog 每 2 分钟维护。拆掉的话下一通又得重跑 insmod + 校准，
-			// 那才是每通电话开头几秒空白的真正来源。
-			_ = routeStarted
-			// adb owns the very interface the PCM pipe needs; hand it over.
-			adbCtx, adbCancel := context.WithTimeout(ctx, 10*time.Second)
-			_ = qdc507ADBAction(adbCtx, "kill-server")
-			adbCancel()
-			time.Sleep(400 * time.Millisecond)
+			if err != nil {
+				return err
+			}
+			// Once ready, leave the module route up between calls.
+			if !qdc507UAC() {
+				// adb owns the very interface the PCM pipe needs; hand it over.
+				adbCtx, adbCancel := context.WithTimeout(ctx, 10*time.Second)
+				_ = qdc507ADBAction(adbCtx, "kill-server")
+				adbCancel()
+				time.Sleep(400 * time.Millisecond)
+			}
 		}
 	}
 
@@ -424,7 +479,7 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 				case <-ctx.Done():
 					return
 				case <-tick.C:
-					if !qdc507TestIdle(ctx) {
+					if !QDC507Idle(ctx) {
 						failures <- errors.New("audio self-test interrupted: device busy")
 						return
 					}
@@ -558,7 +613,7 @@ func qdc507ADBPresent() error {
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		line = strings.TrimSpace(line)
-		if !strings.Contains(line, "usb:1-1.2") {
+		if !strings.Contains(line, audioEnv("AIRSIM_ADB_SERIAL", "usb:1-1.2")) {
 			continue
 		}
 		if strings.Contains(line, "offline") || strings.Contains(line, "unauthorized") {
@@ -566,7 +621,7 @@ func qdc507ADBPresent() error {
 		}
 		return nil
 	}
-	return errors.New("adb transport for 1-1.2 not found")
+	return errors.New("module adb transport not found")
 }
 
 // TakeQDC507Prewarm serializes with a launcher holding warmMu. Once

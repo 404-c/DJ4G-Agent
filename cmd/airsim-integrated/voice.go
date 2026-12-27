@@ -1186,7 +1186,11 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	// 纯 UAC 模式跳过模组 adb/路由，直接由 ALSA 承接。
 	guardPOST(guardPrewarm + "/prewarm/stop")
 	if !audio.UACOnly() {
-		guardRebuildFast()
+		if _, ready := guardPrepareRoute(); !ready {
+			rememberOperation(in.OperationID, "", true)
+			vWriteJSON(w, 503, map[string]any{"error": "模块语音通道未就绪，未拨号", "operation_id": in.OperationID})
+			return
+		}
 	}
 	guardPOST(guardPrewarm + "/prewarm")
 	if !s.readyForDial() || r.Context().Err() != nil {
