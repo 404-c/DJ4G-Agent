@@ -28,9 +28,11 @@ var smsRescan = make(chan string, 1)
 // kickSMSRescan 在 delay 之后请求一次兜底扫描（非阻塞、可重复调用）。
 // 用于通话结束等「串口刚从语音手里拿回来」的时刻。
 func kickSMSRescan(delay time.Duration, reason string) {
+	// 绑定发起请求时的队列，避免延时任务误投到后来替换的队列。
+	queue := smsRescan
 	time.AfterFunc(delay, func() {
 		select {
-		case smsRescan <- reason:
+		case queue <- reason:
 		default: // 已有待处理的请求，合并掉
 		}
 	})

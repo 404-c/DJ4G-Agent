@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"airsim.local/dj4g/internal/cloudagent"
@@ -63,6 +64,23 @@ func TestPhoneSMSCompleteAndStablePages(t *testing.T) {
 		t.Fatal("false setting not reflected")
 	}
 }
+
+func TestDelayedRescanStaysOnScheduledQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		original := smsRescan
+		defer func() { smsRescan = original }()
+		pending := make(chan string, 1)
+		smsRescan = pending
+		kickSMSRescan(time.Second, "call ended")
+		smsRescan = make(chan string, 1)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if len(pending) != 1 || <-pending != "call ended" || len(smsRescan) != 0 {
+			t.Fatal("delayed rescan escaped its original queue")
+		}
+	})
+}
+
 func TestManualRescanQueuesOnceWhileBusy(t *testing.T) {
 	old := smsRescan
 	smsRescan = make(chan string, 1)

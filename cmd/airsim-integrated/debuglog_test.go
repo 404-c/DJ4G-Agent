@@ -95,8 +95,14 @@ func TestDebugLogTruncatesPayloadAndFields(t *testing.T) {
 
 func TestDebugAddThrottled(t *testing.T) {
 	resetAgentDebug()
+	key := t.Name()
+	t.Cleanup(func() {
+		debugThrottle.mu.Lock()
+		delete(debugThrottle.last, key)
+		debugThrottle.mu.Unlock()
+	})
 	for i := 0; i < 5; i++ {
-		debugAddThrottled("same", time.Minute, "at", "error", "timeout", "", nil)
+		debugAddThrottled(key, time.Minute, "at", "error", "timeout", "", nil)
 	}
 	events, _, _ := agentDebug.snapshot(0, 10)
 	if len(events) != 1 {
