@@ -35,7 +35,7 @@
 | opkg，架构为 aarch64_cortex-a53 | [IPK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r57/dj4g-agent_0.1.2-r57_aarch64_cortex-a53.ipk)，首次安装见下方 |
 | 已预装 DJ4G-Agent 和模块语音文件的 BE10000 C1 | [APK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r57/dj4g-agent-0.1.2-r57.apk)，仅用于升级，见 [C1 说明](docs/dj4g-agent/INSTALL.md#c1) |
 
-### 首次安装 IPK
+### 安装 IPK
 
 以下命令仅适用于 **opkg 首次安装 r57**。先在路由器上运行 `opkg print-architecture`，确认架构匹配、[依赖](docs/dj4g-agent/INSTALL.md#0-安装前检查)可用且模组空闲。安装会重启服务。已安装旧版或正在用随行号时，请先看[升级、回退与双模式说明](docs/dj4g-agent/INSTALL.md)。
 

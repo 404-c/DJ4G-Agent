@@ -22,6 +22,21 @@ test('public IPK, release links and source examples use PUBLISHED_VERSION', () =
   assert.ok(build.includes('dist/' + pkg));
 });
 
+test('C1 upgrade instructions point to the matching APK and its verification files', () => {
+  const download = base + 'download/v' + version + '/';
+  const apk = 'dj4g-agent-' + version + '.apk';
+  for (const doc of [readme, install]) {
+    assert.ok(doc.includes(download + apk));
+    assert.ok(doc.includes('#c1)'));
+  }
+  assert.ok(install.includes('<a id="c1">'));
+  for (const name of ['dj4g-agent-apk.pem', 'SHA256SUMS', 'SHA256SUMS.sig']) {
+    assert.ok(install.includes(download + name + ')'), name);
+  }
+  assert.ok(install.includes('../../README.md#安装-ipk)'));
+  assert.match(readme, /^###? 安装 IPK$/m);
+});
+
 test('online and offline install examples agree and fail closed before opkg', () => {
   const digests = [];
   for (const doc of [readme, install]) {
