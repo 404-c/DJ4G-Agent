@@ -7,6 +7,7 @@
           "pair_clients",
           "kernel_status",
           "status",
+          "selfcheck",
           "settings_get",
           "diagnostics",
           "updates_status",

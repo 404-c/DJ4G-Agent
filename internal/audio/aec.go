@@ -111,11 +111,26 @@ func newEchoCanceller(taps int) *echoCanceller {
 }
 
 // process 原地消除 frame（上行）中的回声，ref 为对应的下行参考帧。
-func (a *echoCanceller) process(frame, ref []byte) {
+// Returns true if a candidate residual was rejected. Never feed an
+// unstable estimate to the gain stage. The dry PCM stays in this call.
+func (a *echoCanceller) process(frame, ref []byte) bool {
 	n := len(frame) / 2
 	if len(ref) < len(frame) {
 		n = len(ref) / 2
 	}
+	if n == 0 || n > FrameBytes/2 {
+		return false
+	}
+	var candidate [FrameBytes]byte
+	var micEnergy, outEnergy float64
+	var micPeak, outPeak float32
+	for i := 0; i < n; i++ {
+		x := float64(int16(binary.LittleEndian.Uint16(frame[2*i:])))
+		micEnergy += x * x
+	}
+	// Long quiet references can make the normalized update enormous.
+	// Freeze learning below -48 dBFS or with dominant near-end speech.
+	powerFloor := max(float32(128*128), float32(micEnergy/float64(n))*.25) * float32(a.taps)
 	const mu = 0.12     // 步长
 	const leak = 0.9999 // 权重泄漏，抑制发散
 	for i := 0; i < n; i++ {
@@ -134,7 +149,7 @@ func (a *echoCanceller) process(frame, ref []byte) {
 		e := mic - y
 
 		// 参考能量足够才更新，避免静音段把权重带偏。
-		if xn > 1e3 {
+		if xn > powerFloor {
 			g := mu * e / (xn + 1e3)
 			if g > 0.6 {
 				g = 0.6
@@ -147,19 +162,29 @@ func (a *echoCanceller) process(frame, ref []byte) {
 			a.updated.Add(1)
 		}
 
-		// 残差限幅，防止滤波发散时输出爆音。
-		if e > 32767 {
-			e = 32767
-		} else if e < -32768 {
-			e = -32768
+		micPeak = max(micPeak, mic, -mic)
+		outPeak = max(outPeak, e, -e)
+		outEnergy += float64(e) * float64(e)
+		if e > 32767 || e < -32768 {
+			continue
 		}
-		v := int16(e+0.5) // 四舍五入
+		v := int16(e + 0.5)
 		if e < 0 {
 			v = int16(e - 0.5)
 		}
-		binary.LittleEndian.PutUint16(frame[i*2:], uint16(v))
+		binary.LittleEndian.PutUint16(candidate[i*2:], uint16(v))
 	}
 	a.processed.Add(uint64(n))
+	// Compare whole frames, before integer saturation or user gain.
+	// Keep learning on modest residual overshoot, reset on divergence.
+	if outPeak > 32767 || outPeak > micPeak*1.25+16 || outEnergy > micEnergy*1.12 {
+		if outPeak > 32767 || outPeak > micPeak*3+512 {
+			clear(a.w)
+		}
+		return true
+	}
+	copy(frame[:2*n], candidate[:2*n])
+	return false
 }
 
 func (a *echoCanceller) stats() map[string]any {

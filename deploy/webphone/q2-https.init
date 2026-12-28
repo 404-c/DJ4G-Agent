@@ -1,0 +1,23 @@
+#!/bin/sh /etc/rc.common
+START=96
+STOP=05
+USE_PROCD=1
+D=/usr/lib/q2-local/services
+prepare() {
+ /usr/libexec/q2-app-mount || return 1
+ (cd "$D" && sha256sum -c /etc/q1-services/bin.sha256 >/dev/null) || return 1
+ mkdir -p /var/run/airsim-https || return 1
+ chmod 711 /var/run/airsim-https
+ OPENSSL_CONF=/etc/q1-services/openssl.cnf LD_LIBRARY_PATH="$D/lib" "$D/nginx" -p /etc/nginx/ -c /etc/nginx/airsim-https.conf -t -q || return 1
+}
+start_service() {
+ prepare || return 1
+ procd_open_instance
+ procd_set_param command "$D/nginx" -p /etc/nginx/ -c /etc/nginx/airsim-https.conf
+ procd_set_param env OPENSSL_CONF=/etc/q1-services/openssl.cnf LD_LIBRARY_PATH="$D/lib"
+ procd_set_param respawn 3600 5 5
+ procd_close_instance
+}
+reload_service() {
+ prepare && procd_send_signal airsim-https '*' HUP
+}

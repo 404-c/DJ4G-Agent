@@ -148,8 +148,36 @@ return baseclass.extend({
   }
   function note(text,kind){feedback.className='as-feedback as-feedback-'+kind;feedback.hidden=false;feedback.textContent=text;}
   function current(){return (s.calls&&Array.isArray(s.calls.calls)?s.calls.calls:[]).filter(function(c){return c&&c.state!=='ended';});}
+  // Authenticated greeting only. No audio, microphone or call operation.
+  var probe=null, lastProbe=0, webFailed=false;
+  function probeWeb() {
+   if(!nodes.webHealth || disposed || active || busy || probe)return;
+   if(!canTalk(s)){nodes.webHealth.textContent='当前入口不可用，请用已配置的 HTTPS 地址';return;}
+   if(Date.now()-lastProbe<(webFailed?15000:60000))return;
+   lastProbe=Date.now();
+   nodes.webHealth.textContent='检查语音连接…';
+   var socket, timer, done=false;
+   function finish(ok){
+    if(done)return;
+    done=true; clearTimeout(timer);probe=null;
+    if(socket)socket.close();
+    if(disposed || active)return;
+    webFailed=!ok;
+    nodes.webHealth.textContent=ok?'已验证语音连接':'连接失败，请检查 HTTPS 入口或重新登录';
+    paint();
+   }
+   try{
+    socket=new WebSocket('wss://'+window.location.host+L.url('airsim-webphone'),'airsim-pcm-v1');
+    probe=socket;
+    socket.onmessage=function(e){
+     try{finish(socket.protocol==='airsim-pcm-v1' && JSON.parse(e.data).state==='ready');}catch(_){finish(false);}
+    };
+    socket.onclose=socket.onerror=function(){finish(false);};
+    timer=setTimeout(function(){finish(false);},5000);
+   }catch(_){finish(false);}
+  }
   function ready(){return !stale&&Date.now()-fresh<9000&&s.running&&s.agent&&s.agent.reachable&&s.calls&&s.calls.available&&Array.isArray(s.calls.calls);}
-  function available(){return ready()&&s.audio_available===true&&canTalk(s)&&!(s.audio&&s.audio.active)&&!(s.gateway&&s.gateway.pcm_active);}
+  function available(){return ready()&&s.audio_available===true&&canTalk(s)&&!webFailed&&!(s.audio&&s.audio.active)&&!(s.gateway&&s.gateway.pcm_active);}
   function normalized(){return number.value.trim().replace(/[ ()-]/g,'');}
   function ringing(c){return c&&c.direction==='incoming'&&['incoming','waiting','ringing'].indexOf(c.state)>=0;}
   function target(){
@@ -243,7 +271,7 @@ return baseclass.extend({
   }
   function paint(){
    if(disposed)return;
-   var cs=current(),c=target(),incoming=ringing(c),can=!!available(),talk=canTalk(s);
+   var cs=current(),c=target(),incoming=ringing(c),can=!!available(),talk=canTalk(s)&&!webFailed;
    var legacy=!!controlOnly.checked;
    secure.hidden=true;
    controlOnly.disabled=!!(active||busy||uncertain||otherBusy);
@@ -277,13 +305,15 @@ return baseclass.extend({
    end.disabled=!!(otherBusy||busy||!ready()||!nodes.callSelect.value||active&&(!active.id||!c));
    if(!otherBusy)end.textContent=busy?'正在挂断…':'挂断';
    if(active){
-    nodes.callStatus.textContent=active.label+' · '+(active.muted?'麦克风已手动静音。':broken?'麦克风中断，请点恢复声音。':active.info);
+    var quiet=s.audio && Array.isArray(s.audio.diagnosis) && s.audio.diagnosis.indexOf('down_sustained')>=0;
+    nodes.callStatus.textContent=active.label+(quiet?' · 对端持续安静，请核对声音':'')+' · '+(active.muted?'麦克风已手动静音。':broken?'麦克风中断，请点恢复声音。':active.info);
    }else if(!talk){
     var origin=s.webphone_origin||'';
     if(/^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?$/.test(origin)&&origin!==window.location.origin){
      secure.href=origin+L.url('admin','services','airsim','overview')+'#as-overview-phone';secure.hidden=false;
      nodes.dialHelp.textContent='请通过已配置的 HTTPS 管理地址打开本页，登录后即可接听。';
-    }else nodes.dialHelp.textContent=origin?'请在支持麦克风和音频处理的新版 Safari 或 Chrome 中打开。':'网页语音服务未就绪。可展开通话方式选择仅控制模块。';
+    }else if(webFailed)nodes.dialHelp.textContent='网页电话连接失败，15 秒后自动重试。可展开通话方式使用客户端声音。';
+    else nodes.dialHelp.textContent=origin?'请在支持麦克风和音频处理的新版 Safari 或 Chrome 中打开。':'网页语音服务未就绪。可展开通话方式选择仅控制模块。';
    }else if(ready()&&!s.audio_available) nodes.dialHelp.textContent='模块音频尚未就绪，请检查设备状态。';
    else if(ready()&&!can)nodes.dialHelp.textContent='语音通道正在使用中，网页不会抢占手机音频。';
    else if(cs.length>1)nodes.dialHelp.textContent='多路通话请在客户端处理。挂断只针对选中的通话。';
@@ -294,6 +324,7 @@ return baseclass.extend({
    if(disposed)return;
    if(s!==next){s=next||{};fresh=Date.now();stale=false;}
    otherBusy=locked;
+   probeWeb();
    if(active&&!active.submitted&&active.requested&&incomingID()!==active.requested){
     var pending=active;
     active=null;closeMedia(pending);
@@ -471,7 +502,7 @@ return baseclass.extend({
   }
   function leave(){
    if(disposed)return;
-   disposed=true;closePopup();closeMedia(active);active=null;
+   disposed=true;if(probe)probe.close();closePopup();closeMedia(active);active=null;
    if(document.removeEventListener)document.removeEventListener('visibilitychange',visible);
    window.removeEventListener('pagehide',leave);
   }

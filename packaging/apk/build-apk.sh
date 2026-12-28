@@ -22,26 +22,39 @@ tar -xzf "$work/data.tar.gz" -C "$root"
 # leaving the modem scripts and their independently pinned hashes intact.
 (
  cd "$root/opt/qdc507-tools"
- sed -i 's/sleep [.]1$/sleep .1 2>\/dev\/null || sleep 1/' scripts/module-route.sh
- sed -i 's/sleep [.]2$/sleep .2 2>\/dev\/null || sleep 1/' bin/route.sh
+ sed -i 's/sleep [.]1$/usleep 100000 2>\/dev\/null || sleep .1 2>\/dev\/null || sleep 1/' scripts/module-route.sh
+ sed -i 's/sleep [.]2$/usleep 200000 2>\/dev\/null || sleep .2 2>\/dev\/null || sleep 1/' bin/route.sh
  for f in scripts/module-route.sh bin/route.sh;do
   h=$(sha256sum "$f" | cut -d' ' -f1)
   sed -i "\\|  $f\$|s/^[0-9a-f]*/$h/" SHA256SUMS
  done
  sha256sum -c SHA256SUMS >/dev/null
 )
-# Firmware owns the ARMv7 modem-side modules. Never install them as router modules.
-for f in mavo-pcm-bridge.armv7 qdc507_aprv3.ko qdc507_voice.ko; do
- rm "$root/opt/qdc507-tools/assets/$f"
-done
-for tool in aplay arecord; do ln -sfn "/usr/bin/$tool" "$root/opt/airsim/bin/$tool"; done
-mkdir -p "$root/usr/libexec/hideck"
-ln -s /usr/bin/adb "$root/usr/libexec/hideck/adb"
-cp "$root/usr/bin/DJ4G-Agent" "$root/usr/libexec/airsim-agent.bin"
-chmod 700 "$root/usr/libexec/airsim-agent.bin"
+deps="bash ca-bundle curl flock jq libc luci-base rpcd"
+case "${APK_PROFILE:-standard}" in
+ q2)
+  # The stock Q2 package owns its modem payload and ALSA executables.
+  # adb and the recovery mirror live outside its package ownership.
+  suffix=q2-
+  ;;
+ standard)
+  deps="adb alsa-lib alsa-utils $deps"
+  suffix=
+  # Firmware owns the ARMv7 modem-side modules. Never install them as router modules.
+  for f in mavo-pcm-bridge.armv7 qdc507_aprv3.ko qdc507_voice.ko; do
+   rm "$root/opt/qdc507-tools/assets/$f"
+  done
+  for tool in aplay arecord; do ln -sfn "/usr/bin/$tool" "$root/opt/airsim/bin/$tool"; done
+  mkdir -p "$root/usr/libexec/hideck"
+  ln -s /usr/bin/adb "$root/usr/libexec/hideck/adb"
+  cp "$root/usr/bin/DJ4G-Agent" "$root/usr/libexec/airsim-agent.bin"
+  chmod 700 "$root/usr/libexec/airsim-agent.bin"
+  ;;
+ *) echo "Unsupported APK profile" >&2;exit 1;;
+esac
 chown -Rh 0:0 "$root"
 "$apktool" mkpkg --info "name:dj4g-agent" --info "version:$version" \
  --info "arch:aarch64_cortex-a53" --info "description:DJ4G-Agent for pre-integrated BE10000" \
- --info "depends:adb alsa-lib alsa-utils bash ca-bundle curl flock jq libc luci-base rpcd" \
+ --info "depends:$deps" \
  --info "provides:dj4g-agent-any" --info "origin:feeds/base/devices/dj4g-agent" \
- --files "$root" --sign-key "$key" --output "$out/dj4g-agent-$version.apk"
+ --files "$root" --sign-key "$key" --output "$out/dj4g-agent-$suffix$version.apk"

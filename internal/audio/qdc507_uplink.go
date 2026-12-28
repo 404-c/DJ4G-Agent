@@ -14,9 +14,13 @@ func bufferedUplink() bool { return os.Getenv("AIRSIM_UPLINK_JITTER") == "1" }
 
 // 只保留当前或最近一次会话的计数，不保留音频。
 type uplinkStats struct {
-	maxQueueMS, spikes int64
-	lateBurst          int
-	stableSince        time.Time
+	matchedQuiet, voiceDrops, aecFallbacks int64
+	maxQueueMS, spikes, rounded            int64
+	lateBurst                              int
+	batchSize, grouped                     int
+	reserveUntil                           time.Time
+	reserved                               int64
+	stableSince                            time.Time
 	directions
 	mu                                                                        sync.Mutex
 	started, previous, previousCapture                                        time.Time
@@ -81,6 +85,20 @@ func (s *uplinkStats) received(now time.Time) {
 		// Grow on repeated late arrivals, before the queue actually empties.
 		// A single delayed TCP read cannot change the target.
 		if s.buffered {
+			// Some phones deliver five 20 ms frames in one callback.
+			// A higher target alone only affects startup and recovery.
+			if ms >= 30 {
+				s.reserveUntil = time.Time{}
+				if ms >= 70 && ms <= 180 && s.batchSize >= 4 && s.batchSize <= 6 {
+					s.grouped = min(3, s.grouped+1)
+					if s.grouped == 3 && s.depth <= 3 {
+						s.reserveUntil = now.Add(21 * time.Millisecond)
+					}
+				} else {
+					s.grouped = 0
+				}
+				s.batchSize = 0
+			}
 			if now.Sub(s.stableSince) > 2*time.Second {
 				s.lateBurst = 0
 			}
@@ -103,6 +121,11 @@ func (s *uplinkStats) received(now time.Time) {
 	if s.previous.IsZero() {
 		s.eventLocked(now, "first_uplink", 1)
 	}
+	s.batchSize++
+	if s.batchSize > 6 {
+		s.grouped = 0
+		s.reserveUntil = time.Time{}
+	}
 	s.previous = now
 }
 
@@ -111,14 +134,15 @@ func (s *uplinkStats) snapshot() map[string]any {
 	defer s.mu.Unlock()
 	out := s.directionsLocked(time.Now())
 	for key, value := range map[string]any{
+		"matched_quiet_frames": s.matchedQuiet, "nonquiet_drops": s.voiceDrops, "aec_fallback_frames": s.aecFallbacks,
 		"concealed_frames": s.concealed, "events": append([]timingEvent{}, s.events...), "device_clock_available": false,
 		"device_delay_available": false, "downlink_pacer": s.paced, "prewarmed": s.warmed,
 		"capture_frames": s.captured, "capture_gaps_80ms": s.captureGaps, "max_capture_gap_ms": s.maxCaptureGap,
-		"raw_downlink_samples": s.rawCapture.samples, "raw_downlink_peak": s.rawCapture.peak,
+		"rounded_downlink_samples": s.rounded, "raw_downlink_samples": s.rawCapture.samples, "raw_downlink_peak": s.rawCapture.peak,
 		"raw_downlink_full_scale_samples": s.rawCapture.fullScale,
 		"max_pipe_write_ms":               s.maxWriteMS, "slow_pipe_writes_40ms": s.slowWrites, "pipe_write_errors": s.writeErrors,
 		"buffered": s.buffered, "max_read_gap_ms": s.longestMS, "read_gaps_80ms": s.gaps,
-		"underflows": s.underflows, "dropped_frames": s.discarded, "fill_frames": s.padded, "written_frames": s.sent,
+		"reserve_frames": s.reserved, "grouped_input": s.grouped == 3, "underflows": s.underflows, "dropped_frames": s.discarded, "fill_frames": s.padded, "written_frames": s.sent,
 		"startup_fill_frames": s.startupFill, "playout_fill_frames": s.padded - s.startupFill,
 		"late_recovered_frames": s.recoveredLate, "underflows_after_quiet": s.quietUnderflows,
 		"last_underflow_ms": s.lastUnderflowMS,
@@ -131,18 +155,21 @@ func (s *uplinkStats) snapshot() map[string]any {
 // 每帧 20 ms。满队列优先释放静音，正常播放只在积压时跳过静音。
 // 连续断流只提高一次目标，10 秒平稳后下降，最多缓存 240 ms。
 type qdcPlayout struct {
-	stats      *uplinkStats
-	queue      [uplinkQueueFrames][]byte
-	playing    bool
-	stable     int
-	last       int16
-	overTarget int
-	recovering bool
-	missing    int
-	previous   []byte
-	ready      chan struct{}
-	readyOnce  sync.Once
-	waiter     chan struct{} // only while the playout worker is waiting on an empty queue
+	quietCredit int
+	creditUntil time.Time
+	stats       *uplinkStats
+	queue       [uplinkQueueFrames][]byte
+	playing     bool
+	stable      int
+	quietRun    int
+	last        int16
+	overTarget  int
+	recovering  bool
+	missing     int
+	previous    []byte
+	ready       chan struct{}
+	readyOnce   sync.Once
+	waiter      chan struct{} // only while the playout worker is waiting on an empty queue
 }
 
 func (q *qdcPlayout) discard(i int) {
@@ -162,10 +189,31 @@ func quietPCM(frame []byte) bool {
 	return true
 }
 
+func quietQueue(frames [][]byte) bool {
+	for _, f := range frames {
+		if !quietPCM(f) {
+			return false
+		}
+	}
+	return true
+}
+
 func (q *qdcPlayout) push(frame []byte) bool {
 	s := q.stats
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// When a long silent stall ends, replacement silence has already
+	// played. Match only a quiet prefix in the returning burst. Leave
+	// one callback queued and never skip across a voiced frame.
+	if q.quietCredit > 0 {
+		if !time.Now().Before(q.creditUntil) || (s.depth > 0 && !quietPCM(q.queue[0])) {
+			q.quietCredit = 0
+		} else if s.depth >= 5 {
+			q.discard(0)
+			q.quietCredit--
+			s.matchedQuiet++
+		}
+	}
 	full := s.depth == len(q.queue)
 	if full {
 		slot := 0
@@ -174,6 +222,9 @@ func (q *qdcPlayout) push(frame []byte) bool {
 				slot = i
 				break
 			}
+		}
+		if !quietPCM(q.queue[slot]) {
+			s.voiceDrops++
 		}
 		q.discard(slot)
 		s.discarded++
@@ -237,8 +288,19 @@ func (q *qdcPlayout) next() (frame []byte, fill, trimmed bool) {
 	s := q.stats
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Build at most 60 ms of protection during silence, one tick per
+	// confirmed burst. Never hold queued speech or extend a real gap.
+	if s.depth > 0 && !s.reserveUntil.IsZero() {
+		inTime := time.Now().Before(s.reserveUntil)
+		s.reserveUntil = time.Time{}
+		if inTime && q.playing && q.quietRun >= 50 && s.padded-s.startupFill-s.discarded < 3 && quietQueue(q.queue[:s.depth]) {
+			s.reserved++
+			return make([]byte, FrameBytes), true, false
+		}
+	}
 	if q.playing && s.depth == 0 {
 		q.playing = false
+		q.quietRun = 0
 		q.stable = 0
 		s.underflows++
 		q.overTarget = 0
@@ -271,6 +333,10 @@ func (q *qdcPlayout) next() (frame []byte, fill, trimmed bool) {
 	// during a pause or at stream startup, not in the middle of a word.
 	if !q.playing && s.depth < s.target && (!q.recovering || s.depth == 0 || quietPCM(q.queue[0])) {
 		q.missing++
+		if q.missing >= 4 && s.depth == 0 && q.recovering && quietPCM(q.previous) {
+			q.quietCredit = min(q.missing, 24)
+			q.creditUntil = time.Now().Add(60 * time.Millisecond)
+		}
 		frame = make([]byte, FrameBytes)
 		if voicedGap(frame, q.previous, q.missing) {
 			s.concealed++
@@ -292,18 +358,25 @@ func (q *qdcPlayout) next() (frame []byte, fill, trimmed bool) {
 	}
 	// Allow normal five-frame bursts. Drain sustained excess in speech
 	// slowly, with at most one splice per 200ms. Prefer dropping silence.
-	if s.depth > s.target+2 {
+	threshold := s.target + 2
+	if s.grouped == 3 {
+		threshold = max(threshold, 8)
+	}
+	if s.depth > threshold {
 		q.overTarget++
 	} else {
 		q.overTarget = 0
 	}
-	if s.depth > s.target+2 && ((q.overTarget >= 3 && quietPCM(q.queue[0])) || q.overTarget >= 10) {
+	if s.depth > threshold && ((q.overTarget >= 3 && quietPCM(q.queue[0])) || q.overTarget >= 10) {
 		slot := 0
 		for j := 0; j < s.depth; j++ {
 			if quietPCM(q.queue[j]) {
 				slot = j
 				break
 			}
+		}
+		if !quietPCM(q.queue[slot]) {
+			s.voiceDrops++
 		}
 		q.discard(slot)
 		if slot == 0 {
@@ -319,6 +392,13 @@ func (q *qdcPlayout) next() (frame []byte, fill, trimmed bool) {
 	if q.recovering {
 		smoothJoin(frame, q.last)
 		q.recovering = false
+	}
+	// One second of sustained near-silence. Short pauses in speech
+	// and brief runs of very quiet samples must not change latency.
+	if quietPCM(frame) {
+		q.quietRun = min(50, q.quietRun+1)
+	} else {
+		q.quietRun = 0
 	}
 	q.previous = frame
 	q.last = int16(binary.LittleEndian.Uint16(frame[FrameBytes-2:]))

@@ -1,33 +1,34 @@
 # 安装与配置（OpenWrt + 大疆 4G 模块）
 
-[r58 变更与验证范围](R58.md) · [从旧版升级或回退](#6-升级与回退) · [离线构建](BUILD.md)
+[r61 变更与验证范围](R61.md) · [从旧版升级或回退](#6-升级与回退) · [离线构建](BUILD.md)
 
 <a id="c1"></a>
 ## BE10000 C1 / C3 预装版升级
 
-适用于使用 apk-tools v3、已预装 DJ4G-Agent、ADB、ALSA 和模块语音文件的 C1 或 C3 系统。该 [APK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r58/dj4g-agent-0.1.2-r58.apk) 是 OpenWrt 路由器升级包。请勿把它用于 Android 手机、MU300 或其他未适配的固件。
+适用于使用 apk-tools v3、已预装 DJ4G-Agent、ADB、ALSA 和模块语音文件的 C1 或 C3 系统。该 [APK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r61/dj4g-agent-0.1.2-r61.apk) 是 OpenWrt 路由器升级包。请勿把它用于 Android 手机、MU300 或其他未适配的固件。
 
 1. 在 AirSIM 模式下，保留当前固件的原版 APK、配置、配对和数据盘挂载设置。确认没有通话、音频、短信提交或其他维护任务。更新会短暂中断电话服务。
-2. 已使用 r57 或 r58 本地构建的设备，打开 **服务 → AirSIM → 维护与更新 → 检查更新**。确认标有 APK，选择 r58 的 GitHub 发布构建。设备会核验签名清单、临时公钥、APK 签名、版本、架构及依赖。更新不会把临时公钥写进系统信任目录。
-3. r56 的内置更新器只支持 opkg。首次迁移请通过固件维护流程装入支持 APK 的版本。请勿强制安装 IPK 或关闭验签。维护者应先用[内置 Ed25519 公钥](../../internal/gatewayd/signing.go)验证 [清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r58/SHA256SUMS) 和 [签名](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r58/SHA256SUMS.sig)，核对 APK 及[本次 APK 公钥](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r58/dj4g-agent-apk.pem)的摘要，再用独立密钥目录验签并模拟升级。
+2. 已使用支持 APK 更新的 r57 及后续版本的 C1 / C3 设备，打开 **服务 → AirSIM → 维护与更新 → 检查更新**。确认标有 APK，选择 r61 的 GitHub 发布构建。设备会核验签名清单、临时公钥、APK 签名、版本、架构及依赖。更新不会把临时公钥写进系统信任目录。
+3. r56 的内置更新器只支持 opkg。首次迁移请通过固件维护流程装入支持 APK 的版本。请勿强制安装 IPK 或关闭验签。维护者应先用[内置 Ed25519 公钥](../../internal/gatewayd/signing.go)验证 [清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r61/SHA256SUMS) 和 [签名](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r61/SHA256SUMS.sig)，核对 APK 及[本次 APK 公钥](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r61/dj4g-agent-apk.pem)的摘要，再用独立密钥目录验签并模拟升级。
 4. 刷新页面，确认来源为 GitHub 发布构建，核对 SIM 注册、录音容量、配对和通话音量。回退须使用原固件可信的匹配 APK 和挂载配置。请保留现有数据。下文 opkg 操作仅限 IPK 系统。
 
-C3 的启动和存储检查由固件提供。请保留现有启动脚本和挂载配置，不要用 C1 的脚本覆盖。r58 的 C3 验证使用本地网关程序，详见[验证范围](R58.md#验证范围)。
+C3 的启动和存储检查由固件提供。请保留现有启动脚本和挂载配置，不要用 C1 的脚本覆盖。C3 的历史验证见 [r58](R58.md#验证范围)。
+
+<a id="q2"></a>
+## BE10000 Q2 预装版升级
+
+Q2 使用 [Q2 专用 APK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r61/dj4g-agent-q2-0.1.2-r61.apk)。检查固件型号和 `/usr/libexec/q2-record-target` 标记。Q2 包带有模块端文件和音频工具，不能与 C1 / C3 包互换。首次迁移请走固件维护流程，旧版更新器可能会选错包。先检查数据盘挂载、可用空间、系统 ADB 和 ALSA，备份配置与原包，确认空闲。
+
+支持 Q2 的更新器可在「维护与更新」选择对应的 GitHub 构建。升级前会核验用于回退的安装包，缺失时中止。使用本地构建的设备需提前准备[本地回退材料](R59.md)。安装失败时更新器会尝试恢复原包，完成后请核对版本、服务、蜂窝注册、配对、音量与录音目录。网页电话依赖已有的 HTTPS 站点及登录验证，见 [Q2 配置示例](R59.md#q2-固件的独立-https-入口)。
 
 <a id="sha256"></a>
-## r58 发布文件校验
+## r61 发布文件校验
 
-以下摘要已与同一版本的[签名清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r58/SHA256SUMS)核对。请按固件选择一种安装包，APK 用户还需要同版公钥。
-
-```text
-37fbab64aff6ef6d83dd87efb5af9034cf6e51c66cc299efb12e3a4b807bd230  dj4g-agent_0.1.2-r58_aarch64_cortex-a53.ipk
-42ab462751ed033f1c7496bec65c91718504911777f86e29b23593b197a8ea49  dj4g-agent-0.1.2-r58.apk
-0e7d18c3f6a70f797360f7bdb1ba4f7e9336fb9d5a3eab4accc21406efc9fe7e  dj4g-agent-apk.pem
-```
+请核对 [SHA256SUMS](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r61/SHA256SUMS) 中对应安装包与 APK 公钥的摘要。清单签名与公钥验证方式见 [APK 升级条件](#c1)。
 
 ## IPK 安装范围
 
-以下步骤适用于 [DJ4G-Agent v0.1.2-r58](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r58) 的 IPK。参考设备为 Xiaomi BE10000（ipq95xx、iStoreOS/QWRT 25.12.2、Linux 5.4.213、aarch64）和大疆一代 QDC507。其他设备请先阅读[硬件适配指南](../../HARDWARE_ADAPTATION.md)。
+以下步骤适用于 [DJ4G-Agent v0.1.2-r61](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r61) 的 IPK。参考设备为 Xiaomi BE10000（ipq95xx、iStoreOS/QWRT 25.12.2、Linux 5.4.213、aarch64）和大疆一代 QDC507。其他设备请先阅读[硬件适配指南](../../HARDWARE_ADAPTATION.md)。
 
 > 安装会重启 rpcd 和电话服务。请先结束通话和短信任务，备份现有配置与可回退的软件包。拨号、发送短信和录音前请取得相应授权。
 
@@ -53,21 +54,22 @@ df -h /tmp /overlay
 
 ### 方式 A　安装发布包（推荐）
 
-从[本仓库的 r58 发布页](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r58)获取 `dj4g-agent_0.1.2-r58_aarch64_cortex-a53.ipk`、`SHA256SUMS` 和 `SHA256SUMS.sig`。路由器能访问 GitHub 时，可直接使用[首页的下载、校验和安装命令](../../README.md#安装-ipk)。
+从[本仓库的 r61 发布页](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r61)获取 `dj4g-agent_0.1.2-r61_aarch64_cortex-a53.ipk`、`SHA256SUMS` 和 `SHA256SUMS.sig`。路由器能访问 GitHub 时，可直接使用[首页的下载、校验和安装命令](../../README.md#安装-ipk)。
 
-路由器无法访问 GitHub 时，可在电脑下载，并通过可信的管理连接将 IPK 上传至路由器的 `/tmp`。在路由器上执行下列命令，校验失败即停止。
+路由器无法访问 GitHub 时，可在电脑下载，并通过可信的管理连接将 IPK 和同版 `SHA256SUMS` 上传至路由器的 `/tmp`。在路由器上执行下列命令，校验失败即停止。
 
 ```sh
 (
   set -e
   cd /tmp
-  pkg=dj4g-agent_0.1.2-r58_aarch64_cortex-a53.ipk
-  echo "37fbab64aff6ef6d83dd87efb5af9034cf6e51c66cc299efb12e3a4b807bd230  $pkg" | sha256sum -c -
+  pkg=dj4g-agent_0.1.2-r61_aarch64_cortex-a53.ipk
+  actual=$(sha256sum "$pkg")
+  grep -Fqx "$actual" SHA256SUMS
   opkg install "/tmp/$pkg"
 )
 ```
 
-上述 SHA-256 来自 [r58 的校验清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r58/SHA256SUMS)。手动安装仅比对文件摘要。使用 LuCI 内置更新时，程序还会用[内置公钥](../../internal/gatewayd/signing.go)验证校验清单的签名。离线安装前请确保路由器已具备所有运行依赖。
+上述命令读取 [r61 的校验清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r61/SHA256SUMS)。手动安装仅比对文件摘要。使用 LuCI 内置更新时，程序还会用[内置公钥](../../internal/gatewayd/signing.go)验证校验清单的签名。离线安装前请确保路由器已具备所有运行依赖。
 
 安装后刷新 LuCI，打开 **服务 → AirSIM → 设备概览**。确认已选择 AirSIM 模式，再在路由器上检查以下项目。
 
@@ -152,7 +154,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7581/status
 
 1. **先备份**。保存当前版本的安装包、校验清单和签名。另行加密备份 `/etc/airsim/`、`/opt/airsim/data/`、`/root/dj4g/sms.json` 和存在时的 `/root/dj4g/sms.json.pending`、实际使用的证书和私钥、存在时的 `/etc/config/airsim`。如需保留录音，另存 `/opt/airsim/recordings/`。这些目录可能含配对凭据和个人信息。
 2. **核对来源**。LuCI 的 **维护与更新** 从 [DJ4G-Agent Releases](https://github.com/404-c/DJ4G-Agent/releases) 检查更新。旧 MU300 仓库不可访问时，无需换到第三方更新源。若设备版本比公开版新，请先核对本地改动，避免覆盖。
-3. **空闲时升级**。确认运行模式为 AirSIM。已运行 r49 至 r58 时可通过本机 `GET http://127.0.0.1:8575/maintenance/idle` 复查，仅 HTTP 204 表示本次确认空闲。使用 LuCI 更新或安装已核验的同架构 IPK。包管理器将 `agent.env` 作为配置文件处理，升级后仍需核对本地修改和新默认值。
+3. **空闲时升级**。确认运行模式为 AirSIM。已运行 r49 至 r61 时可通过本机 `GET http://127.0.0.1:8575/maintenance/idle` 复查，仅 HTTP 204 表示本次确认空闲。使用 LuCI 更新或安装已核验的同架构 IPK。包管理器将 `agent.env` 作为配置文件处理，升级后仍需核对本地修改和新默认值。
 4. **验证或回退**。复查包版本、模式、服务、配对和双向声音。若需回退，先保存故障现场与新数据，再在维护窗口内用匹配的旧包和备份恢复。不要只替换 `/usr/bin/DJ4G-Agent`，完整性守护可能将它恢复为包内版本。回退至 [r49](R49.md) 前先等分段短信收齐。r49 不处理 r50 的待收分段文件，请保留最新配对、配置和短信库。
 
 ## 7. 卸载

@@ -173,7 +173,8 @@ function qualityText(q) {
 	if(!q.down||q.down_quiet_ms>=4000)hints.push('检查下行或对端静音');
 	if(q.up_rails||q.sent_rails)hints.push('传输信号触顶');
 	if(q.raw_rails)hints.push('模块输入触顶');
-	if(q.up_gaps||q.down_gaps||q.drops||q.fills>=5)hints.push('出现间断或丢帧');
+	if(q.drops||q.fills>=5)hints.push('有丢帧或补帧');
+	else if(q.down_gaps||q.gap_ms>=250)hints.push('音频帧间隔较长');
 	return hints.join(' · ');
 }
 function qualityPanel(q) {
@@ -182,10 +183,11 @@ function qualityPanel(q) {
 		E('summary',{},text||'通话质量报告'),
 		E('div',{'class':'as-caption'},[
 			E('div',{},'音频连接 '+q.segments+' 段 · 本机最高排队估算 '+q.queue_ms+' ms · 最长帧间隔 '+q.gap_ms+' ms'),
-			E('div',{},'上行 / 下行间断 '+q.up_gaps+' / '+q.down_gaps+' 次 · 丢帧 '+q.drops+' · 补帧 '+q.fills),
+			E('div',{},'上行 / 下行长间隔 '+q.up_gaps+' / '+q.down_gaps+' 次 · 丢帧 '+q.drops+' · 补帧 '+q.fills+(q.reserve?' · 静音预留 '+q.reserve+' 帧':'')),
+			(q.matched_quiet||q.nonquiet_drops||q.aec_fallbacks)?E('div',{},'上行 · 已补过的迟到静音 '+(q.matched_quiet||0)+' 帧 · 非静音丢帧 '+(q.nonquiet_drops||0)+' 帧 · 回声保护 '+(q.aec_fallbacks||0)+' 帧'):'',
 			E('div',{},'最长近静音 · 上行 '+q.up_quiet_ms+' ms · 下行 '+q.down_quiet_ms+' ms · 写入异常 '+q.write_errors+' 次'),
-			E('div',{},'满幅采样 · 模块输入 '+q.raw_rails+' · 发往客户端 '+q.sent_rails+' · 上行 '+q.up_rails+' · 已平滑尖峰 '+q.spikes),
-			E('div',{},'间断按至少 80 ms 统计。排队估算只含网关缓冲，无法测量对端播放延迟。')
+			E('div',{},'满幅采样 · 模块输入 '+q.raw_rails+' · 发往客户端 '+q.sent_rails+' · 上行 '+q.up_rails+' · 已平滑尖峰 '+q.spikes+(q.rounded?' · 已修整削波采样 '+q.rounded:'')),
+			E('div',{},'长间隔按至少 80 ms 统计。手机可能成组发送音频，间隔长不一定会卡顿。排队时间只含网关缓冲。')
 		])
 	]);
 }

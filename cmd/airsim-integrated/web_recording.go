@@ -6,6 +6,7 @@ import (
 	"os"
 	"sync"
 	"syscall"
+	"time"
 
 	"airsim.local/dj4g/internal/audio"
 )
@@ -21,6 +22,7 @@ type webRecording struct {
 }
 
 type webSample struct {
+	at     time.Time
 	uplink bool
 	size   int
 	data   [audio.FrameBytes]byte
@@ -58,8 +60,10 @@ func (w *webRecording) enqueue(id string, uplink bool, data []byte) {
 		w.done = make(chan error, 1)
 		go saveWebFrames(w.active.up, w.active.down, w.frames, w.done)
 	}
+	at := time.Now()
 	for len(data) > 0 {
 		var f webSample
+		f.at = at
 		f.uplink = uplink
 		f.size = copy(f.data[:], data)
 		data = data[f.size:]
@@ -77,27 +81,56 @@ func saveWebFrames(up, down io.Writer, frames <-chan webSample, done chan<- erro
 	var err error
 	file, _ := up.(*os.File)
 	var written, nextCheck int64
-	for f := range frames {
-		// Check on the disk worker, including room for exporting both tracks.
-		if err == nil && file != nil && written >= nextCheck {
+	write := func(dst io.Writer, buf []byte) {
+		if err != nil {
+			return
+		}
+		if file != nil && written >= nextCheck {
 			if free := recordFree(file.Name()); free >= 0 && free < reserveBytes+written*3+(1<<20) {
 				err = syscall.ENOSPC
+				return
 			}
 			nextCheck = written + (128 << 10)
 		}
+		var n int
+		n, err = dst.Write(buf)
+		written += int64(n)
+		if err == nil && n != len(buf) {
+			err = io.ErrShortWrite
+		}
+	}
+	// Early media often starts seconds before the microphone. Measure that
+	// lead in actual recorded bytes, not call duration or disk write times.
+	// Require elapsed time too, so a single burst cannot skew both tracks.
+	var first time.Time
+	var bytes [2]int64
+	var silence [4096]byte
+	for f := range frames {
 		if err != nil {
 			continue
 		}
-		dst := down
+		if first.IsZero() {
+			first = f.at
+		}
+		i, dst := 0, down
 		if f.uplink {
-			dst = up
+			i, dst = 1, up
 		}
-		var n int
-		n, err = dst.Write(f.data[:f.size])
-		written += int64(n)
-		if err == nil && n != f.size {
-			err = io.ErrShortWrite
+		if bytes[i] == 0 && f.at.Sub(first) >= 200*time.Millisecond && bytes[1-i] >= 10*audio.FrameBytes {
+			// Only on first data. No synthetic sidecar for a missing leg,
+			// no re-padding on reconnect or on fragmented TCP writes.
+			// The first duplex downlink may already be in the queue.
+			// Cap by monotonic elapsed time, rounded to the nearest frame.
+			ticks := (f.at.Sub(first) + 10*time.Millisecond) / (20 * time.Millisecond)
+			lead := min(bytes[1-i]&^1, int64(ticks)*audio.FrameBytes)
+			for bytes[i] < lead && err == nil {
+				n := min(lead-bytes[i], int64(len(silence)))
+				write(dst, silence[:n])
+				bytes[i] += n
+			}
 		}
+		write(dst, f.data[:f.size])
+		bytes[i] += int64(f.size)
 	}
 	done <- err
 }

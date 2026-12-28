@@ -263,7 +263,15 @@ type prewarmEarlyStream struct {
 func (s *prewarmEarlyStream) Read(p []byte) (int, error) {
 	n, err := s.ReadCloser.Read(p)
 	if n > 0 && s.bridge != nil {
-		applyDownlinkAttenuation(p[:n], s.gain)
+		for offset := 0; offset < n; offset += FrameBytes {
+			f := p[offset:min(n, offset+FrameBytes)]
+			rails := pcmLevel(f).fullScale
+			if rails > 0 {
+				repairRailImpulses(f)
+			}
+			limited, _ := calibrateQDC(f, s.gain, rails)
+			s.bridge.DownlinkLimited.Add(limited)
+		}
 		if s.userGain != nil {
 			s.bridge.DownlinkLimited.Add(s.userGain.apply(p[:n]))
 		}

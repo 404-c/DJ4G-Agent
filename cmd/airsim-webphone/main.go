@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"os/user"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -137,6 +139,34 @@ func loadOrigins(filename string) (map[string]string, error) {
 	return origins, nil
 }
 
+// Apply permissions on every respawn, before accepting any connections.
+func socketPermissions(path, group string) error {
+	if group == "" {
+		return os.Chmod(path, 0600)
+	}
+	if group != "www-data" {
+		return errors.New("invalid proxy group")
+	}
+	g, err := user.LookupGroup(group)
+	if err != nil {
+		return err
+	}
+	gid, err := strconv.Atoi(g.Gid)
+	if err != nil || gid <= 0 {
+		return errors.New("invalid proxy gid")
+	}
+	dir := filepath.Dir(path)
+	if err = os.Chown(dir, -1, gid); err != nil {
+		return err
+	}
+	if err = os.Chmod(dir, 0710); err != nil {
+		return err
+	}
+	if err = os.Chown(path, -1, gid); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0660)
+}
 func run() error {
 	origins, err := loadOrigins(originFile)
 	if err != nil {
@@ -159,7 +189,7 @@ func run() error {
 		return err
 	}
 	defer ln.Close()
-	if err = os.Chmod(socketPath, 0600); err != nil {
+	if err = socketPermissions(socketPath, os.Getenv("AIRSIM_PROXY_GROUP")); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)

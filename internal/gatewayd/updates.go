@@ -290,6 +290,12 @@ func validateUpdatePlatform(ctx context.Context, run func(context.Context, strin
 			return errors.New("不匹配的 APK 架构")
 		}
 		tools = []string{"apk", "sha256sum"}
+		if q2Layout() {
+			tools = append(tools, "adb", "arecord", "aplay")
+			if _, e := os.Stat("/usr/lib/libasound.so.2"); e != nil {
+				return errors.New("Q2 缺少 ALSA 运行库")
+			}
+		}
 	}
 	for _, tool := range tools {
 		if _, e := lookup(tool); e != nil {
@@ -631,6 +637,7 @@ func installUpdate(data, tag string) error {
 			if e = checkAPK(ctx, runUpdateCommand, pkg, tag); e != nil {
 				return e
 			}
+			return runAPKTransaction(ctx, data, pkg, tag, set)
 		}
 		// 集成版服务与更新接口同进程：先停服务释放运行期共享锁，再拿独占锁安装。
 		// 工作进程已 Setsid，停服务不会终止它。
@@ -648,11 +655,6 @@ func installUpdate(data, tag string) error {
 			return e
 		}
 		applyErr := applyUpdatePackage(ctx, runUpdateCommand, func() error { return updatePreflight(ctx) }, set, pkg, tag)
-		if applyErr == nil && usesAPK() {
-			if _, err := runUpdateCommand(ctx, "/etc/init.d/airsim-webphone", "restart"); err != nil {
-				applyErr = errors.New("网页语音服务重启失败")
-			}
-		}
 		guard.Close()
 		// 安装失败也必须把电话服务拉回来；若新版本装完起不来，则回滚到升级前的
 		// 二进制（备份在 <data>/DJ4G-Agent.prev）。
@@ -792,6 +794,13 @@ func restorePreviousBinary(data, prev string, ctx context.Context) error {
 
 // waitServiceVersion 等待管理接口报告目标版本，用于安装后的健康检查。
 func waitServiceVersion(ctx context.Context, want string, timeout time.Duration) error {
+	source := ""
+	if want == version && buildSource == "local" {
+		source = "github"
+	}
+	return waitServiceBuild(ctx, want, source, timeout)
+}
+func waitServiceBuild(ctx context.Context, want, source string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	var last string
 	for time.Now().Before(deadline) {
@@ -807,7 +816,7 @@ func waitServiceVersion(ctx context.Context, want string, timeout time.Duration)
 				resp.Body.Close()
 				if json.Unmarshal(b, &s) == nil && s.Version != "" {
 					last = s.Version
-					if s.Version == want && (want != version || buildSource != "local" || s.Source == "github") {
+					if s.Version == want && (source == "" || s.Source == source) {
 						return nil
 					}
 				}

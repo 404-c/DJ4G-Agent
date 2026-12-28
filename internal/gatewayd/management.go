@@ -255,7 +255,17 @@ const updatePackageName = "dj4g-agent"
 const updatePackageArch = "aarch64_cortex-a53"
 
 func releaseAssetName(tag string) string { return assetFor(tag, usesAPK()) }
+func q2Layout() bool {
+	_, err := os.Stat("/usr/libexec/q2-record-target")
+	return err == nil
+}
 func assetFor(tag string, apk bool) string {
+	return packageForLayout(tag, apk, apk && q2Layout())
+}
+func packageForLayout(tag string, apk, q2 bool) string {
+	if apk && q2 {
+		return updatePackageName + "-q2-" + strings.TrimPrefix(tag, "v") + ".apk"
+	}
 	if apk {
 		return updatePackageName + "-" + strings.TrimPrefix(tag, "v") + ".apk"
 	}

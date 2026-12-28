@@ -506,9 +506,10 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 			lastUplinkAt.Store(now)
 			lastAudioAt.Store(now)
 			input := pcmLevel(frame)
+			aecFallback := false
 			if aec != nil && refs != nil {
 				if ref := refs.at(aecAt); ref != nil {
-					aec.process(frame, ref)
+					aecFallback = aec.process(frame, ref)
 				}
 			}
 			playback := frame
@@ -516,6 +517,9 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 			b.UplinkLimited.Add(limited)
 			stats.mu.Lock()
 			stats.input.add(receivedAt, input)
+			if aecFallback {
+				stats.aecFallbacks++
+			}
 			stats.upLimited += limited
 			stats.mu.Unlock()
 			if webID != "" {
@@ -550,12 +554,12 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 			if level.fullScale > 0 {
 				repaired = repairRailImpulses(frame)
 			}
-			nearRail := softenDownlinkPeaks(frame)
-			applyDownlinkAttenuation(frame, downGain)
+			nearRail, rounded := calibrateQDC(frame, downGain, level.fullScale)
 			limited := nearRail + downUserGain.apply(frame) + limitDownlink(frame)
 			b.DownlinkLimited.Add(limited)
 			stats.mu.Lock()
 			stats.spikes += repaired
+			stats.rounded += rounded
 			stats.downLimited += limited
 			stats.mu.Unlock()
 			now := time.Now()

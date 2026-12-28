@@ -270,3 +270,30 @@ test('refresh detects a SIM swap even if both cards have the same visible suffix
  assert.equal(t.number.value,'');
  assert.equal(t.sends().length,0);
 });
+
+test('reply drafts are isolated from new messages and other peers',async()=>{
+ const t=await setup(null,{current_line:'alpha',msgs:[{peer:'10001',id:'000001',line:'alpha',dir:'mt'},{peer:'10002',id:'000002',line:'alpha',dir:'mt'}]});
+ const reply=t.elements.filter(x=>x.tag==='button'&&x.textContent==='回复');
+ t.compose('10003','new draft');
+ reply[0].attrs.click();assert.equal(t.body.value,'');t.body.value='reply one';
+ reply[1].attrs.click();assert.equal(t.body.value,'');t.body.value='reply two';
+ reply[0].attrs.click();assert.equal(t.body.value,'reply one');assert.equal(t.number.value,'10001');
+ t.button('返回新短信').attrs.click();assert.equal(t.body.value,'new draft');assert.equal(t.number.value,'10003');
+ reply[1].attrs.click();assert.equal(t.body.value,'reply two');assert.equal(t.sends().length,0);
+});
+
+test('same number on two SIMs never shares a reply, including a swap at confirmation',async()=>{
+ const list=boundList(),t=await setup(undefined,list);
+ const reply=()=>t.elements.filter(e=>e.tag==='button'&&e.textContent==='回复').at(-1).attrs.click();
+ async function swap(line){
+  list.current_line=line;list.msgs[0].line=line;
+  await t.button('刷新短信').attrs.click();
+ }
+ reply();t.body.value='private A';t.body.attrs.input();
+ t.button('发送短信').attrs.click();
+ await swap('sim-B');await t.button('确认发送').attrs.click();
+ assert.equal(t.sends().length,0);assert.equal(t.body.value,'private A');
+ reply();assert.equal(t.body.value,'');t.body.value='private B';t.body.attrs.input();
+ await swap('sim-A');reply();assert.equal(t.body.value,'private A');
+ assert.equal(t.sends().length,0);
+});

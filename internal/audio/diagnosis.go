@@ -23,7 +23,11 @@ func qualityHints(s, cloud map[string]any) []string {
 		if count(s, "up_quiet_ms") >= 4000 && count(s, "capture_peak") > 100 {
 			hints = append(hints, "up_quiet")
 		}
-		if count(s, "down_quiet_ms") >= 4000 && count(s, "input_peak") > 100 {
+		// Both ends can be quiet. Do not require local speech to detect a
+		// continuous silent downlink. A missing stream is handled below.
+		if count(s, "down_quiet_ms") >= 8000 && count(s, "capture_age_ms") >= 0 && count(s, "capture_age_ms") < 80 {
+			hints = append(hints, "down_sustained")
+		} else if count(s, "down_quiet_ms") >= 4000 && count(s, "input_peak") > 100 {
 			hints = append(hints, "down_quiet")
 		}
 		switch {
@@ -44,7 +48,10 @@ func qualityHints(s, cloud map[string]any) []string {
 	if count(s, "pipe_write_errors") > 0 || count(s, "slow_pipe_writes_40ms") >= 3 {
 		hints = append(hints, "device_write")
 	}
-	if count(s, "read_gaps_80ms") >= 3 || count(s, "dropped_frames") >= 5 || count(s, "underflows")-count(s, "underflows_after_quiet") >= 5 {
+	// Buffered microphone callbacks routinely span 100 ms. Use actual
+	// playout trouble for those sessions, and keep reporting raw gaps.
+	unbufferedGaps := s["buffered"] != true && count(s, "read_gaps_80ms") >= 3
+	if unbufferedGaps || count(s, "max_read_gap_ms") >= 250 || count(s, "dropped_frames") >= 5 || count(s, "underflows")-count(s, "underflows_after_quiet") >= 2 || count(s, "playout_fill_frames")-count(s, "reserve_frames") >= 5 {
 		hints = append(hints, "up_jitter")
 	}
 	paced, _ := s["downlink_pacer"].(map[string]any)

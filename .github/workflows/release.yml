@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   release:
-    name: build IPK and C1 APK + release
+    name: build IPK and both APK profiles + release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -46,7 +46,7 @@ jobs:
           VERSION: ${{ steps.ver.outputs.version }}
         run: packaging/ipk/build-ipk.sh
 
-      - name: 构建 C1 APK 并校验包签名
+      - name: 构建 C1/C3 与 Q2 APK 并校验包签名
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: bash packaging/apk/ci.sh

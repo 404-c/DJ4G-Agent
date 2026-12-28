@@ -266,6 +266,32 @@ call)
 		if [ "${nodes:-0}" -gt 0 ]; then add "音频端点" "已发现 ${nodes} 个 PCM 节点" true; else add "音频端点" "未发现 PCM 节点" false; fi
 		rpid=$(awk '{print $1; exit}' /run/suixinghao-voice-route.pid 2>/dev/null)
 		if [ -n "$rpid" ] && [ -d "/proc/$rpid" ]; then add "语音路由" "mavo-pcm-bridge 运行中" true; else add "语音路由" "空闲时未运行，拨号前守护会自动重建" true; fi
+		if [ -s /etc/airsim/webphone-origin ]; then
+            url=$(head -n 1 /etc/airsim/webphone-origin)
+            authority=${url#https://}
+            case "$authority" in *:*) ;; *) authority="$authority:443";; esac
+            if [ -S /var/run/airsim-webphone/phone.sock ] &&
+               printf '%s' "$authority" | grep -Eq '^[a-zA-Z0-9.-]+:[0-9]{1,5}$' &&
+               [ "${url#https://}" != "$url" ] &&
+               [ "$(curl -q -s --proto '=https' --noproxy '*' --max-time 3 --max-filesize 128 --resolve "$authority:127.0.0.1" -w '%{http_code}' "$url/cgi-bin/luci/airsim-webphone" | tr -d '\r\n')" = Forbidden403 ]; then
+                add "网页电话" "HTTPS 主入口正常，已拒绝匿名请求" true
+            else add "网页电话" "请检查主入口的证书、反向代理和语音服务" false; fi
+        fi
+        rec=/opt/airsim/recordings
+        if [ -d "$rec" ] && [ -w "$rec" ] &&
+           { [ ! -e /usr/libexec/q2-record-target ] || { awk '$2=="/mnt/be-data" && $3=="ext4" && $4~/^rw,/{ok=1} END{exit !ok}' /proc/mounts && [ "$(stat -Lc %d "$rec")" = "$(stat -c %d /mnt/be-data)" ]; }; }; then
+            free=$(df -k "$rec" | awk 'END{print int($4/1024)}')
+            if [ "${free:-0}" -ge 128 ]; then add "录音存储" "$(awk -v m="$free" 'BEGIN{if(m>=1024)printf "可用 %.1f GiB",m/1024;else printf "可用 %d MiB",m}')" true
+            else add "录音存储" "剩余空间不足 128 MiB" false; fi
+        else add "录音存储" "录音目录未挂载或不可写" false; fi
+        if ubus call service list '{"name":"airsim-integrity"}' | "$JQ" -e 'any(.[]?.instances[]?; .running==true)' >/dev/null &&
+           [ ! -e /tmp/airsim-integrity.pause ] &&
+           cmp -s /usr/libexec/airsim-agent.version /opt/airsim/data/.airsim-agent.version &&
+           cmp -s /usr/libexec/airsim-agent.md5 /opt/airsim/data/.airsim-agent.md5 &&
+           cmp -s /usr/bin/DJ4G-Agent /usr/libexec/airsim-agent.bin &&
+           cmp -s /usr/bin/DJ4G-Agent /opt/airsim/data/.airsim-agent.bin; then
+            add "自动恢复" "守护运行中，双份备份一致" true
+        else add "自动恢复" "请检查守护进程和备份" false; fi
 		if cfg=$(read_volume); then
 			add "通话音量" "$(printf '%s' "$cfg" | $JQ -r '"下行 \(.downlink_gain_db) dB，App 上行 \(.uplink_gain_db) dB，网页上行 \(.web_uplink_gain_db) dB"')" true
 		else

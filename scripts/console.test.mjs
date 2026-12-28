@@ -278,3 +278,18 @@ test('local call history links listed masters only and clears by explicit revisi
  assert.ok(find('记录已变化，未清空。请重新核对。'));
  assert.ok(!h.requests.some(r=>r.method.startsWith('recordings_delete')));
 });
+
+test('call report separates grouped microphone arrivals and quiet reserve from real losses',async()=>{
+ const h=harness();
+ const q={up:1600,down:1600,up_gaps:240,down_gaps:0,drops:0,fills:0,gap_ms:167,queue_ms:140,up_quiet_ms:200,down_quiet_ms:100,raw_rails:0,up_rails:0,sent_rails:0,spikes:0,write_errors:0,segments:1};
+ h.replies.call_history={ok:true,rows:[q,{...q,reserve:3,rounded:24,raw_rails:30,drops:1,matched_quiet:10,aec_fallbacks:5}].map((quality,i)=>({number:'fixture'+i,direction:'outgoing',connected:true,duration_sec:32,recordings:[],quality}))};
+ h.replies.recordings_list={ok:true,files:[]};
+ const page=h.load('view.airsim.messages_v51').render();await tick();
+ const summaries=h.walk(page).filter(n=>n.tag==='summary').map(n=>n.textContent);
+ assert.ok(summaries.includes('通话质量报告'));
+ assert.ok(summaries.includes('模块输入触顶 · 有丢帧或补帧'));
+ assert.ok(page.textContent.includes('静音预留 3 帧'));
+ assert.ok(page.textContent.includes('已修整削波采样 24'));
+ assert.ok(page.textContent.includes('已补过的迟到静音 10 帧 · 非静音丢帧 0 帧 · 回声保护 5 帧'));
+ assert.ok(!page.textContent.includes('undefined'));
+});

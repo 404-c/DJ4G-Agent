@@ -116,7 +116,7 @@ return baseclass.extend({
     '上行接收 '+gap(d.receive_age_ms)+' · 写入 '+gap(d.write_age_ms)+' · 下行采集 '+gap(d.capture_age_ms)+' · 发送 '+gap(d.send_age_ms));
    var advice={cloud_input:'云端上行中断，检查手机网络',client_input:'上行未到达，检查客户端连接',device_output:'上行写入中断，检查声卡',
     device_input:'下行采集中断，检查声卡',client_output:'下行发送中断，检查网络',device_write:'声卡写入异常',
-    up_quiet:'上行持续安静，请核对麦克风或手动静音',down_quiet:'下行持续安静，请核对对端声音',up_jitter:'上行出现抖动',down_jitter:'下行出现抖动',up_clip:'上行可能失真，调低麦克风音量',down_clip:'模块下行信号可能失真'};
+    down_sustained:'下行已连续安静 8 秒以上，请核对对方是否在说话',up_quiet:'上行持续安静，请核对麦克风或手动静音',down_quiet:'下行持续安静，请核对对端声音',up_jitter:'上行出现抖动',down_jitter:'下行出现抖动',up_clip:'上行可能失真，调低麦克风音量',down_clip:'模块下行信号可能失真'};
    var hints=Array.isArray(audio.diagnosis)?audio.diagnosis.map(function(k){return advice[k];}).filter(Boolean):[];
    set('diagnosis',!online?'等待服务启动':audio.warmup_state==='failed'&&!live?'声卡预热失败，请检查音频设备':
     !known||!Array.isArray(audio.diagnosis)?'暂无诊断':(live?'本次 · ':'上次 · ')+(d.elapsed_ms<2000?'采样时间不足':hints.join(' · ')||'未发现明显传输异常'));
@@ -229,7 +229,7 @@ return baseclass.extend({
     E('section', { 'class': 'as-card as-status', 'aria-label': '设备状态' }, [
      E('div', { 'class': 'as-card-heading' }, [E('h3', {}, '设备状态'), text('live', 'span', 'as-pill')]),
      E('div', { 'class': 'as-number-block' }, [E('span', { 'class': 'as-label' }, 'SIM 本机号码'), text('number', 'div', 'as-number'), text('numberHint', 'p', 'as-caption')]),
-     E('dl', { 'class': 'as-status-list' }, [row('SIM 卡', 'sim'), row('移动网络', 'network'), row('运营商', 'operator'), row('信号强度', 'signal'), row('当前通话', 'call'), row('音频设备', 'audio'), row('音频状态', 'duplex'), row('通话诊断', 'diagnosis'), row('上行接收 / 写入', 'uplinkFrames'), row('下行采集 / 发送', 'downFrames'), row('上行写入峰值', 'uplinkPeak'), row('设备地址', 'address')]),
+     E('dl', { 'class': 'as-status-list' }, [row('SIM 卡', 'sim'), row('移动网络', 'network'), row('运营商', 'operator'), row('信号强度', 'signal'), row('当前通话', 'call'), row('网页电话','webHealth'), row('录音存储','diskHealth'), row('自动恢复','guardHealth'), row('音频设备', 'audio'), row('音频状态', 'duplex'), row('通话诊断', 'diagnosis'), row('上行接收 / 写入', 'uplinkFrames'), row('下行采集 / 发送', 'downFrames'), row('上行写入峰值', 'uplinkPeak'), row('设备地址', 'address')]),
      E('details', { 'class': 'as-details' }, [E('summary', {}, '连接与诊断'), E('dl', {}, [row('云端 Relay', 'relay'), row('累计上行 / 下行帧', 'frames'),row('音频预热','warmState'),row('云端上行接收','cloudRx'),row('上行输入 / 写入峰值','upLevels'),row('本次上行最高值（输入 / 写入）','highest'),row('下行采集 / 发送峰值','downLevels'),row('上 / 下行间断 ≥ 80 ms','gaps'),row('上行补帧 / 丢帧','fill'),row('上 / 下行满幅采样','clip'),row('上 / 下行限幅采样','limit'), row('最近音频错误', 'audioError')]), E('p',{'class':'as-caption'},'通话中显示近 1 秒峰值，结束后显示本次最高值。网页上行已在浏览器调节。写入与发送只代表网关完成传输，无法确认对方播放。'), text('relayError', 'p', 'as-technical')]),
      text('updated', 'p', 'as-updated')
     ]),
@@ -269,7 +269,25 @@ return baseclass.extend({
   }
   refresh(current);
   var disposed = false;
+  var checks = rpc.declare({object:'airsim',method:'selfcheck',expect:{},reject:true,nobatch:true});
+  var checking=false, checked=0;
+  function health() {
+   if(checking || Date.now()-checked<60000 || disposed)return;
+   checking=true; checked=Date.now();
+   Promise.resolve().then(function(){return checks();}).then(function(reply){
+    if(disposed)return;
+    var items=reply && reply.checks || [];
+    function show(key,name){
+     var item=items.find(function(c){return c.name===name;});
+     set(key,item ? item.detail : '状态未知');
+    }
+    show('diskHealth','录音存储');show('guardHealth','自动恢复');
+    if(!browser)show('webHealth','网页电话');
+   }).catch(function(){set('diskHealth','检查失败');set('guardHealth','检查失败');}).finally(function(){checking=false;});
+  }
+  health();
   var refreshPoll = function() {
+   health();
    if (disposed || pending) return Promise.resolve();
    return getStatus().then(refresh).catch(function() { current = Object.assign({}, current, { calls: { available: false, error: '状态更新失败，通话操作已暂停' } }); syncCalls(current); message('error', '状态更新失败', '无法连接设备，请检查网络。'); });
   };

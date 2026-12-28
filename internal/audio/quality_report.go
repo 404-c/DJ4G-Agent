@@ -9,25 +9,35 @@ import (
 // QualityReport contains only per-call counters. Queue latency is local to
 // the bridge. No inference about cellular or speaker delay is made.
 type QualityReport struct {
-	Segments     int   `json:"segments"`
-	UpFrames     int64 `json:"up"`
-	DownFrames   int64 `json:"down"`
-	UpGaps       int64 `json:"up_gaps"`
-	DownGaps     int64 `json:"down_gaps"`
-	GapMS        int64 `json:"gap_ms"`
-	Drops        int64 `json:"drops"`
-	Fills        int64 `json:"fills"`
-	QueueMS      int64 `json:"queue_ms"`
-	RawRails     int64 `json:"raw_rails"`
-	UpRails      int64 `json:"up_rails"`
-	SentRails    int64 `json:"sent_rails"`
-	SpikeSamples int64 `json:"spikes"`
-	WriteErrors  int64 `json:"write_errors"`
-	UpQuietMS    int64 `json:"up_quiet_ms"`
-	DownQuietMS  int64 `json:"down_quiet_ms"`
+	MatchedQuiet  int64 `json:"matched_quiet,omitempty"`
+	NonquietDrops int64 `json:"nonquiet_drops,omitempty"`
+	AECFallbacks  int64 `json:"aec_fallbacks,omitempty"`
+	Rounded       int64 `json:"rounded,omitempty"`
+	Reserve       int64 `json:"reserve,omitempty"`
+	Segments      int   `json:"segments"`
+	UpFrames      int64 `json:"up"`
+	DownFrames    int64 `json:"down"`
+	UpGaps        int64 `json:"up_gaps"`
+	DownGaps      int64 `json:"down_gaps"`
+	GapMS         int64 `json:"gap_ms"`
+	Drops         int64 `json:"drops"`
+	Fills         int64 `json:"fills"`
+	QueueMS       int64 `json:"queue_ms"`
+	RawRails      int64 `json:"raw_rails"`
+	UpRails       int64 `json:"up_rails"`
+	SentRails     int64 `json:"sent_rails"`
+	SpikeSamples  int64 `json:"spikes"`
+	WriteErrors   int64 `json:"write_errors"`
+	UpQuietMS     int64 `json:"up_quiet_ms"`
+	DownQuietMS   int64 `json:"down_quiet_ms"`
 }
 
 func (q *QualityReport) Merge(b QualityReport) {
+	q.MatchedQuiet += b.MatchedQuiet
+	q.NonquietDrops += b.NonquietDrops
+	q.AECFallbacks += b.AECFallbacks
+	q.Rounded += b.Rounded
+	q.Reserve += b.Reserve
 	q.Segments += b.Segments
 	q.UpFrames += b.UpFrames
 	q.DownFrames += b.DownFrames
@@ -73,9 +83,11 @@ func (s *uplinkStats) quality() QualityReport {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	q := QualityReport{
+		MatchedQuiet: s.matchedQuiet, NonquietDrops: s.voiceDrops, AECFallbacks: s.aecFallbacks,
 		Segments: 1, UpFrames: s.input.frames, DownFrames: s.transmit.frames,
 		UpGaps: s.gaps, DownGaps: s.captureGaps, GapMS: max(s.longestMS, s.maxCaptureGap),
-		Drops: s.discarded, Fills: max(0, s.padded-s.startupFill), QueueMS: s.maxQueueMS,
+		Drops: s.discarded, Fills: max(0, s.padded-s.startupFill-s.reserved),
+		Rounded: s.rounded, Reserve: s.reserved, QueueMS: s.maxQueueMS,
 		RawRails: s.rawCapture.fullScale, UpRails: s.input.fullScale, SentRails: s.transmit.fullScale,
 		WriteErrors: s.writeErrors, SpikeSamples: s.spikes, UpQuietMS: s.input.longQuiet, DownQuietMS: s.capture.longQuiet,
 	}

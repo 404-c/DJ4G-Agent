@@ -30,10 +30,31 @@ return baseclass.extend({
   function button(label, action, style) { return E('button', { type: 'button', 'class': 'as-button ' + (style || 'as-secondary'), click: action }, label); }
   function message(kind, value) { feedback.hidden = false; feedback.className = 'as-feedback as-feedback-' + kind; feedback.textContent = value; }
   var currentLine='', lineKnown=false, threadLine='', replyTo=null;
+  // One editor per line and peer, only for this page's lifetime.
+  var replies=new Map(), composeDraft=null, composeLine='';
+  function keepDraft(){
+   if(!replyTo){composeDraft={number:number.value,body:body.value,line:composeLine};return;}
+   if(body.value)replies.set(replyTo.key,body.value);
+   else replies.delete(replyTo.key);
+  }
+  var backToNew=button('返回新短信',function(){
+   if(body.disabled || !replyTo)return;
+   keepDraft();clearReply();
+   number.value=composeDraft?composeDraft.number:'';
+   body.value=composeDraft?composeDraft.body:'';
+   composeLine=composeDraft?composeDraft.line:'';
+   composeDraft=null;update();body.focus();
+  },'as-text-button');
+  var rebind=button('改用当前卡',function(){
+   if(body.disabled||!currentLine||replyTo||!window.confirm('确认改用当前 SIM 卡？发送前仍会核对号码和内容。'))return;
+   composeLine=currentLine;update();
+  },'as-text-button');
   var replyHint=E('p',{'class':'as-caption',role:'status',hidden:true});
   var detach=button('改为新短信',function(){
    if(detach.disabled || !replyTo)return;
    if(!window.confirm('取消原卡绑定，保留草稿并改用当前卡？发送前仍需确认。'))return;
+   if(composeDraft && (composeDraft.body||composeDraft.number) && !window.confirm('这会覆盖编辑中的新短信，是否继续？'))return;
+   replies.delete(replyTo.key);composeDraft=null;composeLine=currentLine;
    clearReply();update();
   },'as-text-button');
   detach.hidden=true;
@@ -131,6 +152,9 @@ return baseclass.extend({
   function update() {
    var locked = sending || running || uncertain || !!draft;
    number.disabled = locked || !!replyTo;detach.disabled=locked; body.disabled = locked;
+   backToNew.hidden=!replyTo;backToNew.disabled=locked;
+   rebind.hidden=!!replyTo||!composeLine||composeLine===currentLine||!currentLine;
+   rebind.disabled=locked;
    send.disabled = locked || checking || !jobKnown || !valid();
    confirm.disabled = sending || running || checking || uncertain || !jobKnown || !draft;
    cancel.disabled = sending;
@@ -165,6 +189,7 @@ return baseclass.extend({
     if(!result || !Array.isArray(result.msgs))throw Error();
     lineKnown=typeof result.current_line==='string';
     currentLine=String(result.current_line||'');
+    if(!replyTo&&!composeLine&&(body.value||number.value))composeLine=currentLine;
     var issue=showPrivacyIssue(result.issue);
     pushMode=result.mode;
     privacy.hidden=!pushMode||pushMode==='off';
@@ -197,10 +222,13 @@ return baseclass.extend({
       var peer = String(m.peer || '');
       var reply = button(m.dir === 'mo' ? '再发短信' : '回复', function() {
        if (body.disabled) { listHint.textContent = '请先处理正在确认的短信。'; return; }
-       if (body.value && number.value.trim() !== peer && !window.confirm('保留当前草稿，并把收件人改为 ' + peer + '？')) return;
+
        if(!currentLine){message('error','暂时无法确认当前 SIM 卡，请刷新后再回复。');return;}
        if(m.line && m.line!=='unbound' && m.line!==currentLine){message('error','这条短信来自其他 SIM 卡。请换回原卡后再回复。');return;}
-       replyTo={id:String(m.id),account:currentLine,unbound:!m.line||m.line==='unbound',peer:peer};
+       keepDraft();
+       var key=JSON.stringify([currentLine,peer,m.line||'unbound',(!m.line||m.line==='unbound')?m.id:'']);
+       body.value=replies.get(key)||'';
+       replyTo={key:key,id:String(m.id),account:currentLine,unbound:!m.line||m.line==='unbound',peer:peer};
        replyHint.textContent=replyTo.unbound?'旧短信无法确认原卡。请核对当前 SIM 卡后再发送。':['回复原短信',lineName(m)].filter(Boolean).join(' · ');
        replyHint.hidden=detach.hidden=false;
        number.value = peer; update(); body.focus();
@@ -280,6 +308,7 @@ return baseclass.extend({
   function prepare() {
    if (send.disabled || !valid()) return;
    if(lineKnown && !currentLine){message('error','暂时无法确认当前 SIM 卡，请刷新后再发送。');return;}
+   if(!replyTo && composeLine && composeLine!==currentLine){message('error','SIM 卡已变化，草稿已保留。请核对后选择改用当前卡。');return;}
    if(replyTo && (replyTo.invalid || replyTo.account!==currentLine || replyTo.peer!==number.value.trim())){message('error','发送线路或号码已变化，请重新选择原短信。');return;}
    if(replyTo && replyTo.unbound && !window.confirm('此记录没有原卡信息。确认使用当前 SIM 卡回复？'))return;
    draft = {number:number.value.trim(),text:body.value,replyID:replyTo?replyTo.id:'',account:currentLine,unbound:!!(replyTo&&replyTo.unbound)};
@@ -289,11 +318,14 @@ return baseclass.extend({
   }
   async function submit() {
    if (confirm.disabled || !draft || sending) return;
+   if(draft.account!==currentLine){draft=null;confirmation.hidden=true;message('error','SIM 卡已变化，请重新确认。');update();return;}
    sending = true; update(); message('pending', '正在提交短信，请勿重复操作…');
    try {
     var result = await sendSMS(draft.number, draft.text,draft.replyID,draft.account,draft.unbound);
     if (result && result.ok === true && result.sent === true && Number.isInteger(result.segments) && result.segments > 0 && !result.uncertain && !result.error) {
-     clearReply(); number.value = ''; body.value = '';
+     if(replyTo)replies.delete(replyTo.key);
+     clearReply(); number.value=composeDraft?composeDraft.number:'';body.value=composeDraft?composeDraft.body:'';
+     composeLine=composeDraft?composeDraft.line:'';composeDraft=null;
      message('success', '已确认提交 ' + result.segments + ' 段短信，不代表对方已收到。');
     } else if (result && result.sent === false && result.uncertain === false && !result.segments) {
      if(result.line_changed){
@@ -320,8 +352,15 @@ return baseclass.extend({
     message('error', '提交时连接中断，发送结果待确认。不会自动重发，请先核对已发送记录。');
    } finally { sending = false; draft = null; confirmation.hidden = true; update(); }
   }
-  var number = E('input', { id: 'as-sms-number', type: 'tel', inputmode: 'tel', autocomplete: 'off', maxlength: 21, 'class': 'as-dial-input as-sms-recipient', placeholder: '输入手机号码或服务号码', input: update });
-  var body = E('textarea', { id: 'as-sms-text', rows: 3, maxlength: 1000, 'class': 'as-sms-input', placeholder: '输入短信内容', 'aria-describedby': 'as-sms-help', input: update });
+  function editCompose(){
+   if(!replyTo){
+    if(!number.value&&!body.value)composeLine='';
+    else if(!composeLine)composeLine=currentLine;
+   }
+   update();
+  }
+  var number = E('input', { id: 'as-sms-number', type: 'tel', inputmode: 'tel', autocomplete: 'off', maxlength: 21, 'class': 'as-dial-input as-sms-recipient', placeholder: '输入手机号码或服务号码', input: editCompose });
+  var body = E('textarea', { id: 'as-sms-text', rows: 3, maxlength: 1000, 'class': 'as-sms-input', placeholder: '输入短信内容', 'aria-describedby': 'as-sms-help', input: editCompose });
   var counter = E('span', { 'class': 'as-caption' });
   var send = button('发送短信', prepare, 'as-primary');
   var confirm = button('确认发送', submit, 'as-primary');
@@ -340,7 +379,7 @@ return baseclass.extend({
    warning,
    search,E('div',{'class':'as-buttons'},[grouping,unread,refresh]), listHint, list, pager, full,
    E('div', { 'class': 'as-sms-compose' }, [
-    E('h4', {}, '新短信'), E('label', { 'for': 'as-sms-number', 'class': 'as-field-label' }, '收件号码'), number,replyHint,detach,
+    E('h4', {}, '新短信'), E('label', { 'for': 'as-sms-number', 'class': 'as-field-label' }, '收件号码'), number,replyHint,detach,backToNew,rebind,
     E('label', { 'for': 'as-sms-text', 'class': 'as-field-label' }, '短信内容'), body, counter,
     E('p', { id: 'as-sms-help', 'class': 'as-caption' }, '最多 1000 字，超过 70 字自动分段，可能按多条计费。暂不支持 emoji。'),
     E('div', { 'class': 'as-buttons' }, [send]), confirmation, feedback, ack,

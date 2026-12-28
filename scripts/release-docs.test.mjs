@@ -60,7 +60,19 @@ test('a preview must have local instructions and no unpublished download links',
   assert.match(version, /^\d+\.\d+\.\d+-r\d+$/);
   if (version === buildVersion) return;
   const suffix = buildVersion.split('-r').pop();
-  assert.equal(buildVersion, version.split('-r')[0] + '-r' + (Number(version.split('-r')[1]) + 1));
+  // Consecutive local builds need not each become a public release.
+  // Keep the public baseline pinned and require notes for every revision.
+  const [series, published] = version.split('-r');
+  assert.equal(buildVersion, series + '-r' + Number(suffix));
+  assert.ok(Number.isSafeInteger(Number(suffix)) && Number(suffix) > Number(published));
+  for (let rev = Number(published) + 1; rev <= Number(suffix); rev++) {
+    const local = series + '-r' + rev;
+    const notes = read('docs/dj4g-agent/R' + rev + '.md');
+    assert.ok(notes.includes('dj4g-agent_' + local + '_aarch64_cortex-a53.ipk') && notes.includes('本地测试'));
+    for (const text of [readme, install, read('docs/dj4g-agent/BUILD.md'), notes]) {
+      assert.ok(!text.includes(base + 'tag/v' + local) && !text.includes(base + 'download/v' + local));
+    }
+  }
   const preview = 'R' + suffix + '.md';
   const doc = read('docs/dj4g-agent/' + preview);
   assert.ok(doc.includes('dj4g-agent_' + buildVersion + '_aarch64_cortex-a53.ipk'));
@@ -69,4 +81,11 @@ test('a preview must have local instructions and no unpublished download links',
     assert.ok(!text.includes(base + 'tag/v' + buildVersion));
     assert.ok(!text.includes(base + 'download/v' + buildVersion));
   }
+});
+
+test('Q2 upgrades link to a separate package and matching installation section', () => {
+  const q2 = base + 'download/v' + version + '/dj4g-agent-q2-' + version + '.apk';
+  for (const doc of [readme, install]) assert.ok(doc.includes(q2 + ')'));
+  assert.ok(readme.includes('INSTALL.md#q2)'));
+  assert.ok(install.includes('<a id="q2">'));
 });

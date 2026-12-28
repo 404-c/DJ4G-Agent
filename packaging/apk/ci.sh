@@ -10,9 +10,14 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$keydir/key.p
 openssl pkey -in "$keydir/key.pem" -pubout -out dist/dj4g-agent-apk.pem
 docker run --rm --network none -v "$PWD/dist:/out" -v "$PWD/packaging/apk:/scripts:ro" \
   -v "$keydir:/keys:ro" -e VERSION -e OUT=/out -e APK_SIGN_KEY=/keys/key.pem alpine:3.23 \
-  sh -ec 'sh /scripts/build-apk.sh; mkdir /verify; cp /out/dj4g-agent-apk.pem /verify/; apk --no-network --keys-dir /verify verify /out/*.apk
+  sh -ec 'sh /scripts/build-apk.sh; APK_PROFILE=q2 sh /scripts/build-apk.sh; mkdir /verify; cp /out/dj4g-agent-apk.pem /verify/; apk --no-network --keys-dir /verify verify /out/*.apk
     mkdir /check
-    apk --no-network --keys-dir /verify extract --destination /check /out/*.apk
+    apk --no-network --keys-dir /verify extract --destination /check /out/dj4g-agent-$VERSION.apk
+    mkdir /q2
+    apk --no-network --keys-dir /verify extract --destination /q2 /out/dj4g-agent-q2-$VERSION.apk
+    test -f /q2/opt/qdc507-tools/assets/qdc507_voice.ko
+    test ! -L /q2/opt/airsim/bin/aplay
+    cmp /q2/usr/bin/DJ4G-Agent /check/usr/bin/DJ4G-Agent
     cd /check
     cmp usr/bin/DJ4G-Agent usr/libexec/airsim-agent.bin
     test "$(cat usr/libexec/airsim-agent.version)" = "$VERSION"
