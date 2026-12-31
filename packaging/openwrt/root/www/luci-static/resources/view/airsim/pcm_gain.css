@@ -2,17 +2,19 @@
 .as-root .as-gain-card {
  --gain-accent:var(--accent-text,var(--as-blue,#1475d5));
  --gain-track:var(--line-2,var(--as-line,#aab3be));
- --gain-h:30px;
- --gain-radius:8px;
+ --gain-h:34px;
+ --gain-radius:11px;
  font-variant-numeric:tabular-nums;
 }
 .as-root .as-gain-card .as-gain-help {margin:0}
-.as-gain-card .as-gain-row {padding:8px 0 5px}
+.as-root .as-gain-card .as-gain-row {margin:0;padding:14px 0;min-width:0;box-sizing:border-box}
 .as-gain-card .as-gain-row+.as-gain-row {border-top:1px solid var(--as-line)}
 .as-gain-card .as-gain-heading,.as-gain-card .as-gain-status {
  display:flex;align-items:center;justify-content:space-between;gap:4px 12px;flex-wrap:wrap;
 }
+.as-gain-card .as-gain-heading {column-gap:6px;margin:0 0 8px}
 .as-gain-card .as-gain-heading label {
+ min-width:0;flex:1 1 auto;text-wrap:balance;
  margin:0;padding:0;color:var(--as-ink);
  font-family:inherit;font-size:var(--fs-md,14px);font-weight:600;line-height:1.4;
 }
@@ -22,7 +24,7 @@
 }
 .as-gain-card .as-gain-control {
  display:grid;grid-template-columns:var(--gain-h) minmax(0,1fr) var(--gain-h);
- gap:4px;align-items:start;margin-top:1px;
+ gap:4px;align-items:start;min-width:0;background:transparent;border:0;box-shadow:none;
 }
 .as-gain-card .as-gain-control button {
  appearance:none;-webkit-appearance:none;box-sizing:border-box;margin:0;padding:0;
@@ -35,7 +37,7 @@
  font-size:20px;font-weight:500;color:var(--as-ink);
 }
 .as-gain-card .as-gain-control .as-gain-step:disabled {opacity:.4;cursor:default}
-.as-gain-card .as-gain-slider {position:relative;min-width:0;direction:ltr}
+.as-gain-card .as-gain-slider {position:relative;min-width:0;direction:ltr;background:transparent;box-sizing:border-box}
 .as-gain-card .as-gain-rail {
  position:absolute;inset-inline:var(--gain-radius);top:calc(var(--gain-h) / 2 - 2px);
  height:4px;background:var(--gain-track);border-radius:5px;pointer-events:none;
@@ -69,7 +71,7 @@
 .as-gain-card .as-gain-slider:has(input:disabled) {opacity:.5}
 .as-gain-card .as-gain-scale {
  position:relative;display:flex;justify-content:space-between;margin:0 var(--gain-radius);
- height:24px;align-items:center;font-size:12px;line-height:1;color:var(--as-muted);
+ height:30px;align-items:center;font-size:12px;line-height:1;color:var(--as-muted);
 }
 .as-gain-card .as-gain-scale span:first-child {transform:translateX(-50%)}
 .as-gain-card .as-gain-scale span:last-child {transform:translateX(50%)}
@@ -81,17 +83,40 @@
 .as-gain-card .as-gain-control button:enabled:is(:hover,:active) {color:var(--gain-accent);background:transparent}
 .as-gain-card .as-gain-control .as-gain-step:enabled:active {transform:scale(.9)}
 .as-gain-card .as-gain-control :focus-visible {outline:2px solid var(--gain-accent);outline-offset:2px}
-.as-gain-card .as-gain-status {border-top:1px solid var(--as-line);padding-top:9px}
+.as-root .as-gain-card .as-gain-status {gap:8px 14px;min-width:0;line-height:1.5;border-top:1px solid var(--as-line);padding-top:14px;margin:0}
 .as-root .as-gain-card .as-gain-status p {margin:0}
 .as-gain-card .as-gain-note {font-weight:500}
-.as-root .as-gain-card .as-gain-actions {margin:8px 0 0}
+.as-root .as-gain-card .as-gain-actions {margin:10px 0 0;gap:8px;flex-wrap:wrap}
 .as-root .as-gain-card .as-gain-actions .as-button {min-width:max-content;white-space:nowrap;padding-inline:10px}
-@media (pointer:coarse),(max-width:520px) {
- .as-root .as-gain-card {--gain-h:44px;--gain-radius:9px}
- .as-gain-card .as-gain-row {padding:6px 0 2px}
- .as-gain-card .as-gain-control {gap:0;margin-top:0}
- .as-gain-card .as-gain-scale {height:32px}
- .as-gain-card .as-gain-scale span,.as-gain-card .as-gain-scale .as-gain-zero {padding-bottom:8px}
+/* Size against the panel after LuCI's sidebar, not the viewport.
+   Older browsers keep the stacked rows and native range controls. */
+@media (min-width:961px) {
+ @container (min-width:56rem) {
+  .as-overview-layout .as-gain-card:has(> .as-gain-row + .as-gain-row + .as-gain-row):not([hidden]) {
+   display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;align-items:center
+  }
+  .as-overview-layout .as-gain-card > :not(.as-gain-row) {grid-column:1/-1;min-width:0}
+  .as-overview-layout .as-gain-card > .as-gain-help {margin:5px 0 20px}
+  .as-overview-layout .as-gain-card > .as-gain-row:not([hidden]) {
+   display:flex;flex-direction:column;justify-content:space-between;align-self:stretch;
+   padding:0 clamp(14px,1.55vw,24px)
+  }
+  .as-overview-layout .as-gain-card > .as-gain-row:not(.as-gain-row + .as-gain-row) {padding-inline-start:0}
+  .as-overview-layout .as-gain-card > .as-gain-row:not(:has(+ .as-gain-row)) {padding-inline-end:0}
+  .as-overview-layout .as-gain-card > .as-gain-row + .as-gain-row {border-top:0;border-inline-start:1px solid var(--as-line)}
+  .as-overview-layout .as-gain-card > .as-gain-status {margin-top:20px}
+  .as-overview-layout .as-gain-card > .as-gain-actions {justify-content:flex-end}
+ }
+}
+@media (pointer:coarse),(max-width:720px) {
+ .as-root .as-gain-card {--gain-h:44px;--gain-radius:13px}
+ .as-gain-card .as-gain-control {gap:2px}
+ .as-gain-card .as-gain-scale {height:44px}
+ .as-gain-card .as-gain-scale .as-gain-zero {width:44px}
+ .as-root .as-gain-card .as-gain-actions .as-button {min-height:44px}
+}
+@media (max-width:389px) {
+ .as-root .as-gain-card .as-gain-actions .as-button {font-size:13px;padding-inline:6px}
 }
 @media (forced-colors:active) {
  .as-gain-card .as-gain-rail,.as-gain-card .as-gain-mark {background:CanvasText;forced-color-adjust:none}

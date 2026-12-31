@@ -64,6 +64,36 @@ test('menu pages expose matching views and stay on read-only RPCs',async()=>{
   assert.ok(h.requests.every(r=>readRPCs.has(r.method)),route+' issued non-read RPC: '+h.requests.map(r=>r.method).join(','));
  }
 });
+test('overview groups the original controls without relying on translated titles or moving nested sections',async()=>{
+ const h=harness(),panel=h.load('view.airsim.overview_panel_4'),render=panel.render;
+ let status,dial,nested;
+ panel.render=function(...args){
+  const root=render.apply(this,args);
+  status=root.querySelector('.as-status');
+  status.querySelector('h3').textContent='Device status';
+  dial=root.querySelector('.as-dial');
+  nested=h.load('view.airsim.ui').card('通话音量',[]);
+  dial.appendChild(nested);
+  return root;
+ };
+ const page=h.load('view.airsim.overview_12'),root=page.render(await page.load());
+ const layout=root.querySelector('.as-overview-layout');
+ const [left,right]=layout.children;
+ assert.equal(layout.children.length,2);
+ assert.equal(left.className,'as-col');
+ assert.equal(right.className,'as-col');
+ assert.equal(left.children.length,3);
+ assert.equal(left.children[1],root.querySelector('.as-pair'));
+ assert.equal(left.children[2],dial);
+ assert.equal(nested.parentNode,dial);
+ assert.equal(right.children.length,2);
+ assert.equal(right.children[0],status);
+ assert.equal(right.children[1],root.querySelector('.as-gain-card'));
+ assert.equal(right.children[1].querySelectorAll('.as-gain-row').length,3);
+ assert.equal(layout.style.display,undefined);
+ page.unload();
+});
+
 test('network switch confirms once and reflects only confirmed state; unknown firewall stays disabled',async()=>{
  const h=harness();h.states.network={ok:true,supported:true,mode:'cell',admin_known:false};
  const root=h.load('view.airsim.net').render();await tick();const controls=h.walk(root).filter(n=>n.attrs.role==='switch');const net=controls.find(n=>n.attrs['aria-label']==='Wi-Fi 上网'),admin=controls.find(n=>n.attrs['aria-label']==='允许从 Wi-Fi 打开');

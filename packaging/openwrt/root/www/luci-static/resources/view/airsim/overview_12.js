@@ -11,28 +11,20 @@ return view.extend({
 		var root = this._panel = panel.render(data, false, webphone);
 		var layout = root.querySelector('.as-layout');
 		if (layout) {
-			layout.appendChild(pcmGain.render(gainData));
-			var title = function (s) { return String(((s.querySelector('h3') || {}).textContent || '')).trim(); };
-			var rightTitles = ['设备状态', '通话声音', '通话音量'];
-			var leftCol = E('div', { 'class': 'as-col' }), rightCol = E('div', { 'class': 'as-col' });
-			Array.prototype.slice.call(layout.querySelectorAll('section')).forEach(function (sec) {
-				(sec.style.width = '100%');
-				(sec.style.boxSizing = 'border-box');
-				if (rightTitles.indexOf(title(sec)) >= 0) rightCol.appendChild(sec); else leftCol.appendChild(sec);
-			});
-			layout.style.display = 'flex';
-			layout.style.gap = '16px';
-			layout.style.alignItems = 'flex-start';
-			[leftCol, rightCol].forEach(function (col) {
-				col.style.flex = '0 0 calc(50% - 8px)';
-				col.style.width = 'calc(50% - 8px)';
-				col.style.display = 'flex';
-				col.style.flexDirection = 'column';
-				col.style.gap = '16px';
-				col.style.minWidth = '0';
-				Array.prototype.forEach.call(col.children, function (sec, i) { sec.style.order = String(i + 1); });
-			});
-			layout.replaceChildren(leftCol, rightCol);
+			// Reuse the live controls, including the webphone and its event handlers.
+			var actions = layout.querySelector('.as-actions');
+			var dial = layout.querySelector('.as-dial');
+			var status = layout.querySelector('.as-status');
+			var gain = pcmGain.render(gainData);
+			if (actions && dial && status && actions.parentNode === layout &&
+			    dial.parentNode === layout && status.parentNode === layout) {
+				layout.classList.add('as-overview-layout');
+				actions.className = 'as-col';
+				actions.appendChild(dial);
+				layout.appendChild(E('div', { 'class': 'as-col' }, [status, gain]));
+			} else {
+				layout.appendChild(gain);
+			}
 		}
 		return root;
 	},

@@ -2,13 +2,13 @@
 
 把大疆 4G 模块（DJI Cellular，QDC507）接到 OpenWrt 路由器上，用 iPhone 的 **AirSIM** 接打电话、收发模块 SIM 卡的短信。路由器负责控制模组、传输语音和保存记录，也能在 LuCI **设备概览** 直接接打电话，在 **短信与录音** 收发短信和管理录音。
 
-[下载 r61](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r61) · [安装与配对](docs/dj4g-agent/INSTALL.md) · [离线构建](docs/dj4g-agent/BUILD.md) · [常见问题](docs/dj4g-agent/TROUBLESHOOTING.md) · [来源与许可](FORK-NOTICE.md)
+[下载 r62](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r62) · [安装与配对](docs/dj4g-agent/INSTALL.md) · [离线构建](docs/dj4g-agent/BUILD.md) · [常见问题](docs/dj4g-agent/TROUBLESHOOTING.md) · [来源与许可](FORK-NOTICE.md)
 
 > 这是基于 [AirSIM](https://github.com/kai-wu-cortex/AirSIM) 和 AirSIM for MU300 的非官方个人维护版，按 [PolyForm Noncommercial 1.0.0](LICENSE) 提供源码。使用 opkg 的设备请选 IPK，预装版 BE10000 可用 APK 升级。手机端请查看 [AirSIM 客户端发布页](https://github.com/kai-wu-cortex/AirSIM/releases)。
 
 ## 当前版本与上游状态
 
-**[v0.1.2-r61](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r61) · 2026-12-28**　降低回声消除导致上行突然变响的风险，改善成组音频恢复和双向录音起点对齐。新增 Q2 专用升级包、网页语音连接检查和分线路短信草稿。[查看 r61 变更与验证范围](docs/dj4g-agent/R61.md) · [r58 语音通道恢复](docs/dj4g-agent/R58.md)
+**[v0.1.2-r62](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r62) · 2026-12-31**　设备概览的三路音量在宽屏并排显示，窄屏分别排列。调整卡片间距、滑杆和手机触控区域。通话、录音和音量设置沿用原有逻辑。[查看更新说明](docs/dj4g-agent/R62.md)。
 
 **升级提示**　请在空闲时按固件类型更新完整安装包。旧短信缺少原卡信息，回复时需要单独确认。自动清理仅限带管理标记的新录音，升级前的录音保留。[了解保留期限与空间上限](docs/dj4g-agent/R55.md#存储策略)。旧配对沿用原短信通知格式，如需隐藏发件人和正文，请在「短信与录音 → 短信通知与隐私」选择「改为仅提醒」。回退前先关闭云端短信推送。
 
@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | DJ4G-Agent | 本仓库包含集成版源码、依赖、LuCI 和打包脚本 | 已安装的网关可继续运行。LuCI 从本仓库检查更新，在线更新时会校验签名和文件摘要 |
 | [AirSIM](https://github.com/kai-wu-cortex/AirSIM) | 主仓库仍可公开访问，本项目以 [v0.9.12](https://github.com/kai-wu-cortex/AirSIM/releases/tag/v0.9.12) 为代码基线 | 支持 iOS 0.9.11 起的直连配对回执。此前真机验证使用 iOS 客户端 0.9.8（build 200），新版完整通话流程仍需实测 |
-| AirSIM for MU300 | `kai-wu-cortex/airsim-mu300` 原地址公开访问返回 404，原因未确认 | r61 的安装和常规构建均无需访问该地址。依赖旧地址的下载脚本可能失败，历史版本可查[来源记录](FORK-NOTICE.md) |
+| AirSIM for MU300 | `kai-wu-cortex/airsim-mu300` 原地址公开访问返回 404，原因未确认 | r62 的安装和常规构建均无需访问该地址。依赖旧地址的下载脚本可能失败，历史版本可查[来源记录](FORK-NOTICE.md) |
 
 **现有用户无需因上游地址变化而重装或降级。** 建议保留可用的 IPK、校验清单和签名，另行加密备份配对数据、配置和证书。不要把备份上传到公开仓库或 Issue。
 
@@ -32,31 +32,33 @@
 
 | 当前系统 | 选择安装包 |
 | --- | --- |
-| opkg，架构为 aarch64_cortex-a53 | [IPK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r61/dj4g-agent_0.1.2-r61_aarch64_cortex-a53.ipk)，首次安装见下方 |
-| 已预装 DJ4G-Agent 和模块语音文件的 BE10000 C1 / C3 | [APK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r61/dj4g-agent-0.1.2-r61.apk)，仅用于升级，见 [APK 升级条件](docs/dj4g-agent/INSTALL.md#c1) |
-| 已预装 DJ4G-Agent 的 BE10000 Q2 | [Q2 专用 APK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r61/dj4g-agent-q2-0.1.2-r61.apk)，仅用于升级，见 [Q2 升级条件](docs/dj4g-agent/INSTALL.md#q2) |
+| opkg，架构为 aarch64_cortex-a53 | [IPK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r62/dj4g-agent_0.1.2-r62_aarch64_cortex-a53.ipk)，首次安装见下方 |
+| 已预装 DJ4G-Agent 和模块语音文件的 BE10000 C1 / C3 | [APK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r62/dj4g-agent-0.1.2-r62.apk)，仅用于升级，见 [APK 升级条件](docs/dj4g-agent/INSTALL.md#c1) |
+| 已预装 DJ4G-Agent 的 BE10000 Q2 | [Q2 专用 APK](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r62/dj4g-agent-q2-0.1.2-r62.apk)，仅用于升级，见 [Q2 升级条件](docs/dj4g-agent/INSTALL.md#q2) |
 
 [查看三种安装包与 APK 公钥的 SHA-256](docs/dj4g-agent/INSTALL.md#sha256)。
 
 ### 安装 IPK
 
-以下命令仅适用于 **opkg 首次安装 r61**。先在路由器上运行 `opkg print-architecture`，确认架构匹配、[依赖](docs/dj4g-agent/INSTALL.md#0-安装前检查)可用且模组空闲。安装会重启服务。已安装旧版或正在用随行号时，请先看[升级、回退与双模式说明](docs/dj4g-agent/INSTALL.md)。
+以下命令仅适用于 **opkg 首次安装 r62**。先在路由器上运行 `opkg print-architecture`，确认架构匹配、[依赖](docs/dj4g-agent/INSTALL.md#0-安装前检查)可用且模组空闲。安装会重启服务。已安装旧版或正在用随行号时，请先看[升级、回退与双模式说明](docs/dj4g-agent/INSTALL.md)。
 
 ```sh
 (
   set -e
   workdir=$(mktemp -d /tmp/dj4g.XXXXXX)
   cd "$workdir"
-  pkg=dj4g-agent_0.1.2-r61_aarch64_cortex-a53.ipk
-  base=https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r61
+  pkg=dj4g-agent_0.1.2-r62_aarch64_cortex-a53.ipk
+  base=https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r62
   wget -O "$pkg" "$base/$pkg"
-  echo "5c1466a8152254312787e73b9cc41a344ff80a635ab4467980991168b05af6e7  $pkg" | sha256sum -c -
+  wget -O SHA256SUMS "$base/SHA256SUMS"
+  actual=$(sha256sum "$pkg")
+  grep -Fqx "$actual" SHA256SUMS
   opkg install "$workdir/$pkg"
   /etc/init.d/DJ4G-Agent status
 )
 ```
 
-上述 IPK 的 SHA-256 已与 [r61 签名清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r61/SHA256SUMS) 核对。已安装用户推荐用 LuCI 更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
+上述命令核对 [r62 签名清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r62/SHA256SUMS) 中的摘要。已安装用户推荐用 LuCI 更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
 
 ### 配对与验收
 
@@ -79,7 +81,7 @@
 
 ## 从源码离线构建
 
-准备好 [r61 完整源码](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r61)、Go 1.26.3 或更高版本及[构建工具](docs/dj4g-agent/BUILD.md)，在源码根目录执行以下命令。
+准备好 [r62 完整源码](https://github.com/404-c/DJ4G-Agent/tree/v0.1.2-r62)、Go 1.26.3 或更高版本及[构建工具](docs/dj4g-agent/BUILD.md)，在源码根目录执行以下命令。
 
 ```sh
 GOTOOLCHAIN=local GOPROXY=off make test
