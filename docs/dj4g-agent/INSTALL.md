@@ -28,6 +28,15 @@ Q2 使用 [Q2 专用 APK](https://github.com/404-c/DJ4G-Agent/releases/download/
 
 请核对 [SHA256SUMS](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r62/SHA256SUMS) 中对应安装包与 APK 公钥的摘要。清单签名与公钥验证方式见 [APK 升级条件](#c1)。
 
+以下摘要已与签名清单核对，仅适用于本次发布的文件。
+
+```text
+29b81cf518c6124ecf606da9b1a7f7d3b9deb2a58e64d284b186b584cba0ea04  dj4g-agent_0.1.2-r62_aarch64_cortex-a53.ipk
+cba9d198dfc6e43261c43c2f57bc289c698c9b96c933b7c46b2e6d2fd989b74c  dj4g-agent-0.1.2-r62.apk
+2b46b8a3c4572e223eafc453febefd0a182b669e5c0314df5ababf2d67bc752c  dj4g-agent-q2-0.1.2-r62.apk
+058d30917fba163cbd34c7c2d692ba3f3c24444c4996130ad176756069683ca0  dj4g-agent-apk.pem
+```
+
 ## IPK 安装范围
 
 以下步骤适用于 [DJ4G-Agent v0.1.2-r62](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r62) 的 IPK。参考设备为 Xiaomi BE10000（ipq95xx、iStoreOS/QWRT 25.12.2、Linux 5.4.213、aarch64）和大疆一代 QDC507。其他设备请先阅读[硬件适配指南](../../HARDWARE_ADAPTATION.md)。
@@ -58,20 +67,19 @@ df -h /tmp /overlay
 
 从[本仓库的 r62 发布页](https://github.com/404-c/DJ4G-Agent/releases/tag/v0.1.2-r62)获取 `dj4g-agent_0.1.2-r62_aarch64_cortex-a53.ipk`、`SHA256SUMS` 和 `SHA256SUMS.sig`。路由器能访问 GitHub 时，可直接使用[首页的下载、校验和安装命令](../../README.md#安装-ipk)。
 
-路由器无法访问 GitHub 时，可在电脑下载，并通过可信的管理连接将 IPK 和同版 `SHA256SUMS` 上传至路由器的 `/tmp`。在路由器上执行下列命令，校验失败即停止。
+路由器无法访问 GitHub 时，可在电脑下载，并通过可信的管理连接将 IPK 上传至路由器的 `/tmp`。在路由器上执行下列命令，校验失败即停止。
 
 ```sh
 (
   set -e
   cd /tmp
   pkg=dj4g-agent_0.1.2-r62_aarch64_cortex-a53.ipk
-  actual=$(sha256sum "$pkg")
-  grep -Fqx "$actual" SHA256SUMS
+  echo "29b81cf518c6124ecf606da9b1a7f7d3b9deb2a58e64d284b186b584cba0ea04  $pkg" | sha256sum -c -
   opkg install "/tmp/$pkg"
 )
 ```
 
-上述命令读取 [r62 的校验清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r62/SHA256SUMS)。手动安装仅比对文件摘要。使用 LuCI 内置更新时，程序还会用[内置公钥](../../internal/gatewayd/signing.go)验证校验清单的签名。离线安装前请确保路由器已具备所有运行依赖。
+上述 SHA-256 来自 [r62 的校验清单](https://github.com/404-c/DJ4G-Agent/releases/download/v0.1.2-r62/SHA256SUMS)。手动安装仅比对文件摘要。使用 LuCI 内置更新时，程序还会用[内置公钥](../../internal/gatewayd/signing.go)验证校验清单的签名。离线安装前请确保路由器已具备所有运行依赖。
 
 安装后刷新 LuCI，打开 **服务 → AirSIM → 设备概览**。确认已选择 AirSIM 模式，再在路由器上检查以下项目。
 
