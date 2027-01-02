@@ -52,15 +52,13 @@
   pkg=dj4g-agent_1.3_aarch64_cortex-a53.ipk
   base=https://github.com/404-c/DJ4G-Agent/releases/download/v1.3
   wget -O "$pkg" "$base/$pkg"
-  wget -O SHA256SUMS "$base/SHA256SUMS"
-  actual=$(sha256sum "$pkg")
-  grep -Fqx "$actual" SHA256SUMS
+  echo "9c8490ec6fcdb1d1ca3b43d54fae8bd6ef597ac3741ea19ab0c7666d41de72d0  $pkg" | sha256sum -c -
   opkg install "$workdir/$pkg"
   /etc/init.d/DJ4G-Agent status
 )
 ```
 
-上述命令核对 [1.3 签名清单](https://github.com/404-c/DJ4G-Agent/releases/download/v1.3/SHA256SUMS) 中的摘要。已安装用户推荐用 LuCI 更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
+上述 IPK 的 SHA-256 已与 [1.3 签名清单](https://github.com/404-c/DJ4G-Agent/releases/download/v1.3/SHA256SUMS) 核对。安装 1.3 后推荐用 LuCI 获取后续更新，可额外验证签名。使用其他版本时，请从[对应发布页](https://github.com/404-c/DJ4G-Agent/releases)取得同一版本的 IPK、`SHA256SUMS` 和 `SHA256SUMS.sig`。仅支持 `apk` 的固件不能直接安装此 IPK。请勿在 BE10000 上套用 U30 Air 的音频扩展或旧版安装脚本。
 
 ### 配对与验收
 

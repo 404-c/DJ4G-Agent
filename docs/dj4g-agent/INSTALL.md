@@ -28,6 +28,15 @@ Q2 使用 [Q2 专用 APK](https://github.com/404-c/DJ4G-Agent/releases/download/
 
 请核对 [SHA256SUMS](https://github.com/404-c/DJ4G-Agent/releases/download/v1.3/SHA256SUMS) 中对应安装包与 APK 公钥的摘要。清单签名与公钥验证方式见 [APK 升级条件](#c1)。
 
+以下摘要已与签名清单核对，仅适用于本次发布的文件。
+
+```text
+9c8490ec6fcdb1d1ca3b43d54fae8bd6ef597ac3741ea19ab0c7666d41de72d0  dj4g-agent_1.3_aarch64_cortex-a53.ipk
+f3d1796753b642a73cd26d287d025b1a757d998396f58977bb764bb61128b9f3  dj4g-agent-1.3.apk
+1e54c799c79213b4103b1b47017a0165aed8ffd1e5b8ee620562df9a040f62bb  dj4g-agent-q2-1.3.apk
+b1833a305251c7a843625c47a827ca8bfc8e282d4404a37ed2a1fa6ee439d6d3  dj4g-agent-apk.pem
+```
+
 ## IPK 安装范围
 
 以下步骤适用于 [DJ4G-Agent v1.3](https://github.com/404-c/DJ4G-Agent/releases/tag/v1.3) 的 IPK。参考设备为 Xiaomi BE10000（ipq95xx、iStoreOS/QWRT 25.12.2、Linux 5.4.213、aarch64）和大疆一代 QDC507。其他设备请先阅读[硬件适配指南](../../HARDWARE_ADAPTATION.md)。
@@ -58,20 +67,19 @@ df -h /tmp /overlay
 
 从[本仓库的 1.3 发布页](https://github.com/404-c/DJ4G-Agent/releases/tag/v1.3)获取 `dj4g-agent_1.3_aarch64_cortex-a53.ipk`、`SHA256SUMS` 和 `SHA256SUMS.sig`。路由器能访问 GitHub 时，可直接使用[首页的下载、校验和安装命令](../../README.md#安装-ipk)。
 
-路由器无法访问 GitHub 时，可在电脑下载，并通过可信的管理连接将 IPK 和同版 `SHA256SUMS` 上传至路由器的 `/tmp`。在路由器上执行下列命令，校验失败即停止。
+路由器无法访问 GitHub 时，可在电脑下载，并通过可信的管理连接将 IPK 上传至路由器的 `/tmp`。在路由器上执行下列命令，校验失败即停止。
 
 ```sh
 (
   set -e
   cd /tmp
   pkg=dj4g-agent_1.3_aarch64_cortex-a53.ipk
-  actual=$(sha256sum "$pkg")
-  grep -Fqx "$actual" SHA256SUMS
+  echo "9c8490ec6fcdb1d1ca3b43d54fae8bd6ef597ac3741ea19ab0c7666d41de72d0  $pkg" | sha256sum -c -
   opkg install "/tmp/$pkg"
 )
 ```
 
-上述命令读取 [1.3 的校验清单](https://github.com/404-c/DJ4G-Agent/releases/download/v1.3/SHA256SUMS)。手动安装仅比对文件摘要。使用 LuCI 内置更新时，程序还会用[内置公钥](../../internal/gatewayd/signing.go)验证校验清单的签名。离线安装前请确保路由器已具备所有运行依赖。
+上述 SHA-256 来自 [1.3 的校验清单](https://github.com/404-c/DJ4G-Agent/releases/download/v1.3/SHA256SUMS)。手动安装仅比对文件摘要。使用 LuCI 内置更新时，程序还会用[内置公钥](../../internal/gatewayd/signing.go)验证校验清单的签名。离线安装前请确保路由器已具备所有运行依赖。
 
 安装后刷新 LuCI，打开 **服务 → AirSIM → 设备概览**。确认已选择 AirSIM 模式，再在路由器上检查以下项目。
 
@@ -166,7 +174,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7581/status
 
 1. **先备份**。保存当前版本的安装包、校验清单和签名。另行加密备份 `/etc/airsim/`、`/opt/airsim/data/`、`/root/dj4g/sms.json` 和存在时的 `/root/dj4g/sms.json.pending`、实际使用的证书和私钥、存在时的 `/etc/config/airsim`。如需保留录音，另存 `/opt/airsim/recordings/`。这些目录可能含配对凭据和个人信息。
 2. **核对来源**。LuCI 的 **维护与更新** 从 [DJ4G-Agent Releases](https://github.com/404-c/DJ4G-Agent/releases) 检查更新。旧 MU300 仓库不可访问时，无需换到第三方更新源。若设备版本比公开版新，请先核对本地改动，避免覆盖。
-3. **空闲时升级**。确认运行模式为 AirSIM。已运行 r49 至 r67 时可通过本机 `GET http://127.0.0.1:8575/maintenance/idle` 复查，仅 HTTP 204 表示本次确认空闲。使用 LuCI 更新或安装已核验的同架构 IPK。包管理器将 `agent.env` 作为配置文件处理，升级后仍需核对本地修改和新默认值。
+3. **空闲时升级**。确认运行模式为 AirSIM。已运行 r49 至 r67 时可通过本机 `GET http://127.0.0.1:8575/maintenance/idle` 复查，仅 HTTP 204 表示本次确认空闲。请按上方[版本迁移说明](#v13)选择更新方式。包管理器将 `agent.env` 作为配置文件处理，升级后仍需核对本地修改和新默认值。
 4. **验证或回退**。复查包版本、模式、服务、配对和双向声音。若需回退，先保存故障现场与新数据，再在维护窗口内用匹配的旧包和备份恢复。不要只替换 `/usr/bin/DJ4G-Agent`，完整性守护可能将它恢复为包内版本。回退至 [r49](R49.md) 前先等分段短信收齐。r49 不处理 r50 的待收分段文件，请保留最新配对、配置和短信库。
 
 ## 7. 卸载
