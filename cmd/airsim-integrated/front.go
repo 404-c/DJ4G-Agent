@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -82,15 +83,32 @@ func makeProxy(target string) http.Handler {
 	}
 	p.FlushInterval = -1
 	p.ErrorLog = log.New(os.Stderr, "proxy: ", log.LstdFlags)
+	p.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		// A canceled upstream request alone is not evidence the client left.
+		// Check both ends. Detached call commands retain their own lifetime.
+		if rec, ok := w.(*statusRecorder); ok && rec.client != nil &&
+			rec.client.Err() == context.Canceled && r.Context().Err() == context.Canceled &&
+			errors.Is(err, context.Canceled) {
+			rec.clientGone = true
+			return
+		}
+		p.ErrorLog.Printf("http: proxy error: %v", err)
+		w.WriteHeader(http.StatusBadGateway)
+	}
 	return p
 }
 
 type statusRecorder struct {
 	http.ResponseWriter
-	code int
+	code       int
+	client     context.Context
+	clientGone bool
 }
 
 func (r *statusRecorder) WriteHeader(c int) { r.code = c; r.ResponseWriter.WriteHeader(c) }
+
+// Let ResponseController flush streamed events and upgrade supported connections.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 // handshakeQuietLog 过滤公网扫描器常见的 "TLS handshake error"，
 // 避免日志被无关连接刷屏（真实客户端仍会记录非握手类错误）。
@@ -134,7 +152,7 @@ func frontHandler(addr, target string) http.Handler {
 // frontHandlerWithProxy 允许测试注入自定义代理（生产用 makeProxy）。
 func frontHandlerWithProxy(addr string, inner http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rec := &statusRecorder{ResponseWriter: w, code: 200}
+		rec := &statusRecorder{ResponseWriter: w, code: 200, client: r.Context()}
 		start := time.Now()
 		// 通话控制类 POST 记录"到达+完成"两条日志：App 侧偶发"拒绝超时"但
 		// 完全没有入站日志时，用它区分是请求没到设备还是卡在网关/代理里。
@@ -151,6 +169,10 @@ func frontHandlerWithProxy(addr string, inner http.Handler) http.Handler {
 			r = detached
 		}
 		inner.ServeHTTP(rec, r)
+		if rec.clientGone {
+			log.Printf("request %s canceled by client (%s)", debugRoute(r.URL.Path), time.Since(start))
+			return
+		}
 		if control {
 			// clientCtx 是原始请求的 context：非空说明 App 已在命令完成前断开
 			// （多半是 iOS 挂起了进程），但命令仍按已到达处理并执行完。
