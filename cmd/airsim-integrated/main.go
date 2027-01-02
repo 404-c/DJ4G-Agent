@@ -65,15 +65,19 @@ func main() {
 		cloudagent.UseIntegratedCommandLoop()
 		go supervise("relay", runRelay)
 	} else {
-		log.Printf("relay disabled (no push registration/relay config, or no certificate)")
+		log.Print("relay proxy disabled")
+		if os.Getenv("AIRSIM_RELAY_DISABLE") != "1" {
+			// A private origin needs no local TLS listener. Stay dormant until configured.
+			privateOnlyCommands = true
+			go supervise("private-poll", func() { fastCommandPoller(log.Default()) })
+			go supervise("private-ws", func() { commandSocketLoop(log.Default()) })
+		}
 	}
 	go supervise("cloudmedia", runCloudMedia)
 	// 来电推送只保留设备端 call_push.go 这一条：云端 agent 从 Android 侧
 	// 再推一次会带来第二个 call_uuid，App 的 CallKit 上报随之报 2/4/5。
 	cloudagent.DisableCallPush()
 	go supervise("cloudagent", cloudagent.Run)
-	// 给 cloudagent 心跳提供真实 SIM/信号（relay 的「云端 SIM 确认」依赖它）。
-	go supervise("simheartbeat", runSIMHeartbeatPublisher)
 	// 防止 App/旧 shim 在宽带重拨后把 push.json 写回 http WAN IP。
 	go supervise("pushguard", runPushRelayGuard)
 	go supervise("guard", runGuard)

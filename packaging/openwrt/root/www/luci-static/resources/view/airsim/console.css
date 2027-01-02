@@ -183,7 +183,7 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
 .as-root[data-page=messages] .as-log-card>h3{margin:0 0 14px}
 .as-root .as-log-list{min-width:0;overflow-wrap:anywhere}
 .as-root .as-log-list .as-log-tools{display:flex;align-items:center;flex-wrap:wrap;margin:10px 0 12px}
-.as-root .as-log-tools>.as-button:last-child:not(:disabled),.as-root .as-record-entry>.as-button:not(:disabled){color:var(--fit-danger,#bd3734)}
+.as-root .as-record-entry>.as-button:not(:disabled){color:var(--fit-danger,#bd3734)}
 .as-root .as-log-list .as-button{font-size:13px;min-height:34px;line-height:1.35;padding:6px 10px}
 .as-root .as-log-row{position:relative;min-width:0;padding:13px 0;border-top:1px solid var(--as-line);font-variant-numeric:tabular-nums}
 .as-root .as-entry-head{display:flex;gap:8px;align-items:center;justify-content:space-between}
@@ -226,4 +226,44 @@ body #maincontent:has(.as-console:not(.as-home-panel)){width:100%;max-width:none
  .as-root[data-page=messages] input[type=search],.as-root[data-page=messages] #as-sms-number,.as-root[data-page=messages] #as-sms-text{font-size:16px}
  .as-root .as-log-list .as-button{min-height:40px}
  .as-root .as-log-row summary{padding-block:6px}
+}
+
+/* Current leg and prior call use the same units, including on narrow screens. */
+.as-root .as-log-list>.as-quality{margin:8px 0 12px}
+.as-root .as-quality summary{cursor:pointer;line-height:1.6}
+.as-root .as-compare{width:100%;margin:8px 0;border-collapse:collapse;table-layout:fixed;color:inherit;background:transparent;font-size:13px;font-variant-numeric:tabular-nums}
+.as-root .as-compare :is(th,td){padding:6px 4px;line-height:1.45;background:transparent;color:inherit;border:0;border-bottom:1px solid var(--as-line);text-align:right;white-space:normal;overflow-wrap:anywhere}
+.as-root .as-compare th:first-child{width:36%;text-align:left}
+.as-root .as-compare tbody th{font-weight:400}
+
+/* One call timeline and an inbox toolbar outside the scrolling messages. */
+.as-root[data-page=messages] .as-layout>.as-unified-log{grid-column:1/-1}
+.as-root[data-page=messages] .as-sms-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.as-root[data-page=messages] .as-sms-tools>.as-button{margin:0;min-width:0;padding-inline:10px;white-space:nowrap}
+.as-root[data-page=messages] .as-sms-tools>.as-button:nth-child(4),
+.as-root .as-unified-log .as-log-danger:not(:disabled){color:var(--fit-danger,#bb3838)}
+.as-root .as-unified-log .as-log-tools:not(.as-log-manage)>.as-button:last-child{margin-inline-start:auto}
+.as-root .as-unified-log .as-log-manage[hidden]{display:none!important}
+.as-root .as-unified-log .as-pick-record{display:inline-flex;align-items:center;gap:6px;font-size:13px;line-height:1.5;padding:3px 0;cursor:pointer}
+.as-root .as-unified-log .as-pick-record input{width:17px;height:17px;margin:0}
+.as-root .as-unified-log .as-call-player>summary{color:var(--as-blue);font-weight:600}
+.as-root .as-unified-log .as-call-player>.as-log-danger{margin-top:10px}
+.as-root .as-unified-log .as-record-stats{font-variant-numeric:tabular-nums}
+.as-root .as-unified-log .as-record-stats>:empty{display:none}
+.as-root[data-page=messages] .as-sms{container-type:inline-size}
+@container(max-width:408px){
+ .as-root[data-page=messages] .as-sms-tools{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .as-root[data-page=messages] .as-sms-tools>.as-button{width:100%;padding-inline:3px;min-height:40px}
+}
+@container(max-width:425px){
+ .as-root .as-unified-log .as-log-tools:not(.as-log-manage)>.as-button:last-child{grid-column:1/-1}
+}
+@container(min-width:680px){
+ .as-root .as-unified-log .as-call-entry{align-items:center;gap:8px 18px}
+ .as-root .as-unified-log .as-entry-head{display:contents}
+ .as-root .as-unified-log .as-entry-info{flex:1 1 220px}
+ .as-root .as-unified-log .as-entry-head>.as-button{order:2}
+ .as-root .as-unified-log .as-call-entry>details[open]{order:3}
+ .as-root .as-unified-log .as-call-player[open]{display:block}
+ .as-root .as-unified-log .as-track-player{display:grid;grid-template-columns:auto minmax(200px,1fr);align-items:center;gap:16px}
 }

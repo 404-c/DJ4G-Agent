@@ -41,98 +41,200 @@ function entryLabel(number, direction, state, missed) {
 		E('span',{'class':missed?'as-entry-missed':'as-entry-duration'},' · '+state)
 	]);
 }
-function logCard(title, search, list, footer) {
-	var card=ui.card(title,[search,list,footer]);
-	card.classList.add('as-log-card');
-	return card;
+// Join only on the exact recording path stored by the gateway. Repeated
+// calls to the same number and files from before the history window coexist.
+function mergeCalls(history, groups) {
+	var remaining=new Map();
+	groups.forEach(function(g){
+		g.master=(g.dir?g.dir+'/':'')+g.stem+'.wav';
+		remaining.set(g.master,g);
+	});
+	var entries=history.map(function(r){
+		var recordings=[];
+		(r.recordings||[]).forEach(function(name){
+			if(remaining.has(name)){
+				recordings.push(remaining.get(name));
+				remaining.delete(name);
+			}
+		});
+		return {call:r,number:r.number,time:Date.parse(r.started_at)/1000||0,
+			direction:r.direction==='incoming'?'呼入':'呼出',recordings:recordings};
+	});
+	remaining.forEach(function(g){
+		var number=(/-(?:in|out)-(\+?\d+)/.exec(g.stem)||[])[1];
+		entries.push({number:number,time:g.time||0,recordings:[g],
+			direction:/-in(?:-|$)/.test(g.stem)?'呼入':/-out(?:-|$)/.test(g.stem)?'呼出':'通话'});
+	});
+	return entries.sort(function(a,b){return b.time-a.time;});
 }
 
 function historyCard() {
- var query='',abnormal=false;
- var search=E('input',{type:'search','class':'as-input',placeholder:'搜索号码、日期、呼入或呼出','aria-label':'搜索通话记录',style:'width:100%;box-sizing:border-box'});
- search.addEventListener('input',function(){query=search.value.trim().toLowerCase();page=1;paint();});
- function redial(r){
-   try{
-    window.sessionStorage.setItem('airsim-redial', JSON.stringify({id:r.id,time:Date.now()}));
-    window.location.assign(L.url('admin','services','airsim','overview')+'#as-overview-phone');
-   }catch(e){hint.textContent='无法打开拨号卡片，请在概览手动输入号码。';}
- }
-
-	var body=E('div',{'class':'as-log-list'}), hint=E('p',{'class':'as-caption','aria-live':'polite'}), page=1, per=8;
-	var data=null, busy=false, missed=false, masters=new Set(), urlFor, reloadFiles;
-	function button(label, click, disabled) {
-		return E('button',{type:'button','class':'as-button as-secondary',disabled:disabled?'disabled':null,click:click},label);
+	var data=null,meta={},groups=[],entries=[],selected=new Set();
+	var query='',mode='',page=1,per=8,busy=false,manage=false;
+	var search=E('input',{type:'search','class':'as-input',placeholder:'搜索号码、日期、呼入或呼出','aria-label':'搜索通话记录和录音'});
+	var body=E('div',{'class':'as-log-list'});
+	var hint=E('p',{'class':'as-caption','aria-live':'polite'});
+	var space=E('div',{'class':'as-caption'}),policy=E('div',{'class':'as-caption'});
+	var card=ui.card('通话记录与录音',[search,body,E('div',{'class':'as-record-stats'},[space,policy,hint])]);
+	card.classList.add('as-log-card','as-unified-log');
+	search.addEventListener('input',function(){
+		query=search.value.trim().toLowerCase();page=1;selected.clear();paint();
+	});
+	function urlFor(n){
+		var base=window.location.protocol==='https:'?(meta.base_web||'/airsim-recordings'):(meta.base||'http://'+window.location.hostname+':8790');
+		return base+'/'+n.split('/').map(encodeURIComponent).join('/')+'?t='+encodeURIComponent(meta.token||'');
 	}
-	function paint() {
-		var all=data?data.rows:[], rows=all.filter(function(r){
-   var text=(r.number||'')+' '+(r.started_at||'')+' '+fmtTime(Date.parse(r.started_at)/1000)+' '+(r.direction==='incoming'?'呼入':'呼出');
-   return (!missed||r.missed)&&(!abnormal||qualityText(r.quality))&&text.toLowerCase().includes(query);
-  });
-  body.querySelectorAll('audio').forEach(function(el){el.pause();});
-		var pages=Math.max(1,Math.ceil(rows.length/per));
+	function redial(r){
+		try{
+			window.sessionStorage.setItem('airsim-redial',JSON.stringify({id:r.id,time:Date.now()}));
+			window.location.assign(L.url('admin','services','airsim','overview')+'#as-overview-phone');
+		}catch(e){hint.textContent='无法打开拨号卡片，请在概览手动输入号码。';}
+	}
+	function button(label,click,disabled,kind){
+		return E('button',{type:'button','class':'as-button '+(kind||'as-secondary'),disabled:disabled||busy?'disabled':null,click:click},label);
+	}
+	function filter(key,label){
+		var active=mode===key;
+		var b=button(active?'显示全部':label,function(){
+			mode=active?'':key;page=1;selected.clear();paint();
+		},false,active?'as-primary':'as-secondary');
+		b.setAttribute('aria-pressed',String(active));
+		return b;
+	}
+	function matches(e){
+		var r=e.call;
+		if(mode==='recorded'&&!e.recordings.length)return false;
+		if(mode==='missed'&&!(r&&r.missed))return false;
+		if(mode==='abnormal'&&!(r&&(endIssue(r)||qualityText(r.quality))))return false;
+		return !query||[e.number,e.direction,fmtTime(e.time),r&&r.started_at].join(' ').toLowerCase().includes(query)||
+			e.recordings.some(function(g){return (g.master+' '+fmtTime(g.time)).toLowerCase().includes(query);});
+	}
+	function pause(el){el.querySelectorAll('audio').forEach(function(a){a.pause();});}
+	function recording(g,index,count){
+		var details=E('details',{'class':'as-call-player'},[
+			E('summary',{},count>1?'查看录音 · 第 '+(index+1)+' 段':'查看录音')
+		]);
+		details.addEventListener('toggle',function(){
+			if(!details.open){pause(details);return;}
+			if(details.querySelector('audio'))return;
+			details.appendChild(E('div',{'class':'as-caption'},fmtDur(Math.round(g.seconds))+' · '+fmtSize(g.size)+' · '+g.tracks.length+' 条音轨'));
+			details.appendChild(trackPlayer(g.tracks,urlFor));
+			details.appendChild(button('删除此段录音',function(){return remove([g.master],false);},meta.busy||!meta.revision,'as-secondary as-log-danger'));
+		});
+		return details;
+	}
+	function paint(){
+		pause(body);
+		var matched=entries.filter(matches),pages=Math.max(1,Math.ceil(matched.length/per));
 		page=Math.min(page,pages);
-		body.replaceChildren(E('div',{'class':'as-buttons as-log-tools'},[
-			button('刷新记录',function(){load(true);},busy),
-			button(missed?'显示全部':'只看未接',function(){missed=!missed;page=1;paint();},busy),
-			button(abnormal?'取消异常筛选':'只看异常',function(){abnormal=!abnormal;page=1;paint();},busy),
-   button('清空通话记录',clear,busy||!all.length||!data.revision||!!query||abnormal||missed)
-		]));
-		if(!data)return;
-		if(data.unsaved)body.appendChild(E('p',{'class':'as-caption'},'本机记录存储异常，列表可能不完整。请检查设备存储。'));
-		if(!rows.length)body.appendChild(E('p',{'class':'as-caption'},query||abnormal?'没有匹配的通话。':missed?'暂无未接来电。':'暂无通话记录。'));
-		rows.slice((page-1)*per,page*per).forEach(function(r){
-			var dir=r.direction==='incoming'?'呼入':'呼出';
-			var state=r.missed?'未接':r.connected?fmtDur(r.duration_sec):'未接通';
+		var rows=matched.slice((page-1)*per,page*per),boxes=[];
+		var blocked=busy||meta.busy||!meta.revision;
+		var tools=E('div',{'class':'as-buttons as-log-tools'},[
+			button('刷新记录',function(){return load();}),filter('missed','只看未接'),
+			filter('abnormal','只看异常'),filter('recorded','只看录音'),
+			button(manage?'完成管理':'管理',function(){manage=!manage;selected.clear();paint();})
+		]);
+		body.replaceChildren(tools);
+		var selectPage=button('全选本页',function(){
+			var next=!boxes.every(function(item){return item.box.checked;});
+			boxes.forEach(function(item){item.box.checked=next;pick(item.name,next);});
+			updateSelection();
+		});
+		var del=button('删除选中录音',function(){return remove(Array.from(selected),false);},true,'as-secondary as-log-danger');
+		function pick(name,checked){if(checked)selected.add(name);else selected.delete(name);}
+		function updateSelection(){
+			selectPage.disabled=!!(blocked||!boxes.length);
+			selectPage.textContent=boxes.length&&boxes.every(function(x){return x.box.checked;})?'取消全选':'全选本页';
+			del.textContent='删除选中录音'+(selected.size?'（'+selected.size+'）':'');
+			del.disabled=!!(blocked||!selected.size);
+		}
+		var actions=E('div',{'class':'as-buttons as-log-tools as-log-manage'},[
+			selectPage,del,
+			button('清空通话记录',clear,!!query||!!mode||!data||!data.revision||!data.rows.length,'as-secondary as-log-danger'),
+			button('清空全部录音',function(){return remove(groups.map(function(g){return g.master;}),true);},
+				blocked||!groups.length||!!query||!!mode,'as-secondary as-log-danger')
+		]);
+		actions.hidden=!manage;body.appendChild(actions);
+		if(busy){body.appendChild(E('p',{'class':'as-caption'},'正在更新…'));return;}
+		var compare=data&&compareCalls(data);
+		if(compare)body.appendChild(compare);
+		if(data&&data.unsaved)body.appendChild(E('p',{'class':'as-caption'},'本机记录存储异常，列表可能不完整。请检查设备存储。'));
+		if(!rows.length)body.appendChild(E('p',{'class':'as-caption'},query||mode?'没有匹配的记录。':'暂无通话记录或录音。'));
+		rows.forEach(function(e){
+			var r=e.call;
+			var state=!r?(data?'仅录音':'录音'):r.missed?'未接':r.connected?fmtDur(r.duration_sec):'未接通';
 			var head=E('div',{'class':'as-entry-head'},[
 				E('div',{'class':'as-entry-info'},[
-					entryLabel(r.number,dir,state,r.missed),
-					E('span',{'class':'as-caption'},fmtTime(Date.parse(r.started_at)/1000))
+					entryLabel(e.number,e.direction,state,r&&r.missed),
+					E('span',{'class':'as-caption'},fmtTime(e.time)+(!r?' · '+fmtDur(Math.round(e.recordings[0].seconds)):''))
 				])
 			]);
 			var row=E('article',{'class':'as-log-row as-call-entry'},[head]);
-			if(r.id&&/^\+?[0-9]{3,20}$/.test(r.number||''))head.appendChild(button('回拨填号',function(){redial(r);},busy));
-   if(r.quality)row.appendChild(qualityPanel(r.quality));
-   var links=(r.recordings||[]).filter(function(n){return masters.has(n);});
-			if(links.length) {
-				var player=E('details',{'class':'as-call-player'},[E('summary',{},'查看录音'+(links.length>1?' · '+links.length+' 段':''))]);
-				player.addEventListener('toggle',function(){
-					if(!player.open){player.querySelectorAll('audio').forEach(function(el){el.pause();});return;}
-					if(player.querySelector('audio'))return;
-					links.forEach(function(n){var stem=n.slice(0,-4);player.appendChild(trackPlayer([n,stem+'-local.wav',stem+'-remote.wav'].filter(function(f){return masters.has(f);}),urlFor));});
-				});
-				row.appendChild(player);
-			}
+			if(r&&r.id&&/^\+?[0-9]{3,20}$/.test(r.number||''))head.appendChild(button('回拨填号',function(){redial(r);}));
+			e.recordings.forEach(function(g,i){
+				if(manage){
+					var box=E('input',{type:'checkbox',checked:selected.has(g.master)?'checked':null,disabled:blocked?'disabled':null,
+						change:function(){pick(g.master,box.checked);updateSelection();}});
+					boxes.push({box:box,name:g.master});
+					row.appendChild(E('label',{'class':'as-pick-record'},[box,'选择录音'+(e.recordings.length>1?' '+(i+1):'')]));
+				}
+				row.appendChild(recording(g,i,e.recordings.length));
+			});
+			if(r&&endIssue(r))row.appendChild(E('span',{'class':'as-caption'},endIssue(r)));
+			if(r&&r.quality)row.appendChild(qualityPanel(r.quality));
 			body.appendChild(row);
 		});
+		updateSelection();
 		if(pages>1)body.appendChild(E('div',{'class':'as-buttons as-log-pages'},[
-			button('上一页',function(){page--;paint();},page<=1||busy),E('span',{},page+' / '+pages),
-			button('下一页',function(){page++;paint();},page>=pages||busy)]));
+			button('上一页',function(){page--;paint();},page<=1),E('span',{},page+' / '+pages),
+			button('下一页',function(){page++;paint();},page>=pages)]));
 	}
-	async function load(refresh,notice) {
+	async function load(notice){
 		if(busy)return;
-		busy=true;paint();
+		busy=true;selected.clear();paint();
 		try{
-			if(refresh&&reloadFiles)await reloadFiles();
-			var r=await listHistory();
-			if(!r.ok||!Array.isArray(r.rows))throw Error();
-			data=r;hint.textContent=notice||'仅保留本机最近 200 条，清空不影响录音和手机记录。';
-		}catch(e){data=null;hint.textContent='通话记录读取失败，请刷新重试。';}
-		finally{busy=false;paint();}
+			var results=await Promise.all([listHistory().catch(function(){return null;}),listRec().catch(function(){return null;})]);
+			var h=results[0],r=results[1],errors=[];
+			data=h&&h.ok&&Array.isArray(h.rows)?h:null;
+			meta=r&&r.ok&&Array.isArray(r.files)?r:{};
+			if(!data)errors.push('通话记录读取失败，请刷新重试。');
+			if(!meta.files)errors.push('录音读取失败，请刷新重试。');
+			groups=groupCalls(meta.files||[]);
+			entries=mergeCalls(data?data.rows:[],groups);
+			space.textContent=[data?'通话 '+data.rows.length+' 条':'',meta.files?'录音 '+groups.length+' 段 · '+fmtSize(meta.total):'',
+				meta.free>=0?'可用 '+fmtSize(meta.free):'',meta.minutes>=0?'预计还可录 '+Math.floor(meta.minutes/60)+' 小时 '+meta.minutes%60+' 分钟':''].filter(Boolean).join(' · ');
+			policy.textContent=meta.busy?'通话或录音处理中，暂时不能删除录音。':meta.days?'新录音保留 '+meta.days+' 天，上限 '+fmtSize(meta.limit)+'。升级前录音受保护。':'';
+			hint.textContent=errors.join('')+(notice||'');
+		}finally{busy=false;paint();}
 	}
-	async function clear() {
-		if(busy||missed||abnormal||query||!data||!data.revision||!window.confirm('清空本机全部 '+data.rows.length+' 条通话记录和概览未接列表？录音和手机记录将保留。'))return;
+	async function clear(){
+		if(busy||mode||query||!data||!data.revision||!window.confirm('清空本机全部 '+data.rows.length+' 条通话记录和概览未接列表？录音和手机记录将保留。'))return;
 		busy=true;paint();
 		var note='清空结果未知，请核对列表。';
-		try {
+		try{
 			var r=await clearHistory(data.revision);
 			note=({cleared:'已清空本机通话记录。',stale:'记录已变化，未清空。请重新核对。',storage:'存储异常，请核对记录。'})[r.result]||note;
 		}catch(e){}
-		finally{busy=false;await load(false,note);}
+		finally{busy=false;await load(note);}
 	}
-	load(false);
-	return {card:logCard('通话记录',search,body,hint), update:function(files,url,reload){
-		masters=new Set(files.map(function(f){return f.name;}));urlFor=url;reloadFiles=reload;paint();
-	}};
+	async function remove(names,all){
+		if(busy||meta.busy||!meta.revision||!names.length||(all&&(query||mode)))return;
+		if(!window.confirm('删除'+(all?'全部':'所选')+' '+names.length+' 段录音及分轨？通话记录将保留。录音删除后不可恢复。'))return;
+		var rev=meta.revision,n=0,message;
+		busy=true;paint();
+		try{
+			for(var name of names){
+				var r=all?await delAllRec(rev):await delRec(name,rev);
+				if(!r||!r.ok||!r.revision)throw Error(r&&r.error||'结果未知，请核对列表。');
+				rev=r.revision;n+=r.removed||1;
+				if(all)break;
+			}
+			message='已删除 '+n+' 段录音。';
+		}catch(e){message='已确认删除 '+n+' 段。'+e.message;}
+		busy=false;await load(message);
+	}
+	load();
+	return card;
 }
 
 function trackPlayer(names, urlFor) {
@@ -165,9 +267,46 @@ function trackPlayer(names, urlFor) {
 	return E('div',{'class':'as-track-player'},[controls,audio]);
 }
 
+function compareCalls(data) {
+ var live=data.live_quality, latest=data.rows[0], prior=data.rows[1];
+ if(!live&&!latest)return null;
+ var left=live||(latest&&latest.quality), right=live?(latest&&latest.quality):(prior&&prior.quality);
+ if(!left&&!right)return null;
+ function metric(name,render) {
+  function value(q){return q?render(q):'—';}
+  return E('tr',{},[E('th',{scope:'row'},name),E('td',{},value(left)),E('td',{},value(right))]);
+ }
+ function pair(a,b){return function(q){return q.segments?(q[a]||0)+' / '+(q[b]||0):'—';};}
+ function ms(q,key){return q.segments?(q[key]||0)+' ms':'—';}
+ return E('details',{'class':'as-quality'},[
+  E('summary',{},live?'通话诊断 · 当前与上一通':'通话诊断 · 最近两通'),
+  E('table',{'aria-label':'通话质量对比','class':'as-compare'},[
+   E('thead',{},[E('tr',{},['指标',live?'当前连接':'最近一通','上一通'].map(function(t){return E('th',{scope:'col'},t);}))]),
+   E('tbody',{},[
+    metric('上行 / 下行帧',pair('up','down')),
+    metric('丢帧 / 补帧',pair('drops','fills')),
+    metric('最长间隔',function(q){return ms(q,'gap_ms');}),
+    metric('最长排队',function(q){return ms(q,'queue_ms');}),
+    metric('上行近静音',function(q){return ms(q,'up_quiet_ms');}),
+    metric('下行近静音',function(q){return ms(q,'down_quiet_ms');}),
+    metric('等待音',function(q){return q.early_frames?(q.waiting_frames||0)*20+' ms':'—';}),
+    metric('云端恢复提示',function(q){return q.recovery_hints!=null?String(q.recovery_hints):'—';}),
+    metric('云端丢帧',function(q){return q.cloud_drops!=null?String(q.cloud_drops):'—';})
+   ])
+  ]),
+  E('div',{'class':'as-caption'},'点「刷新记录」更新快照。当前仅统计本段连接，结束后合并各段。— 表示没有数据。')
+ ]);
+}
+
+function endIssue(r){
+ return ({resources:'运营商语音资源不足',busy:'对方忙线',no_answer:'对方未接听',congestion:'运营商网络拥塞'})[r.end_issue]||'';
+}
 function qualityText(q) {
 	if(!q)return '';
-	var hints=[];
+ if(!q.segments&&q.early_frames)return q.waiting_frames?'接通前曾补等待音':'';
+ var hints=[];
+ if(q.cloud_drops||q.recovery_hints)hints.push('云端媒体波动');
+ if(!q.segments)return hints.join(' · ');
 	if(q.write_errors)hints.push('声卡写入异常');
 	if(!q.up||q.up_quiet_ms>=4000)hints.push('检查上行或手动静音');
 	if(!q.down||q.down_quiet_ms>=4000)hints.push('检查下行或对端静音');
@@ -178,9 +317,13 @@ function qualityText(q) {
 	return hints.join(' · ');
 }
 function qualityPanel(q) {
-	var text=qualityText(q);
+	var text=qualityText(q), notes=[];
+ if(q.early_frames)notes.push(E('div',{'class':'as-caption'},'接通前音频 '+(q.early_frames*0.02).toFixed(2)+' 秒 · 补等待音 '+(q.waiting_frames||0)*20+' ms'));
+ if(q.cloud_drops||q.recovery_hints)notes.push(E('div',{'class':'as-caption'},'云端上行恢复提示 '+(q.recovery_hints||0)+' 次 · 云端队列丢弃 '+(q.cloud_drops||0)+' 帧'));
+ if(!q.segments&&notes.length)return E('div',{'class':'as-quality'},notes);
 	return E('details',{'class':'as-quality'},[
 		E('summary',{},text||'通话质量报告'),
+  E('div',{},notes),
 		E('div',{'class':'as-caption'},[
 			E('div',{},'音频连接 '+q.segments+' 段 · 本机最高排队估算 '+q.queue_ms+' ms · 最长帧间隔 '+q.gap_ms+' ms'),
 			E('div',{},'上行 / 下行长间隔 '+q.up_gaps+' / '+q.down_gaps+' 次 · 丢帧 '+q.drops+' · 补帧 '+q.fills+(q.reserve?' · 静音预留 '+q.reserve+' 帧':'')),
@@ -192,105 +335,10 @@ function qualityPanel(q) {
 	]);
 }
 
-function recordingsCard(history) {
-	var files=[],calls=[],selected={},filter='',page=1,per=8,meta={},busy=false;
-	var body=E('div',{'class':'as-log-list'}),hint=E('p',{'class':'as-caption','aria-live':'polite'}),space=E('div',{'class':'as-caption'});
-	var search=E('input',{type:'search','class':'as-input',placeholder:'搜索号码、日期、呼入或呼出','aria-label':'搜索录音',style:'width:100%;box-sizing:border-box'});
-	search.addEventListener('input',function(){filter=search.value.trim().toLowerCase();selected={};page=1;paint();});
-	function urlFor(n){
-		var base=window.location.protocol==='https:'?(meta.base_web||'/airsim-recordings'):(meta.base||'http://'+window.location.hostname+':8790');
-		return base+'/'+n.split('/').map(encodeURIComponent).join('/')+'?t='+encodeURIComponent(meta.token||'');
-	}
-	function button(label,fn,disabled){
-		return E('button',{type:'button','class':'as-button as-secondary',click:fn,disabled:disabled||busy?'disabled':null},label);
-	}
-	function direction(c){return /-in(?:-|$)/.test(c.stem)?'呼入':/-out(?:-|$)/.test(c.stem)?'呼出':'通话';}
-	function master(c){return (c.dir?c.dir+'/':'')+c.stem+'.wav';}
-	async function remove(names,all){
-		if(busy||meta.busy||!meta.revision||!names.length||!window.confirm('删除'+(all?'全部':'所选')+' '+names.length+' 通录音及分轨？不可恢复。'))return;
-		var rev=meta.revision,n=0,message;
-		busy=true;paint();
-		try{
-			for(var name of names){
-				var r=all?await delAllRec(rev):await delRec(name,rev);
-				if(!r||!r.ok||!r.revision)throw Error(r&&r.error||'结果未知，请核对列表。');
-				rev=r.revision;n+=r.removed||1;
-				if(all)break;
-			}
-			message='已删除 '+n+' 通录音。';
-		}catch(e){message='已确认删除 '+n+' 通。'+e.message;}
-		busy=false;await load();hint.textContent=message;
-	}
-	function paint(){
-		body.querySelectorAll('audio').forEach(function(a){a.pause();});
-		var matched=calls.filter(function(c){return (c.stem+' '+fmtTime(c.time)+' '+direction(c)).toLowerCase().includes(filter);});
-		var pages=Math.max(1,Math.ceil(matched.length/per));page=Math.min(page,pages);
-		var rows=matched.slice((page-1)*per,page*per),blocked=meta.busy||!meta.revision;
-		function chosen(){return calls.filter(function(c){return selected[c.key];}).map(master);}
-		var selectPage=button('全选本页',function(){
-			var next=!rows.every(function(c){return selected[c.key];});
-			rows.forEach(function(c,i){selected[c.key]=next;boxes[i].checked=next;});
-			updateSelection();
-		},!rows.length);
-		var removeSelected=button('删除选中',function(){return remove(chosen(),false);},true);
-		var boxes=[];
-		function updateSelection(){
-			var n=chosen().length;
-			selectPage.textContent=rows.length&&rows.every(function(c){return selected[c.key];})?'取消全选':'全选本页';
-			removeSelected.textContent='删除选中'+(n?'（'+n+'）':'');
-			removeSelected.disabled=!!(busy||blocked||!n);
-		}
-		body.replaceChildren(E('div',{'class':'as-buttons as-log-tools'},[
-			button('刷新',load),selectPage,removeSelected,
-			button('清空全部',function(){return remove(calls.map(master),true);},blocked||!calls.length||!!filter)
-		]));
-		updateSelection();
-		if(!rows.length)body.appendChild(E('p',{'class':'as-caption'},filter?'没有匹配的录音。':'暂无录音。'));
-		rows.forEach(function(c){
-			var n=(/-(?:in|out)-(\d+)/.exec(c.stem)||[])[1]||'未知号码';
-			var box=E('input',{type:'checkbox',checked:selected[c.key]?'checked':null,disabled:busy?'disabled':null,
-				'aria-label':'选择 '+n+' '+fmtTime(c.time),change:function(){selected[c.key]=box.checked;updateSelection();}});
-			boxes.push(box);
-			var details=E('details',{'class':'as-record-details'},[E('summary',{},[
-				entryLabel(n,direction(c),fmtDur(Math.round(c.seconds))),
-				E('span',{'class':'as-caption'},fmtTime(c.time)+' · '+fmtSize(c.size)+' · '+c.tracks.length+' 条音轨'),
-				E('span',{'class':'as-track-toggle'},'播放与下载')
-			])]);
-			details.addEventListener('toggle',function(){
-				if(!details.open){details.querySelectorAll('audio').forEach(function(a){a.pause();});return;}
-				if(!details.querySelector('audio'))details.appendChild(trackPlayer(c.tracks,urlFor));
-			});
-			var del=button('删除',function(){return remove([master(c)],false);},blocked);
-			del.setAttribute('aria-label','删除 '+n+' '+fmtTime(c.time)+' 的录音');
-			body.appendChild(E('article',{'class':'as-log-row as-record-entry'},[box,details,del]));
-		});
-		if(pages>1)body.appendChild(E('div',{'class':'as-buttons as-log-pages'},[
-			button('上一页',function(){page--;paint();},page===1),E('span',{},page+' / '+pages),button('下一页',function(){page++;paint();},page===pages)
-		]));
-	}
-	async function load(){
-		if(busy)return;
-		busy=true;
-		try{
-			var r=await listRec();
-			if(!r||!r.ok||!Array.isArray(r.files))throw Error(r&&r.error||'服务不可用');
-			meta=r;files=r.files;calls=groupCalls(files);selected={};
-			space.textContent='共 '+calls.length+' 通 · 录音 '+fmtSize(r.total)+(r.free>=0?' · 可用 '+fmtSize(r.free):'')+
-				(r.minutes>=0?' · 预计还可录 '+Math.floor(r.minutes/60)+' 小时 '+r.minutes%60+' 分钟':'');
-			hint.textContent=r.busy?'通话或录音处理中，暂时不能删除。':r.days?'新录音保留 '+r.days+' 天，上限 '+fmtSize(r.limit)+'。升级前录音受保护。':'';
-			history.update(files,urlFor,load);
-		}catch(e){meta={};files=[];calls=[];space.textContent='';history.update([],urlFor,load);hint.textContent='录音读取失败，'+e.message;}
-		finally{busy=false;paint();}
-	}
-	load();
-	return logCard('录音',search,body,E('div',{'class':'as-record-stats'},[space,hint]));
-}
-
-
 return view.extend({
 	render: function() {
 		var parts = sms.render(true), history=historyCard();
-		return ui.page('messages', '短信与录音', '收发短信，查看通话记录和录音。', [parts.compose, parts.inbox, history.card, recordingsCard(history)]);
+		return ui.page('messages', '短信与录音', '收发短信，查看通话记录和录音。', [parts.compose, parts.inbox, history]);
 	},
 	handleSaveApply: null, handleSave: null, handleReset: null
 });

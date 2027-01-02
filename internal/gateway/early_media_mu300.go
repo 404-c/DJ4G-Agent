@@ -62,8 +62,6 @@ func (b *mu300EarlyBackend) Check(ctx context.Context, owner, call string) (int,
 	if signal.CallID != call || !signal.Native {
 		return 410, errors.New("early signal identity mismatch")
 	}
-	// 振铃阶段没有运营商音频（UAC 下也是静音），开放早媒体只会拖慢接通后的
-	// 双向接管，因此维持“不支持”语义，让 App 直接走接通后的常规音频。
 	return b.trialCheck(owner, call), nil
 }
 

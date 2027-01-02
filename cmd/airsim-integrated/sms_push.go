@@ -29,6 +29,7 @@ import (
 const pushRegistrationPath = "/opt/airsim/data/push.json"
 
 type smsPushRegistration struct {
+	RelayMode    string `json:"relay_mode,omitempty"`
 	CloudEnabled bool   `json:"cloud_enabled"`
 	DeviceID     string `json:"device_id"`
 	DeviceSecret string `json:"device_secret"`
@@ -88,7 +89,10 @@ func readDestination(dir string) (smsDestination, error) {
 	if d.RelayURL == "" {
 		return d, notificationIssue("relay")
 	}
-	if d.AlertToken == "" {
+	if d.RelayMode != "" && (d.RelayMode != "private_v1" || d.policy.Mode != "encrypted") {
+		return d, notificationIssue("key")
+	}
+	if d.AlertToken == "" && d.RelayMode == "" {
 		return d, notificationIssue("token")
 	}
 	b, err = os.ReadFile(filepath.Join(dir, "sms-notice.json"))

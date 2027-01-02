@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -85,7 +86,7 @@ func isURCLine(line string) bool {
 func openModem(dev string) error {
 	// raw 模式：否则 tty 行规程会缓冲 URC 并回显命令。
 	exec.Command("stty", "-F", dev, "raw", "-echo").Run()
-	f, err := os.OpenFile(dev, os.O_RDWR, 0)
+	f, err := os.OpenFile(dev, os.O_RDWR|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
@@ -216,6 +217,16 @@ func (m *serialModem) cmd(text string, timeout time.Duration) (string, error) {
 	return m.cmdLocked(text, timeout)
 }
 
+// Bound the write itself, before starting the modem response timer. The
+// command lock covers both phases. Never retry a partially written payload.
+func (m *serialModem) writeAT(data []byte, timeout time.Duration) (int, error) {
+	if err := m.f.SetWriteDeadline(time.Now().Add(min(timeout, 2*time.Second))); err != nil {
+		return 0, err
+	}
+	defer m.f.SetWriteDeadline(time.Time{})
+	return m.f.Write(data)
+}
+
 func (m *serialModem) cmdLocked(text string, timeout time.Duration) (string, error) {
 	m.rmu.Lock()
 	m.lines = nil
@@ -230,7 +241,7 @@ func (m *serialModem) cmdLocked(text string, timeout time.Duration) (string, err
 	case strings.HasPrefix(text, "AT+VTS="):
 		label = "AT+VTS=[hidden]"
 	}
-	if _, err := m.f.WriteString(text + "\r"); err != nil {
+	if _, err := m.writeAT([]byte(text+"\r"), timeout); err != nil {
 		m.rmu.Lock()
 		m.active = false
 		m.rmu.Unlock()
@@ -302,7 +313,7 @@ func (m *serialModem) sendCMGS(pdu string, timeout time.Duration, account string
 	m.echoing = ""
 	m.rmu.Unlock()
 	defer func() { m.rmu.Lock(); m.active = false; m.rmu.Unlock() }()
-	if _, err := m.f.WriteString(fmt.Sprintf("AT+CMGS=%d\r", cmgsLen)); err != nil {
+	if _, err := m.writeAT([]byte(fmt.Sprintf("AT+CMGS=%d\r", cmgsLen)), timeout); err != nil {
 		return "", err
 	}
 	deadline := time.Now().Add(timeout)
@@ -331,7 +342,7 @@ func (m *serialModem) sendCMGS(pdu string, timeout time.Duration, account string
 	m.lines = nil
 	m.done = make(chan struct{})
 	m.rmu.Unlock()
-	if n, err := m.f.Write(append([]byte(pdu), 0x1a)); err != nil || n != len(pdu)+1 {
+	if n, err := m.writeAT(append([]byte(pdu), 0x1a), timeout); err != nil || n != len(pdu)+1 {
 		m.rmu.Lock()
 		m.active = false
 		m.rmu.Unlock()
@@ -379,7 +390,7 @@ func (m *serialModem) promptCommand(cmd string, payload []byte, timeout time.Dur
 	m.active = true
 	m.echoing = cmd
 	m.rmu.Unlock()
-	if _, err := m.f.WriteString(cmd + "\r"); err != nil {
+	if _, err := m.writeAT([]byte(cmd+"\r"), timeout); err != nil {
 		m.recordATFailure()
 		debugAddThrottled("at-write:cmgs", 10*time.Second, "at", "error",
 			"短信发送命令写入失败", err.Error(), nil)
@@ -410,7 +421,7 @@ func (m *serialModem) promptCommand(cmd string, payload []byte, timeout time.Dur
 	m.lines = nil
 	m.done = make(chan struct{})
 	m.rmu.Unlock()
-	if _, err := m.f.Write(payload); err != nil {
+	if _, err := m.writeAT(payload, timeout); err != nil {
 		m.recordATFailure()
 		debugAddThrottled("at-cmgs-payload", 10*time.Second, "at", "error",
 			"短信 PDU 写入失败", err.Error(), nil)

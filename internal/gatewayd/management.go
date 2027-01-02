@@ -272,7 +272,7 @@ func packageForLayout(tag string, apk, q2 bool) string {
 	return updatePackageName + "_" + strings.TrimPrefix(tag, "v") + "_" + updatePackageArch + ".ipk"
 }
 
-var releasePattern = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)-r(\d+)$`)
+var releasePattern = regexp.MustCompile(`^v?(\d+)\.(\d+)(?:\.(\d+)-r(\d+))?$`)
 
 func versionParts(v string) ([]int, bool) {
 	m := releasePattern.FindStringSubmatch(v)
@@ -281,6 +281,10 @@ func versionParts(v string) ([]int, bool) {
 	}
 	p := make([]int, 4)
 	for i := range p {
+		// Two-part releases have no patch or packaging revision.
+		if m[i+1] == "" {
+			continue
+		}
 		n, e := strconv.Atoi(m[i+1])
 		if e != nil {
 			return nil, false

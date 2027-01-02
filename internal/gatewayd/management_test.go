@@ -127,3 +127,19 @@ func TestUpdateSelection(t *testing.T) {
 		t.Fatal("lexical version comparison")
 	}
 }
+
+func TestShortReleaseVersion(t *testing.T) {
+	for _, pair := range [][2]string{{"v1.3", "0.1.2-r67"}, {"1.10", "v1.9"}, {"1.3.1-r1", "1.3"}, {"1.4", "1.3.9-r101"}} {
+		if !newer(pair[0], pair[1]) || newer(pair[1], pair[0]) {
+			t.Fatalf("invalid order %v", pair)
+		}
+	}
+	for _, bad := range []string{"1", "1.3-r1", "v1.3/other", "v1.3-rc", "v1.3.4-r", "v1.3\n", "v1.3?x", "v1.3.4.5"} {
+		if _, ok := versionParts(bad); ok {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	if newer("v1.3", "1.3") || assetFor("v1.3", false) != "dj4g-agent_1.3_aarch64_cortex-a53.ipk" || packageForLayout("v1.3", true, true) != "dj4g-agent-q2-1.3.apk" {
+		t.Fatal("wrong package name or comparison")
+	}
+}

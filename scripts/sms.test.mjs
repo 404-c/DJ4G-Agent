@@ -297,3 +297,16 @@ test('same number on two SIMs never shares a reply, including a swap at confirma
  await swap('sim-A');reply();assert.equal(t.body.value,'private A');
  assert.equal(t.sends().length,0);
 });
+
+test('clear follows refresh outside the inbox scroll area and disappears with filters',async()=>{
+ const t=await setup(null,{total:1,revision:'f'.repeat(32),msgs:[{id:'123',peer:'fixture'}]});
+ const tools=t.elements.find(e=>e.className.includes('as-sms-tools'));
+ const list=t.elements.find(e=>e.className.includes('as-sms-list'));
+ assert.deepEqual(tools.children.map(n=>n.textContent),['按号码分组','只看未读','刷新短信','清空全部短信']);
+ assert.ok(!list.textContent.includes('清空全部短信'));
+ const clear=t.button('清空全部短信');
+ await t.button('只看未读').attrs.click();
+ assert.ok(!tools.textContent.includes('清空全部短信'));
+ await clear.attrs.click();
+ assert.ok(!t.requests.some(x=>x.method==='sms_delete_all'));
+});

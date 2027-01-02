@@ -117,6 +117,17 @@ func phoneSMS(m *smsMessage) smsItem {
 	v := toSMS(&hideckSMS{m.ID, m.Peer, m.Sender, m.Recipient, m.Content, m.Type, m.Timestamp})
 	v.Received = m.Received
 	line := m.line()
+	// Slot 1 alone cannot identify a historical SIM. Do not let iOS merge
+	// unbound legacy deliveries into the current subscription.
+	if line.Account == "" {
+		v.SimSlot = ""
+		line = smsLine{}
+	}
+	if line.Account != "" && line.AgentID == localAgentID && line.SubID == 0 {
+		if known := lineFor(currentOwner()); known.Account == line.Account {
+			line.SubID = known.SubID
+		}
+	}
 	if line.AgentID != "" {
 		v.AgentID = line.AgentID
 	}

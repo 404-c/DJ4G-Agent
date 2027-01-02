@@ -87,7 +87,9 @@ func runRelay() {
 			return
 		}
 
-		recordCloudMedia(r.URL.Path, body, logger)
+		if !cloudagent.PrivateActive() {
+			recordCloudMedia(r.URL.Path, body, logger)
+		}
 		injected := false
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/events/heartbeat" {
 			if nb, ok := injectHeartbeat(body); ok {
@@ -173,22 +175,16 @@ func injectHeartbeat(body []byte) ([]byte, bool) {
 	hb["device_name"] = deviceprofile.Name
 	hb["manufacturer"] = deviceprofile.Manufacturer
 	hb["model"] = deviceprofile.Model
-	line := lineSnapshot(currentOwner())
-	slot := line.slot()
+	owner := currentOwner()
+	line := lineSnapshot(owner)
 	hb["phone_number"] = line.Number
-	if sig, ok := moduleSignalForHeartbeat(); ok && line.Account != "" {
-		level := sig.level
-		if level > 4 {
-			level = 4 // relay 的合法区间是 0..4
-		}
-		slot["signal"] = map[string]any{"level": level, "observed_at_ms": sig.observedAtMS}
-		hb["signal_dbm"] = sig.dbm
-		hb["signal_observed_at_ms"] = sig.observedAtMS
-		// Signal strength does not prove network registration. Preserve CREG.
-	}
+	delete(hb, "signal_dbm")
+	delete(hb, "signal_observed_at_ms")
+	delete(hb, "signal_level")
 	hb["sim_slots"] = []any{}
 	if line.Account != "" {
-		hb["sim_slots"] = []any{slot}
+		hb["sim_slots"] = []any{line.slot()}
+		attachSignal(hb, owner, time.Now())
 	}
 	// 模组没有电池：不报 battery（App 显示「电量待刷新」），并剥离上游残留。
 	delete(hb, "battery")
@@ -200,30 +196,6 @@ func injectHeartbeat(body []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return out, true
-}
-
-type heartbeatSignal struct {
-	level        int
-	dbm          int
-	observedAtMS int64
-}
-
-func moduleSignalForHeartbeat() (heartbeatSignal, bool) {
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://127.0.0.1:8575/api/sim/signal")
-	if err != nil {
-		return heartbeatSignal{}, false
-	}
-	defer resp.Body.Close()
-	var out struct {
-		Level        int   `json:"level"`
-		DBM          int   `json:"dbm"`
-		ObservedAtMS int64 `json:"observed_at_ms"`
-	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&out) != nil || out.ObservedAtMS == 0 {
-		return heartbeatSignal{}, false
-	}
-	return heartbeatSignal{level: out.Level, dbm: out.DBM, observedAtMS: out.ObservedAtMS}, true
 }
 
 func injectSimSlot(body []byte, slot string) ([]byte, bool) {
@@ -250,6 +222,9 @@ func injectSimSlot(body []byte, slot string) ([]byte, bool) {
 // agent 拉到 call_control 命令后只做 complete、不落到本地桥，
 // 导致锁屏/后台拒接对呼叫方无效。这里按命令补一次本地执行，幂等：没有在途通话就跳过。
 func maybeExecuteLocal(r *http.Request, respBody []byte, logger *log.Logger) {
+	if cloudagent.PrivateActive() {
+		return
+	}
 	if r.Method != http.MethodPost || (r.URL.Path != "/v2/commands/pull" && r.URL.Path != "/v1/commands/pull") {
 		return
 	}
@@ -408,7 +383,12 @@ func commandSeen(id string) bool {
 // cloudRelayCommandsEnabled 读取 push.json：只有显式 cloud_enabled=false 才把
 // 云端命令通道视为关闭（用户切到纯本地/VoWLAN）。缺省字段按启用处理，避免旧
 // 配置把云端模式误关。
+var privateOnlyCommands bool
+
 func cloudRelayCommandsEnabled() bool {
+	if privateOnlyCommands && !cloudagent.PrivateActive() {
+		return false
+	}
 	raw, err := os.ReadFile("/opt/airsim/data/push.json")
 	if err != nil {
 		return true
@@ -472,11 +452,15 @@ func fastCommandPoller(logger *log.Logger) {
 		body, _ := json.Marshal(map[string]string{
 			"device_id": push.DeviceID, "device_secret": push.DeviceSecret, "agent_id": agentID,
 		})
-		if base := effectiveRelayBase(); base != clientBase {
+		base := boundRelay(push.DeviceID, push.DeviceSecret)
+		if base == "" {
+			continue
+		}
+		if base != clientBase {
 			client = relayHTTPClient(8 * time.Second)
 			clientBase = base
 		}
-		req, err := http.NewRequest(http.MethodPost, effectiveRelayBase()+"/v2/commands/pull", bytes.NewReader(body))
+		req, err := http.NewRequest(http.MethodPost, base+"/v2/commands/pull", bytes.NewReader(body))
 		if err != nil {
 			logger.Print("fast poll: invalid endpoint")
 			continue
@@ -588,6 +572,9 @@ func execDTMF(digit string, logger *log.Logger) (map[string]any, error) {
 }
 
 func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdentity, agentID string, logger *log.Logger) {
+	if boundRelay(push.DeviceID, push.DeviceSecret) == "" {
+		return
+	}
 	typ, _ := cmd["type"].(string)
 	id, _ := cmd["command_id"].(string)
 	debugAdd("cloud-command", "request", "云端命令 "+typ, "", map[string]string{"command_id": id})
@@ -700,7 +687,7 @@ func handleRelayCommand(cmd map[string]any, client *http.Client, push pushIdenti
 					if gen > 0 && gen < 1<<53 && float64(uint64(gen)) == gen {
 						generation = uint64(gen)
 					}
-					writeCloudMediaCreds(cid, uuid, secret, "outgoing", peer, generation, logger)
+					writeCloudMediaCreds(cid, uuid, secret, "outgoing", peer, generation, push, logger)
 				}
 			}
 		}
@@ -788,7 +775,14 @@ func completeCommandResult(client *http.Client, deviceID, secret, agentID, comma
 		payload["error"] = errMsg
 	}
 	body, _ := json.Marshal(payload)
-	req, _ := http.NewRequest(http.MethodPost, effectiveRelayBase()+"/v2/commands/complete", bytes.NewReader(body))
+	base := boundRelay(deviceID, secret)
+	if base == "" {
+		return
+	}
+	req, err := http.NewRequest(http.MethodPost, base+"/v2/commands/complete", bytes.NewReader(body))
+	if err != nil {
+		return
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if resp, err := client.Do(req); err == nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 2048))
@@ -903,6 +897,7 @@ func recordCloudMedia(path string, body []byte, logger *log.Logger) {
 		dir = "outgoing"
 	}
 	rec := map[string]any{
+		"origin":  relayWSBaseURL(),
 		"call_id": v.CallID, "call_uuid": v.CallUUID, "call_secret": v.Secret,
 		"direction": dir, "generation": v.Generation, "peer_call_id": v.CallID,
 		"expires_at": v.ExpiresAt, "event": v.Event, "updated_at": time.Now().Unix(),
@@ -995,7 +990,11 @@ func postCallState(push pushIdentity, agentID, callID, callUUID string, generati
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 		"trace_id":  "shim-" + callID + "-" + phase,
 	})
-	req, err := http.NewRequest(http.MethodPost, effectiveRelayBase()+"/v2/events/call-state", bytes.NewReader(body))
+	base := boundRelay(push.DeviceID, push.DeviceSecret)
+	if base == "" {
+		return
+	}
+	req, err := http.NewRequest(http.MethodPost, base+"/v2/events/call-state", bytes.NewReader(body))
 	if err != nil {
 		return
 	}
@@ -1042,7 +1041,11 @@ func postCallStateOnce(push pushIdentity, agentID, callID, callUUID string, gene
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 		"trace_id":  "shim-retry-" + callID + "-" + phase,
 	})
-	req, err := http.NewRequest(http.MethodPost, effectiveRelayBase()+"/v2/events/call-state", bytes.NewReader(body))
+	base := boundRelay(push.DeviceID, push.DeviceSecret)
+	if base == "" {
+		return
+	}
+	req, err := http.NewRequest(http.MethodPost, base+"/v2/events/call-state", bytes.NewReader(body))
 	if err != nil {
 		return
 	}
@@ -1059,8 +1062,13 @@ func postCallStateOnce(push pushIdentity, agentID, callID, callUUID string, gene
 
 // writeCloudMediaCreds 模拟 relay 的 /v2/events/call 凭据落盘，让云端媒体桥
 // 能处理呼出电话（原版 agent 在 dial 命令里直接拿到 call_uuid/call_secret）。
-func writeCloudMediaCreds(callID, callUUID, secret, direction, peer string, generation uint64, logger *log.Logger) {
+func writeCloudMediaCreds(callID, callUUID, secret, direction, peer string, generation uint64, push pushIdentity, logger *log.Logger) {
+	base := boundRelay(push.DeviceID, push.DeviceSecret)
+	if base == "" {
+		return
+	}
 	rec := map[string]any{
+		"origin":  "wss://" + strings.TrimPrefix(base, "https://"),
 		"call_id": callID, "call_uuid": callUUID, "call_secret": secret,
 		"direction": direction, "peer_call_id": peer, "generation": generation,
 		"event": direction + "_call", "updated_at": time.Now().Unix(),
@@ -1124,7 +1132,12 @@ func commandSocketLoop(logger *log.Logger) {
 		if agentID == "" {
 			agentID = localAgentID
 		}
-		target := effectiveRelayWSBase() + "/v2/devices/" + url.PathEscape(push.DeviceID) +
+		base := boundRelay(push.DeviceID, push.DeviceSecret)
+		if base == "" {
+			time.Sleep(3 * time.Second)
+			continue
+		}
+		target := "wss://" + strings.TrimPrefix(base, "https://") + "/v2/devices/" + url.PathEscape(push.DeviceID) +
 			"/commands/connect?agent_id=" + url.QueryEscape(agentID)
 		h := http.Header{}
 		h.Set("Authorization", "Bearer "+push.DeviceSecret)
@@ -1161,15 +1174,22 @@ func commandSocketLoop(logger *log.Logger) {
 		backoff = 3 * time.Second
 		relayWSConnected.Store(true)
 		logger.Printf("command ws: connected")
-		client := &http.Client{Timeout: 20 * time.Second}
+		client := &http.Client{Timeout: 20 * time.Second, CheckRedirect: noRelayRedirect}
 		stop := make(chan struct{})
 		go func() {
+			check := time.NewTicker(time.Second)
+			defer check.Stop()
 			ticker := time.NewTicker(20 * time.Second)
 			defer ticker.Stop()
 			for {
 				select {
 				case <-stop:
 					return
+				case <-check.C:
+					if boundRelay(push.DeviceID, push.DeviceSecret) != base {
+						_ = conn.Close()
+						return
+					}
 				case <-ticker.C:
 					if err := conn.WriteControl(websocket.PingMessage, []byte("keepalive"), time.Now().Add(5*time.Second)); err != nil {
 						_ = conn.Close()

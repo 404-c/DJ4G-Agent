@@ -49,6 +49,43 @@ func relayWSBaseURL() string {
 }
 
 // pushRelayURL 读取 push.json 里 App 实际选择的 relay 地址。
+func boundRelay(id, secret string) string {
+	if id == "" || secret == "" || relayLocalModeBlocked() {
+		return ""
+	}
+	raw, err := os.ReadFile(pushRegistrationPath)
+	if err != nil {
+		return ""
+	}
+	return relayForRegistration(raw, id, secret)
+}
+
+func relayForRegistration(raw []byte, id, secret string) string {
+	var r struct {
+		smsPushRegistration
+		Enabled *bool `json:"cloud_enabled"`
+		Local   bool  `json:"local_mode"`
+	}
+	if json.Unmarshal(raw, &r) != nil || r.Local || r.Enabled != nil && !*r.Enabled || r.DeviceID != id || r.DeviceSecret != secret {
+		return ""
+	}
+	return registrationBase(r.smsPushRegistration)
+}
+
+func registrationBase(r smsPushRegistration) string {
+	if r.RelayMode == "private_v1" {
+		return secureBase(r.RelayURL)
+	}
+	if r.RelayMode != "" {
+		return ""
+	}
+	base := pushRelayBase(r.RelayURL)
+	if base != "" && relayIsOurPublicURL(base) {
+		return relayBaseURL()
+	}
+	return base
+}
+
 func pushRelayURL() string {
 	raw, err := os.ReadFile("/opt/airsim/data/push.json")
 	if err != nil {
@@ -86,14 +123,12 @@ func relayIsOurPublicURL(p string) bool {
 }
 
 func deviceRelayBaseURL() string {
-	p := pushRelayURL()
-	if p == "" {
+	raw, err := os.ReadFile(pushRegistrationPath)
+	var r smsPushRegistration
+	if err != nil || json.Unmarshal(raw, &r) != nil {
 		return ""
 	}
-	if relayIsOurPublicURL(p) {
-		return relayBaseURL()
-	}
-	return p
+	return registrationBase(r)
 }
 
 func deviceRelayWSBaseURL() string {

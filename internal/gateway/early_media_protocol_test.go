@@ -325,3 +325,18 @@ func TestEarlySecondSessionCannotOverlap(t *testing.T) {
 	first.Close()
 	awaitEarlyClosed(t, first, done)
 }
+
+func TestR65EarlyGrantClockMargin(t *testing.T) {
+	g, key, _ := earlyTestGateway(t)
+	before := time.Now().Unix()
+	grant := grantFor(t, g, key, "clock-margin-early-nonce")
+	after := time.Now().Unix()
+	if grant.ExpiresAt < before+25 || grant.ExpiresAt > after+25 {
+		t.Fatal("unexpected grant lifetime")
+	}
+	for _, now := range []int64{after - 5, after - 1, after, after + 15} {
+		if grant.ExpiresAt <= now || grant.ExpiresAt > now+30 {
+			t.Fatal("outside client acceptance window")
+		}
+	}
+}

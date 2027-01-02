@@ -157,7 +157,7 @@ var integratedQueue atomic.Bool
 func UseIntegratedCommandLoop() { integratedQueue.Store(true) }
 
 func (a *agent) syncCloudCommandsOnce() error {
-	if integratedQueue.Load() {
+	if integratedQueue.Load() || PrivateActive() {
 		return nil
 	}
 	registration, ready := a.push.commandRegistration()

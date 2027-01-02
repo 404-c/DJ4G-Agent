@@ -27,6 +27,9 @@ func normalizePushRelayFile(path string) (bool, error) {
 	if json.Unmarshal(raw, &doc) != nil {
 		return false, nil
 	}
+	if doc["relay_mode"] == "private_v1" {
+		return false, nil
+	}
 	cur, _ := doc["relay_url"].(string)
 	if !shouldRewriteRelay(cur) {
 		return false, nil

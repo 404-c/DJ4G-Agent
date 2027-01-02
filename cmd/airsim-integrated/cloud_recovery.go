@@ -41,7 +41,7 @@ func (s *cloudStall) due(now time.Time, frames uint64, eligible bool) bool {
 	return true
 }
 func (c creds) sameMedia(other creds) bool {
-	return c.CallID == other.CallID && c.CallUUID == other.CallUUID && c.Generation == other.Generation && c.PeerID == other.PeerID && c.Secret == other.Secret && c.Direction == other.Direction
+	return c.Origin == other.Origin && c.CallID == other.CallID && c.CallUUID == other.CallUUID && c.Generation == other.Generation && c.PeerID == other.PeerID && c.Secret == other.Secret && c.Direction == other.Direction
 }
 func (c creds) qualified() bool {
 	if c.CallID == "" || c.CallUUID == "" || c.Generation == 0 || c.PeerID == "" || c.Secret == "" {
@@ -94,21 +94,22 @@ func cloudCallState(ctx context.Context, id string) (keep, active bool) {
 	return false, false
 }
 
-func sendRecovery(ctx context.Context, ws *websocket.Conn, c creds, path string, network *audio.CloudProgress, observed uint64) {
+func sendRecovery(ctx context.Context, ws *websocket.Conn, c creds, path string, network *audio.CloudProgress, observed uint64) bool {
 	for _, status := range []string{"active", "uplink_stalled"} {
 		if _, active := cloudCallState(ctx, c.CallID); !active || !c.ownsMedia(ctx, path) {
-			return
+			return false
 		}
 		wsWriteMu.Lock()
 		if ctx.Err() != nil || network.Frames.Load() != observed {
 			wsWriteMu.Unlock()
-			return
+			return false
 		}
 		_ = ws.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		err := ws.WriteMessage(websocket.TextMessage, c.statusBody(status))
 		wsWriteMu.Unlock()
 		if err != nil {
-			return
+			return false
 		}
 	}
+	return true
 }

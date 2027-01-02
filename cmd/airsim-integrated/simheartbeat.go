@@ -40,7 +40,7 @@ func fetchJSON(url string, out any) bool {
 		return false
 	}
 	defer resp.Body.Close()
-	return json.NewDecoder(resp.Body).Decode(out) == nil
+	return resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(out) == nil
 }
 
 func buildSIMHeartbeat() (*simHeartbeatFile, bool) {
@@ -58,12 +58,6 @@ func buildSIMHeartbeat() (*simHeartbeatFile, bool) {
 	if !fetchJSON("http://127.0.0.1:8575/api/status", &st) {
 		return nil, false
 	}
-	var sig struct {
-		Level        int   `json:"level"`
-		DBM          int   `json:"dbm"`
-		ObservedAtMS int64 `json:"observed_at_ms"`
-	}
-	haveSignal := fetchJSON("http://127.0.0.1:8575/api/sim/signal", &sig) && sig.ObservedAtMS > 0
 	hb := &simHeartbeatFile{
 		PhoneNumber: st.PhoneNumber,
 		UpdatedAt:   time.Now().UTC(),
@@ -78,25 +72,14 @@ func buildSIMHeartbeat() (*simHeartbeatFile, bool) {
 		hb.CellularRegistration = "搜索中"
 	case "denied":
 		hb.CellularRegistration = "被拒绝"
+	case "unregistered":
+		hb.CellularRegistration = "未注册"
 	default:
-		if hb.CellularState != "" {
-			hb.CellularRegistration = "未注册"
-		}
+		hb.CellularRegistration = "状态未知"
 	}
-	if haveSignal {
-		level := sig.Level
-		if level > 4 {
-			level = 4
-		}
-		if level < 0 {
-			level = 0
-		}
-		dbm := sig.DBM
-		hb.SignalDBM = &dbm
-		hb.SignalObservedAtMS = sig.ObservedAtMS
-		if len(st.Slots) == 1 {
-			st.Slots[0]["signal"] = map[string]any{"level": level, "observed_at_ms": sig.ObservedAtMS}
-		}
+	if st.SignalLevel != nil && st.SignalDBM != nil && st.ObservedAtMS > 0 && len(st.Slots) == 1 {
+		hb.SignalDBM = st.SignalDBM
+		hb.SignalObservedAtMS = st.ObservedAtMS
 	}
 	hb.SimSlots = st.Slots
 	return hb, hb.CellularState != "" || len(hb.SimSlots) > 0

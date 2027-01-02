@@ -15,6 +15,7 @@ import (
 const archiveLimit = 200
 
 type archivedCall struct {
+	EndIssue  string               `json:"end_issue,omitempty"`
 	Quality   *audio.QualityReport `json:"quality,omitempty"`
 	ID        string               `json:"id"`
 	Number    string               `json:"number"`
@@ -27,6 +28,7 @@ type archivedCall struct {
 	Files     []string             `json:"recordings,omitempty"`
 }
 type callArchive struct {
+	current         func() string
 	reports         map[string]*audio.QualityReport
 	mu              sync.Mutex
 	path            string
@@ -53,7 +55,7 @@ func (a *callArchive) add(h callRecord, end time.Time) {
 	if a == nil || h.ID == "" {
 		return
 	}
-	row := archivedCall{ID: h.ID, Number: h.Number, Direction: h.Direction, Started: h.StartedAt, Ended: ts(end), Missed: h.Missed, Connected: h.ConnectedAt != nil}
+	row := archivedCall{EndIssue: h.EndIssue, ID: h.ID, Number: h.Number, Direction: h.Direction, Started: h.StartedAt, Ended: ts(end), Missed: h.Missed, Connected: h.ConnectedAt != nil}
 	if h.ConnectedAt != nil {
 		if start, err := time.Parse(time.RFC3339, *h.ConnectedAt); err == nil {
 			row.Duration = max(0, end.Unix()-start.Unix())
@@ -114,13 +116,17 @@ func (a *callArchive) missed() []archivedCall {
 }
 func (a *callArchive) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /maintenance/call-history", func(w http.ResponseWriter, r *http.Request) {
+		var live *audio.QualityReport
+		if a.current != nil {
+			live = audio.LiveQuality(a.current())
+		}
 		a.mu.Lock()
 		rows := slices.Clone(a.rows)
 		rev := smsDigest(rows)[:32]
 		unsaved := a.failed || a.unsaved
 		a.mu.Unlock()
 		w.Header().Set("Cache-Control", "no-store")
-		vWriteJSON(w, 200, map[string]any{"ok": true, "rows": rows, "revision": rev, "unsaved": unsaved})
+		vWriteJSON(w, 200, map[string]any{"ok": true, "rows": rows, "live_quality": live, "revision": rev, "unsaved": unsaved})
 	})
 	mux.HandleFunc("POST /maintenance/call-history/clear/{revision}", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()

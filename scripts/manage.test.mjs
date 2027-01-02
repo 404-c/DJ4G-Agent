@@ -149,3 +149,12 @@ test('local install never replays old manual start instructions',async()=>{
  assert.ok(h.nodes.some(n=>n.textContent.includes('上次在线更新至 v0.1.2-r50')));
  assert.ok(!h.nodes.some(n=>n.textContent.includes('请启动服务')));
 });
+
+test('two-part stable release is selectable, malformed targets stay disabled',async()=>{
+ for(const [latest,disabled] of [['v1.3',false],['v1.3/other',true],['v1.3-rc',true]]){
+  const t=setup();
+  t.updates({ok:true,busy:false,cache:{previews:true,result:{status:'available',latest}},job:{phase:'idle'}});
+  await t.poll();
+  assert.equal(t.button('下载并更新').disabled,disabled,latest);
+ }
+});

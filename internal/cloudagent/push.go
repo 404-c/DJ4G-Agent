@@ -25,6 +25,7 @@ import (
 // APNs provider credentials never live on the phone or the module; the HTTPS
 // relay is the only component that owns the Apple .p8 key.
 type pushRegistration struct {
+	RelayMode                    string   `json:"relay_mode,omitempty"`
 	commandEpoch                 uint64   // runtime-only, never serialized
 	relayEpoch                   uint64   // runtime-only operation generation
 	CloudEnabled                 *bool    `json:"cloud_enabled,omitempty"`
@@ -160,6 +161,7 @@ type agentHeartbeatEvent struct {
 }
 
 type pushManager struct {
+	registrationMu   sync.Mutex
 	commandConnected bool
 	commandSocket    *cloudWebSocket
 	commandRetryAt   time.Time
@@ -200,6 +202,11 @@ func newPushManager(configPath string) *pushManager {
 		smsDelivered: map[string]bool{},
 		smsInFlight:  map[string]bool{},
 	}
+	if recoverRelay(configPath) != nil {
+		manager.lastError = "中继配置恢复失败"
+		manager.relayGate = newRelayEgress(true)
+		return manager
+	}
 	data, err := os.ReadFile(configPath)
 	if err == nil {
 		if decodeErr := json.Unmarshal(data, &manager.config); decodeErr != nil {
@@ -209,6 +216,11 @@ func newPushManager(configPath string) *pushManager {
 			} else {
 				manager.lastError = "读取推送配置失败: " + decodeErr.Error()
 			}
+		}
+		if manager.config.RelayMode != "" && !validPrivate(manager.config) {
+			manager.config = pushRegistration{}
+			manager.lastError = "自建中继配置异常"
+			return manager
 		}
 		if normalized := normalizePushRelayURL(manager.config.RelayURL); normalized != manager.config.RelayURL {
 			manager.config.RelayURL = normalized
@@ -333,7 +345,10 @@ func validatePushRegistration(registration pushRegistration) error {
 	if len(registration.DeviceSecret) < 16 || len(registration.DeviceSecret) > 512 {
 		return errors.New("device_secret 无效")
 	}
-	if registration.VoIPToken == "" && registration.AlertToken == "" && registration.WatchVoIPToken == "" && registration.LiveActivityPushToStartToken == "" {
+	if registration.RelayMode != "" && !validPrivate(registration) {
+		return errPrivate
+	}
+	if registration.RelayMode == "" && registration.VoIPToken == "" && registration.AlertToken == "" && registration.WatchVoIPToken == "" && registration.LiveActivityPushToStartToken == "" {
 		return errors.New("至少需要一个 APNs token")
 	}
 	if !validOptionalPushToken(registration.VoIPToken) {
@@ -367,6 +382,17 @@ func validatePushRegistration(registration pushRegistration) error {
 }
 
 func (p *pushManager) store(registration pushRegistration) error {
+	p.registrationMu.Lock()
+	defer p.registrationMu.Unlock()
+	p.mu.Lock()
+	private := p.config.RelayMode != ""
+	p.mu.Unlock()
+	if private || registration.RelayMode != "" {
+		return errPrivate
+	}
+	return p.storeUnlocked(registration)
+}
+func (p *pushManager) storeUnlocked(registration pushRegistration) error {
 	p.mu.Lock()
 	pairedAgentID := p.config.AndroidAgentID
 	p.mu.Unlock()
@@ -504,7 +530,7 @@ func (p *pushManager) status() pushStatus {
 	baseReady := cloudEnabled && p.config.DeviceID != "" && p.config.RelayURL != ""
 	return pushStatus{
 		CloudEnabled:     cloudEnabled,
-		Configured:       p.config.LocalMode || baseReady && (p.config.VoIPToken != "" || p.config.AlertToken != "" || p.config.WatchVoIPToken != ""),
+		Configured:       p.config.LocalMode || baseReady && (p.config.RelayMode == privateMode || p.config.VoIPToken != "" || p.config.AlertToken != "" || p.config.WatchVoIPToken != ""),
 		CallPushReady:    baseReady && (p.config.VoIPToken != "" || p.config.WatchVoIPToken != ""),
 		MessagePushReady: baseReady && p.config.AlertToken != "",
 		DeviceID:         p.config.DeviceID,
@@ -536,6 +562,12 @@ func (p *pushManager) sendRegistration() error {
 		registration.AgentMediaCapabilities,
 		registration.ForceLegacyPCM,
 	)
+	if registration.RelayMode == privateMode {
+		if !validPrivate(registration) {
+			return errPrivate
+		}
+		return p.postJSON(client, registration.RelayURL+"/v1/devices/register", privatePayload(registration))
+	}
 	return p.postJSON(client, registration.RelayURL+"/v1/devices/register", registration)
 }
 

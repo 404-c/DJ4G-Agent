@@ -203,6 +203,18 @@ func RunWithWebRecorder(args []string, sink audio.WebFrameSink) {
 	if d.bridge.UseCallVolume("/etc/airsim/call-volume.json") {
 		d.gateway.AppPCMHello = audio.AppPCMHello
 		d.bridge.WebFrame = sink
+		d.gateway.PrivateRelay = cloudagent.PrivateRelay
+		d.gateway.RelayIdle = func(ctx context.Context) bool {
+			ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:8575/maintenance/idle", nil)
+			res, err := d.client.Do(req)
+			if err != nil {
+				return false
+			}
+			res.Body.Close()
+			return res.StatusCode == http.StatusNoContent
+		}
 	}
 	// 本机预热入口：响铃阶段先把 QDC507 的 capture/playback 拉起来，
 	// 接听时会话直接接管，避免接通头一两秒没声音。
@@ -408,8 +420,17 @@ func (d *daemon) status(w http.ResponseWriter, r *http.Request) {
 	d.adMu.Lock()
 	bonjour := d.advertisement != nil
 	d.adMu.Unlock()
+	// Independent local probes share the request deadline. A stalled modem
+	// must not consume the whole management request in sequential timeouts.
+	var wg sync.WaitGroup
+	var sim, relay map[string]any
+	var agent any
+	wg.Go(func() { sim = d.agentGet(r.Context(), "/api/status") })
+	wg.Go(func() { relay = d.agentGet(r.Context(), "/api/push/status") })
+	wg.Go(func() { agent = d.agentHealth(r.Context()) })
 	calls := d.callsSnapshot(r.Context())
-	write(w, 200, map[string]any{"product": "AirSIM for DJ4G", "version": version, "build_source": buildSource, "running": true, "lan_ip": d.lan, "tunnel_ip": d.tunnel, "pairing_port": d.settings.PairPort, "control_port": d.settings.ControlPort, "pcm_port": d.settings.PCMPort, "mode": d.settings.Mode, "bonjour_pairing": session != nil && bonjour, "agent_id": d.deviceID, "pairing": session, "paired_this_boot": paired, "audio": d.bridge.Status(), "gateway": d.gateway.Diagnostics(), "devices": dev, "audio_available": e == nil, "agent": d.agentHealth(), "sim": d.agentGet("/api/status"), "relay": d.agentGet("/api/push/status"), "call_active": !calls.Available || len(calls.Calls) > 0, "calls": calls})
+	wg.Wait()
+	write(w, 200, map[string]any{"product": "AirSIM for DJ4G", "version": version, "build_source": buildSource, "running": true, "lan_ip": d.lan, "tunnel_ip": d.tunnel, "pairing_port": d.settings.PairPort, "control_port": d.settings.ControlPort, "pcm_port": d.settings.PCMPort, "mode": d.settings.Mode, "bonjour_pairing": session != nil && bonjour, "agent_id": d.deviceID, "pairing": session, "paired_this_boot": paired, "audio": d.bridge.Status(), "gateway": d.gateway.Diagnostics(), "devices": dev, "audio_available": e == nil, "agent": agent, "sim": sim, "relay": relay, "call_active": !calls.Available || len(calls.Calls) > 0, "calls": calls})
 }
 
 func (d *daemon) callActive() bool {
@@ -445,18 +466,30 @@ func (d *daemon) refreshNumber(w http.ResponseWriter, r *http.Request) {
 	}
 	write(w, 200, map[string]any{"ok": true, "phone_number": identity["phone_number"]})
 }
-func (d *daemon) agentGet(path string) map[string]any {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+func (d *daemon) agentGet(parent context.Context, path string) map[string]any {
+	limit := time.Second
+	unavailable := map[string]any{}
+	if path == "/api/status" {
+		limit = 1800 * time.Millisecond
+		unavailable["reg_status_text"] = "语音接口未返回注册状态"
+	}
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", "http://127.0.0.1:8575"+path, nil)
 	resp, e := d.client.Do(req)
 	if e != nil {
-		return map[string]any{}
+		if path == "/api/status" && ctx.Err() == context.DeadlineExceeded {
+			unavailable["reg_status_text"] = "语音接口超时，注册状态未知"
+		}
+		return unavailable
 	}
 	defer resp.Body.Close()
+	if path == "/api/status" && resp.StatusCode == http.StatusGatewayTimeout {
+		unavailable["reg_status_text"] = "语音接口超时，注册状态未知"
+	}
 	var data map[string]any
 	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&data) != nil {
-		return map[string]any{}
+		return unavailable
 	}
 	// Only return selected status and this SIM's own number; never credentials.
 	result := map[string]any{}
@@ -465,10 +498,13 @@ func (d *daemon) agentGet(path string) map[string]any {
 			result[key] = value
 		}
 	}
+	if path == "/api/status" && result["reg_status_text"] == nil {
+		result["reg_status_text"] = "注册状态未知"
+	}
 	return result
 }
-func (d *daemon) agentHealth() any {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+func (d *daemon) agentHealth(parent context.Context) any {
+	ctx, cancel := context.WithTimeout(parent, time.Second)
 	defer cancel()
 	r, _ := http.NewRequestWithContext(ctx, "GET", "http://127.0.0.1:8575/api/health", nil)
 	resp, e := d.client.Do(r)
@@ -606,6 +642,10 @@ func (d *daemon) claim(w http.ResponseWriter, r *http.Request) {
 	var policy cloudagent.SMSSecrets
 	cloudagent.SMSPolicyMu.Lock()
 	defer cloudagent.SMSPolicyMu.Unlock()
+	if reg["relay_mode"] != nil || cloudagent.PrivateActive() {
+		write(w, 409, map[string]string{"error": "restore_relay_before_pairing"})
+		return
+	}
 	if localMode {
 		if enabled, _ := reg["cloud_enabled"].(bool); enabled {
 			write(w, 400, map[string]string{"error": "local_mode_cloud_conflict"})

@@ -323,3 +323,40 @@ test('call report separates grouped microphone arrivals and quiet reserve from r
  assert.ok(page.textContent.includes('已补过的迟到静音 10 帧 · 非静音丢帧 0 帧 · 回声保护 5 帧'));
  assert.ok(!page.textContent.includes('undefined'));
 });
+
+test('single timeline joins exact paths once and keeps older recordings searchable',async()=>{
+ const h=harness(), f='2027-01-01/call-100000-in-5550101',old='2026-12-31/call-100000-in-5550101';
+ h.replies.call_history={ok:true,revision:'h',rows:[
+  {id:'one',number:'5550101',direction:'incoming',connected:true,started_at:'2027-01-01T10:00:00Z',recordings:[f+'.wav',f+'.wav']},
+  {id:'two',number:'5550101',direction:'incoming',missed:true,recordings:['missing.wav']}]};
+ h.replies.recordings_list={ok:true,revision:'rev1',files:[f+'.wav',f+'-local.wav',old+'.wav'].map(name=>({name,size:16044}))};
+ const page=h.load('view.airsim.messages_v51').render();await tick();
+ const find=label=>h.walk(page).find(n=>n.textContent===label), log=page.querySelector('.as-unified-log');
+ assert.equal(page.querySelectorAll('.as-log-card').length,1);
+ assert.equal(log.querySelectorAll('article').length,3);
+ assert.equal(log.querySelectorAll('summary').length,2);
+ assert.ok(log.textContent.includes('仅录音'));
+ find('只看录音').attrs.click();assert.equal(log.querySelectorAll('article').length,2);
+ find('管理').attrs.click();find('全选本页').attrs.click();
+ assert.ok(find('删除选中录音（2）'));assert.ok(find('清空全部录音').disabled);
+ const search=log.querySelector('input');search.value='2026-12-31';search.attrs.input();
+ assert.equal(log.querySelectorAll('article').length,1);assert.ok(find('删除选中录音').disabled);
+ find('全选本页').attrs.click();h.confirm(true);
+ h.replies.recordings_delete={ok:true,revision:'rev2',removed:1};
+ await find('删除选中录音（1）').attrs.click();
+ assert.deepEqual(h.requests.filter(x=>x.method==='recordings_delete').map(x=>x.args),[[old+'.wav','rev1']]);
+ assert.ok(!h.requests.some(x=>x.method==='call_history_clear'||x.method==='recordings_delete_all'));
+});
+
+test('a failed list does not hide the other source, and busy recordings cannot be removed',async()=>{
+ const h=harness();
+ h.replies.recordings_list={ok:true,busy:true,revision:'rev',files:[{name:'call-100000-in-5550101.wav'}]};
+ const page=h.load('view.airsim.messages_v51').render();await tick();
+ const find=label=>h.walk(page).find(n=>n.textContent===label);
+ assert.ok(find('查看录音'));assert.match(page.textContent,/通话记录读取失败/);
+ find('管理').attrs.click();assert.ok(find('清空全部录音').disabled);assert.ok(find('全选本页').disabled);
+ h.replies.call_history={ok:true,rows:[{number:'5550102',direction:'outgoing',connected:true}]};
+ h.replies.recordings_list={ok:false};
+ await find('刷新记录').attrs.click();
+ assert.ok(find('5550102'));assert.match(page.textContent,/录音读取失败/);
+});

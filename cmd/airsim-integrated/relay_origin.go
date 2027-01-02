@@ -89,11 +89,8 @@ func relayTLSName(base string) string {
 }
 
 func relayTLSConfig() *tls.Config {
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	if name := relayTLSName(effectiveRelayBase()); name != "" {
-		cfg.ServerName = name
-	}
-	return cfg
+	// Both net/http and gorilla derive SNI from the actual request.
+	return &tls.Config{MinVersion: tls.VersionTLS12}
 }
 
 // relayHTTPClient 用于访问 relay 的 HTTP 兜底接口（TLS 配置按当前自愈后的 base）。

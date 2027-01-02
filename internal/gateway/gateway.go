@@ -26,6 +26,8 @@ import (
 )
 
 type Gateway struct {
+	PrivateRelay      func(context.Context, string, []byte, []byte, func() bool, func() bool) ([]byte, error)
+	RelayIdle         func(context.Context) bool
 	AppPCMHello       string // Optional local backend greeting for authenticated App sessions.
 	mu                sync.Mutex
 	path, id          string
@@ -180,7 +182,7 @@ func allowed(method, path string) bool {
 	}
 	if method == "POST" {
 		switch path {
-		case "/api/calls/resolve", "/api/calls/history/ack", "/api/sms/send", "/api/sms/ack", "/api/sms/refresh", "/api/calls/dial", "/api/calls/answer", "/api/calls/reject", "/api/calls/hangup", "/api/calls/dtmf", "/api/calls/audio/mute", "/api/calls/audio/host/warmup", "/api/calls/audio/host/register", "/api/debug/clear":
+		case "/api/push/private", "/api/calls/resolve", "/api/calls/history/ack", "/api/sms/send", "/api/sms/ack", "/api/sms/refresh", "/api/calls/dial", "/api/calls/answer", "/api/calls/reject", "/api/calls/hangup", "/api/calls/dtmf", "/api/calls/audio/mute", "/api/calls/audio/host/warmup", "/api/calls/audio/host/register", "/api/debug/clear":
 			return true
 		}
 	}
@@ -217,6 +219,32 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer clear(key)
 	g.event("control_authenticated")
+	if r.URL.Path == "/api/push/private" {
+		if g.PrivateRelay == nil || g.RelayIdle == nil || r.URL.RequestURI() != r.URL.Path {
+			http.NotFound(w, r)
+			return
+		}
+		owner := watchOwner(key)
+		idle := func() bool {
+			g.mu.Lock()
+			valid := !g.closing && !g.pcm && g.hasClientLocked(owner)
+			g.mu.Unlock()
+			return valid && g.RelayIdle(r.Context())
+		}
+		sole := func() bool {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			return !g.closing && len(g.keys) == 1 && g.hasClientLocked(owner)
+		}
+		reply, err := g.PrivateRelay(r.Context(), g.id, key, body, idle, sole)
+		if err != nil {
+			http.Error(w, "configuration unavailable", 409)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(reply)
+		return
+	}
 	if r.URL.Path == "/api/calls/early-media" {
 		g.earlyMediaControl(w, r, key, nonce)
 		return
@@ -315,17 +343,22 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Only public line metadata belongs in the authenticated health response.
 // Never forward the raw modem status or arbitrary extension fields.
+type slotSignal struct {
+	Level    int   `json:"level"`
+	Observed int64 `json:"observed_at_ms"`
+}
 type identitySlot struct {
-	ID       string `json:"id"`
-	Label    string `json:"label"`
-	Number   string `json:"number,omitempty"`
-	Carrier  string `json:"carrier_name,omitempty"`
-	Index    int    `json:"slot_index"`
-	SubID    int    `json:"sub_id,omitempty"`
-	Default  bool   `json:"default"`
-	Voice    bool   `json:"is_default_voice"`
-	SMS      bool   `json:"is_default_sms"`
-	Embedded bool   `json:"is_embedded"`
+	Signal   *slotSignal `json:"signal,omitempty"`
+	ID       string      `json:"id"`
+	Label    string      `json:"label"`
+	Number   string      `json:"number,omitempty"`
+	Carrier  string      `json:"carrier_name,omitempty"`
+	Index    int         `json:"slot_index"`
+	SubID    int         `json:"sub_id,omitempty"`
+	Default  bool        `json:"default"`
+	Voice    bool        `json:"is_default_voice"`
+	SMS      bool        `json:"is_default_sms"`
+	Embedded bool        `json:"is_embedded"`
 }
 
 func (g *Gateway) agentIdentity(parent context.Context) (bool, string, []identitySlot) {
@@ -352,6 +385,14 @@ func (g *Gateway) agentIdentity(parent context.Context) (bool, string, []identit
 	}
 	if len(health.Slots) != 1 || health.Slots[0].ID == "" || health.Slots[0].Label == "" {
 		health.Slots = []identitySlot{}
+	}
+	for i, slot := range health.Slots {
+		if sig := slot.Signal; sig != nil {
+			age := time.Now().UnixMilli() - sig.Observed
+			if sig.Level < 0 || sig.Level > 4 || age < 0 || age > 60000 {
+				health.Slots[i].Signal = nil
+			}
+		}
 	}
 	return health.Canonical, health.Number, health.Slots
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 // Account is scoped to this gateway and SIM. SubID is a local compatibility
@@ -58,7 +59,7 @@ func observeLine(owner, number, carrier string) {
 	if len(digits) >= 7 && len(digits) <= 20 && digits == digitsOnly(v) {
 		line.Number = v
 	}
-	if v := strings.TrimSpace(carrier); len(v) <= 100 && !strings.ContainsAny(v, "\r\n\x00") {
+	if v := strings.TrimSpace(carrier); len(v) <= 100 && strings.IndexFunc(v, unicode.IsControl) < 0 {
 		line.Carrier = v
 	}
 	observedSMSLine.Store(&observedLine{line, time.Now()})

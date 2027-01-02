@@ -71,7 +71,8 @@ func (b *Bridge) openEarlyMedia(parent context.Context, start earlyCaptureStart)
 			gain, gainDB := downlinkAttenuation()
 			log.Printf("[early] reuse prewarmed capture (downlink %s dB)", gainDB)
 			down, _ := b.qdcGains(false)
-			return &prewarmEarlyStream{userGain: down, ReadCloser: preOut, preIn: preIn, cleanup: preCleanup, stop: stopFeed, cancel: func() {}, release: release, bridge: b, gain: gain}, nil
+			stream := &prewarmEarlyStream{userGain: down, ReadCloser: preOut, preIn: preIn, cleanup: preCleanup, stop: stopFeed, cancel: func() {}, release: release, bridge: b, gain: gain}
+			return &waitingStream{ReadCloser: stream, save: bindReport("")}, nil
 		}
 		// 预热不可用时不再新开采集：Quectel UAC 在通话音频路径建立前返回的是
 		// 无效数据（实测满幅 32768 噪声）。改为本地回铃音兜底，保证有提示音且无杂音。
@@ -258,8 +259,7 @@ type prewarmEarlyStream struct {
 // 软限幅。实测模组 USB 语音输出活动段 RMS ≈ -9 dBFS、峰值贴满刻度，原样转发
 // 听起来就是满幅噪声；衰减后才是可听的运营商提示音。
 //
-// 这里不再插入任何本地音：早媒体只转发运营商的真实接通前语音（用户要求
-// 去掉本地"嘟嘟"回铃音——它会在播报提前开始时被截断，听感反而异常）。
+// 等待音判定在外层按校准后的完整帧进行。
 func (s *prewarmEarlyStream) Read(p []byte) (int, error) {
 	n, err := s.ReadCloser.Read(p)
 	if n > 0 && s.bridge != nil {

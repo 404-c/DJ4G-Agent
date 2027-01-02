@@ -45,7 +45,7 @@ func applyLocalHeartbeat(dataDir string, event *agentHeartbeatEvent) {
 	if json.Unmarshal(raw, &hb) != nil {
 		return
 	}
-	if hb.UpdatedAt.IsZero() || time.Since(hb.UpdatedAt) > 2*time.Minute {
+	if age := time.Since(hb.UpdatedAt); hb.UpdatedAt.IsZero() || age < 0 || age > 2*time.Minute {
 		return
 	}
 	event.PhoneNumber = hb.PhoneNumber
@@ -61,12 +61,17 @@ func applyLocalHeartbeat(dataDir string, event *agentHeartbeatEvent) {
 	if hb.CellularRegistration != "" {
 		event.CellularRegistration = hb.CellularRegistration
 	}
-	if hb.SignalDBM != nil {
-		dbm := *hb.SignalDBM
-		event.SignalDBM = &dbm
-	}
-	if hb.SignalObservedAtMS > 0 {
+	// A freshly written heartbeat may still carry an older radio sample.
+	event.SignalDBM = nil
+	event.SignalObservedAtMS = 0
+	age := time.Now().UnixMilli() - hb.SignalObservedAtMS
+	if len(hb.SimSlots) == 1 && hb.SignalDBM != nil && age >= 0 && age <= 60000 {
+		event.SignalDBM = hb.SignalDBM
 		event.SignalObservedAtMS = hb.SignalObservedAtMS
+	} else {
+		for _, slot := range hb.SimSlots {
+			delete(slot, "signal")
+		}
 	}
 	if len(hb.SimSlots) > 0 {
 		event.ATOK = true

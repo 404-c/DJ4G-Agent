@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -265,14 +266,18 @@ func (c *hideck) at(cmd string, timeoutMs int) (string, error) {
 // ---------- 通话 ----------
 
 type liveCall struct {
-	ID          string
-	Index       int
-	Number      string
-	Direction   string
-	State       string
-	StartedAt   time.Time
-	UpdatedAt   time.Time
-	ConnectedAt time.Time
+	qmiHandle    uint8
+	qmiEnded     bool
+	emptySamples int
+	endIssue     string
+	ID           string
+	Index        int
+	Number       string
+	Direction    string
+	State        string
+	StartedAt    time.Time
+	UpdatedAt    time.Time
+	ConnectedAt  time.Time
 }
 
 func (l liveCall) id() string {
@@ -356,20 +361,22 @@ type callBook struct {
 }
 
 type callRecord struct {
-	ID            string  `json:"id"`
-	Index         int     `json:"index"`
-	Direction     string  `json:"direction"`
-	State         string  `json:"state"`
-	Number        string  `json:"number,omitempty"`
-	StartedAt     string  `json:"started_at"`
-	UpdatedAt     string  `json:"updated_at"`
-	EndedAt       *string `json:"ended_at,omitempty"`
-	Missed        bool    `json:"missed"`
-	ConnectedAt   *string `json:"connected_at,omitempty"`
-	SlotIndex     int     `json:"slot_index"`
-	AndroidID     string  `json:"android_id,omitempty"`
-	SourceAgentID string  `json:"source_agent_id,omitempty"`
-	SourceCallID  string  `json:"source_call_id,omitempty"`
+	ResourceUnavailable bool    `json:"carrier_resource_unavailable,omitempty"`
+	EndIssue            string  `json:"end_issue,omitempty"`
+	ID                  string  `json:"id"`
+	Index               int     `json:"index"`
+	Direction           string  `json:"direction"`
+	State               string  `json:"state"`
+	Number              string  `json:"number,omitempty"`
+	StartedAt           string  `json:"started_at"`
+	UpdatedAt           string  `json:"updated_at"`
+	EndedAt             *string `json:"ended_at,omitempty"`
+	Missed              bool    `json:"missed"`
+	ConnectedAt         *string `json:"connected_at,omitempty"`
+	SlotIndex           int     `json:"slot_index"`
+	AndroidID           string  `json:"android_id,omitempty"`
+	SourceAgentID       string  `json:"source_agent_id,omitempty"`
+	SourceCallID        string  `json:"source_call_id,omitempty"`
 }
 
 // ts 统一输出中国时间（+08:00）RFC3339。以前用 "…Z" 会把本地时间当 UTC
@@ -378,6 +385,10 @@ func ts(t time.Time) string { return t.In(time.Local).Format(time.RFC3339) }
 
 // update 用最新一次 CLCC 结果刷新通话簿（记录开始/结束时间与历史）
 func (b *callBook) update(calls []liveCall) {
+	b.updateAt(calls, time.Now())
+}
+
+func (b *callBook) updateAt(calls []liveCall, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.seen == nil {
@@ -437,25 +448,44 @@ func (b *callBook) update(calls []liveCall) {
 	if b.missAt == nil {
 		b.missAt = map[string]time.Time{}
 	}
+	singleEmpty := len(calls) == 0 && len(b.seen) == 1
 	for id, prev := range b.seen {
 		if present[id] {
 			delete(b.missAt, id)
 			continue
 		}
-		// 通话缺失确认窗口按状态区分：拨号/振铃 10 秒、已接通 4 秒（与上游
-		// MU300_OUTGOING_FOLLOWUP 一致）。仅"连续可靠查询"都看不到该 slot
-		// 超过窗口才收尾；查询失败已在 callStatusPayload 侧被排除。
+		// Count only independent valid CLCC snapshots. A failed poll clears
+		// missAt, a cached poll never enters updateAt. A QMI end indication
+		// alone cannot end a call, even if the modem reuses a handle.
 		first, missing := b.missAt[id]
 		if !missing {
-			b.missAt[id] = time.Now()
-			continue
+			first = now
+			b.missAt[id] = now
+			prev.emptySamples = 0
 		}
 		window := 4 * time.Second
 		switch prev.State {
 		case "dialing", "ringing", "incoming", "waiting":
 			window = 10 * time.Second
 		}
-		if time.Since(first) < window {
+		if singleEmpty && prev.Direction == "outgoing" &&
+			prev.ConnectedAt.IsZero() && (prev.State == "dialing" || prev.State == "ringing") {
+			prev.emptySamples++
+			if prev.emptySamples == 1 {
+				first = now
+				b.missAt[id] = now
+			}
+			// Deliver the real terminal event while iOS is still connecting.
+			// Keep the old grace period for established and ambiguous calls.
+			if prev.qmiEnded && prev.emptySamples >= 2 {
+				window = 300 * time.Millisecond
+			} else if prev.emptySamples >= 3 {
+				window = time.Second
+			}
+		} else {
+			prev.emptySamples = 0
+		}
+		if now.Sub(first) < window {
 			continue
 		}
 		b.endLocked(id)
@@ -493,6 +523,7 @@ func (b *callBook) endLocked(id string) {
 		connected = &v
 	}
 	b.history = append(b.history, callRecord{
+		ResourceUnavailable: prev.endIssue == "resources" && connected != nil && prev.Direction == "outgoing", EndIssue: prev.endIssue,
 		ID: endID, Index: prev.Index, Direction: prev.Direction, State: "ended",
 		Number: prev.Number, StartedAt: ts(prev.StartedAt), UpdatedAt: ended, EndedAt: &ended,
 		Missed: prev.Direction == "incoming" && connected == nil && (prev.State == "incoming" || prev.State == "ringing" || prev.State == "waiting"), ConnectedAt: connected, AndroidID: endID,
@@ -855,6 +886,8 @@ type server struct {
 	// 同一模组的控制命令串行执行。每次写入前重新核对目标。
 	controlMu sync.Mutex
 	voiceAT   func(string, int) (string, error)
+	callProbe statusProbe[string]
+	simProbe  statusProbe[simReading]
 	cAt       time.Time
 	cRes      []liveCall
 	cErr      string
@@ -924,11 +957,33 @@ func queryUint(r *http.Request, name string) uint64 {
 }
 
 func (s *server) callStatusPayload() map[string]any {
-	_, errText, _ := s.refreshCalls(false)
+	return s.clientCallStatus(nil)
+}
+
+func (s *server) clientCallStatus(r *http.Request) map[string]any {
+	var errText string
+	if r == nil {
+		_, errText, _ = s.refreshCalls(false)
+	} else {
+		var ok bool
+		errText, ok = s.callProbe.read(r.Context(), 1200*time.Millisecond, func() string {
+			_, msg, _ := s.refreshCalls(false)
+			return msg
+		})
+		if !ok {
+			errText = "通话状态查询超时"
+		}
+	}
 	history, _, rev := s.book.snapshot()
 	var active any
+	// Only translate the snapshot sent through the authenticated App proxy.
+	// Local controllers and modem guards use the native CLCC state.
+	app := r != nil && strings.HasPrefix(r.Header.Get("X-AirSIM-Internal-Call-Owner"), "wlan:")
 	for i := range history {
-		if history[i].State == "active" || history[i].State == "dialing" || history[i].State == "ringing" || history[i].State == "incoming" || history[i].State == "waiting" || history[i].State == "held" {
+		if app && history[i].Direction == "outgoing" && history[i].State == "ringing" {
+			history[i].State = "alerting"
+		}
+		if history[i].State == "active" || history[i].State == "dialing" || history[i].State == "ringing" || history[i].State == "alerting" || history[i].State == "incoming" || history[i].State == "waiting" || history[i].State == "held" {
 			active = history[i]
 			break
 		}
@@ -1004,7 +1059,7 @@ func (s *server) uniqueRingingIncomingID() (string, bool) {
 }
 
 func (s *server) handleCallsStatus(w http.ResponseWriter, r *http.Request) {
-	payload := s.callStatusPayload()
+	payload := s.clientCallStatus(r)
 	if kind := r.Header.Get("X-AirSIM-UI"); kind == "live" || kind == "missed" {
 		_, live, _ := s.book.snapshot()
 		calls := make([]map[string]any, 0, len(live))
@@ -1205,7 +1260,8 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 	}
 	dialStart := time.Now()
 	// 只有 QMI 未提交时才走 ATD。已发出却未收到确认时只查询，不重复拨号。
-	if _, qerr := qmiDial(number); qerr == errQMINotReady {
+	handle, qerr := qmiDial(number)
+	if qerr == errQMINotReady {
 		if !s.readyForDial() || r.Context().Err() != nil {
 			rememberOperation(in.OperationID, "", true)
 			vWriteJSON(w, 409, map[string]any{"error": "当前无法安全拨号", "operation_id": in.OperationID})
@@ -1245,6 +1301,9 @@ func (s *server) handleDial(w http.ResponseWriter, r *http.Request) {
 		rememberOperation(in.OperationID, "", false)
 		vWriteJSON(w, 502, map[string]any{"error": "未确认拨号结果，请检查通话状态，勿重复拨号", "operation_id": in.OperationID})
 		return
+	}
+	if qerr == nil {
+		s.book.bindDial(recordID, handle)
 	}
 	rememberOperation(in.OperationID, recordID, false)
 	if strings.EqualFold(r.Header.Get("X-AirSIM-Command-Source"), "cloud") {
@@ -1545,7 +1604,9 @@ func runVoiceServer(listen, phone string) {
 	a := openArchive(filepath.Join(envOr("AIRSIM_DATA_DIR", smsDataDir), "call-history.json"))
 	recordingArchive.Store(a)
 	s := &server{hc: hc, voiceAT: hc.at, book: &callBook{archive: a}, smsSet: sharedSMSSettings()}
-	audio.SetReportObserver(s.book.uniqueAudioID, a.saveQuality)
+	voiceBook.Store(s.book)
+	a.current = s.book.uniqueAudioID
+	audio.SetReportObserver(a.current, a.saveQuality)
 	go func() {
 		for range callRefreshPoke {
 			_ = s.callStatusPayload()
@@ -1561,8 +1622,11 @@ func runVoiceServer(listen, phone string) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		out := deviceStatusIdentity(hc)
-		out["transport"] = "vowlan"
+		out := healthIdentity()
+		out["call_status_timeouts"] = s.callProbe.timeouts.Load()
+		out["sim_status_timeouts"] = s.simProbe.timeouts.Load()
+		_, failures, _ := modemHealth()
+		out["at_consecutive_failures"] = failures
 		vWriteJSON(w, 200, out)
 	})
 	// App「Verbose 日志调试」的手动读取入口（网关鉴权后转发到本机 8575）。
@@ -1653,7 +1717,7 @@ func runVoiceServer(listen, phone string) {
 			vWriteJSON(w, 200, map[string]any{"version": 1, "operation_id": op, "status": status, "call_state": "unknown"})
 			return
 		}
-		payload := s.callStatusPayload()
+		payload := s.clientCallStatus(r)
 		if active, isCall := payload["active"].(callRecord); isCall && active.ID == callID {
 			vWriteJSON(w, 200, map[string]any{
 				"version": 1, "operation_id": op, "status": "confirmed",
@@ -1735,55 +1799,7 @@ func runVoiceServer(listen, phone string) {
 		// 移植自作者 agent 的 /api/system/power：只读 sysfs 的温度/电源遥测。
 		vWriteJSON(w, 200, cachedPower())
 	})
-	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
-		out := deviceStatusIdentity(hc)
-		// App 的 /api/status 会解码 signal_dbm / cellular_state 等字段用于显示信号强度。
-		if raw, err := hc.at("AT+CSQ", 2000); err == nil {
-			if dbm, ok := parseCSQSignal(raw); ok {
-				out["signal_dbm"] = dbm
-			}
-		}
-		if raw, err := hc.at("AT+CREG?", 2000); err == nil {
-			if text, state, ok := parseCREGStatus(raw); ok {
-				out["reg_status_text"] = text
-				out["cellular_state"] = state
-			}
-		}
-
-		d := hc.deviceInfo()
-		if d.imei != "" {
-			out["imei"] = d.imei
-		}
-		if d.manufacturer != "" {
-			out["modem_manufacturer"] = d.manufacturer
-		}
-		if d.model != "" {
-			out["modem_model"] = d.model
-		}
-		if d.firmware != "" {
-			out["firmware"] = d.firmware
-		}
-		if d.iccid != "" {
-			out["iccid"] = d.iccid
-		}
-		if d.imsi != "" {
-			out["imsi"] = d.imsi
-		}
-		if d.networkMode != "" {
-			out["network_mode"] = d.networkMode
-		}
-		if d.radioBand != "" {
-			out["radio_band"] = d.radioBand
-		}
-		out["sim_inserted"] = d.simInserted
-		out["sim_state"] = d.simState
-		if st, _ := out["cellular_state"].(string); st != "" {
-			if t := hc.lastRegistered(st); !t.IsZero() {
-				out["last_registered_at"] = t.UTC().Format(time.RFC3339)
-			}
-		}
-		vWriteJSON(w, 200, out)
-	})
+	mux.HandleFunc("/api/status", s.handleSIMStatus)
 	// 长轮询：等到 revision 变化或超时才返回，避免 App 端空转高频重连（也避免把
 	// 网关连接数打满）。
 	mux.HandleFunc("/api/calls/events", func(w http.ResponseWriter, r *http.Request) {
@@ -1794,7 +1810,7 @@ func runVoiceServer(listen, phone string) {
 		}
 		deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
 		for {
-			payload := s.callStatusPayload()
+			payload := s.clientCallStatus(r)
 			// after != rev 时立即返回：
 			//  - rev > after：有新数据
 			//  - rev < after：App 用了无效游标（如 18446744073709551615），
@@ -1819,7 +1835,7 @@ func runVoiceServer(listen, phone string) {
 		}
 		deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
 		for {
-			call := s.callStatusPayload()
+			call := s.clientCallStatus(r)
 			rev, _ := call["revision"].(uint64)
 			smsVersion := db.smsRevision()
 			rev += smsVersion
@@ -1848,7 +1864,7 @@ func runVoiceServer(listen, phone string) {
 			Generation string `json:"generation"`
 		}
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in)
-		payload := s.callStatusPayload()
+		payload := s.clientCallStatus(r)
 		activeID := payloadActiveID(payload)
 		if activeID != "" && activeID == in.CallID && payload["last_poll_error"] == "" {
 			vWriteJSON(w, 200, payload)
@@ -1869,7 +1885,7 @@ func runVoiceServer(listen, phone string) {
 			for {
 				// 每次重查 CLCC：推送和 CLCC/URC 落账之间有几百毫秒窗口，
 				// 只读缓存会把这个竞态又变成 409。
-				payload = s.callStatusPayload()
+				payload = s.clientCallStatus(r)
 				if id, ok := s.uniqueRingingIncomingID(); ok && id == payloadActiveID(payload) && payload["last_poll_error"] == "" {
 					log.Print("incoming call bound")
 					vWriteJSON(w, 200, payload)
@@ -1969,6 +1985,7 @@ func runVoiceServer(listen, phone string) {
 		vWriteJSON(w, 200, map[string]any{"phone_number": hc.number()})
 	})
 	mux.HandleFunc("/api/sim/signal", func(w http.ResponseWriter, r *http.Request) {
+		owner := currentOwner()
 		resp, err := hc.at("AT+CSQ", 4000)
 		if err != nil {
 			vWriteJSON(w, 502, map[string]any{"error": err.Error()})
@@ -1978,7 +1995,9 @@ func runVoiceServer(listen, phone string) {
 		if i := strings.Index(resp, "+CSQ:"); i >= 0 {
 			fields := strings.FieldsFunc(resp[i+5:], func(c rune) bool { return c == ',' || c == '\n' || c == '\r' || c == ' ' })
 			if len(fields) >= 2 {
-				rssi, _ = strconv.Atoi(strings.TrimSpace(fields[0]))
+				if v, e := strconv.Atoi(strings.TrimSpace(fields[0])); e == nil {
+					rssi = v
+				}
 				ber, _ = strconv.Atoi(strings.TrimSpace(fields[1]))
 			}
 		}
@@ -1986,10 +2005,8 @@ func runVoiceServer(listen, phone string) {
 			vWriteJSON(w, 502, map[string]any{"error": "csq unavailable", "raw": strings.TrimSpace(resp)})
 			return
 		}
-		level := rssi * 5 / 31
-		if level > 5 {
-			level = 5
-		}
+		level := radioLevel(-113 + 2*rssi)
+		rememberSignal(owner, -113+2*rssi, time.Now())
 		vWriteJSON(w, 200, map[string]any{
 			"rssi": rssi, "ber": ber, "level": level,
 			"dbm":            -113 + 2*rssi,
@@ -1998,8 +2015,20 @@ func runVoiceServer(listen, phone string) {
 	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { vWriteJSON(w, 200, map[string]string{"status": "ok"}) })
 	srv := &http.Server{Addr: listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second}
-	log.Printf("voice server listening on %s (in-process AT)", listen)
-	log.Fatal(srv.ListenAndServe())
+	log.Fatal(serveVoice(srv, func() { go supervise("simheartbeat", runSIMHeartbeatPublisher) }))
+}
+
+// Bind the loopback port before starting the first SIM heartbeat. Starting
+// it alongside the modem used to miss the first 20-second publishing cycle.
+func serveVoice(srv *http.Server, ready func()) error {
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	log.Printf("voice server listening on %s (in-process AT)", ln.Addr())
+	ready()
+	return srv.Serve(ln)
 }
 
 type dialResult struct {
@@ -2244,8 +2273,12 @@ func audioHostConfig() map[string]any {
 
 // Product metadata is identical on LAN and Relay. Do not use the SIM number,
 // the router hostname or a serial number as the device name.
+func baseIdentity() map[string]any {
+	return map[string]any{"ok": true, "version": 1, "phone_number": "", "agent_id": localAgentID, "device_name": deviceprofile.Name, "manufacturer": deviceprofile.Manufacturer, "model": deviceprofile.Model, "agent_kind": "standalone", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true, "sim_slots": []any{}}
+}
+
 func deviceStatusIdentity(hc *hideck) map[string]any {
-	out := map[string]any{"ok": true, "version": 1, "phone_number": "", "agent_id": localAgentID, "device_name": deviceprofile.Name, "manufacturer": deviceprofile.Manufacturer, "model": deviceprofile.Model, "agent_kind": "standalone", "runtime_profile": "mu300-openwrt", "canonical_call_ids": true, "sim_slots": []any{}}
+	out := baseIdentity()
 	d := hc.deviceInfo()
 	if d.iccid == "" || !d.simInserted {
 		return out
@@ -2268,11 +2301,77 @@ func deviceStatusIdentity(hc *hideck) map[string]any {
 		return out
 	}
 	observeLine(owner, number, carrier)
-	line := lineSnapshot(owner)
+	attachLine(out, lineSnapshot(owner), owner)
+	return out
+}
+func attachLine(out map[string]any, line smsLine, owner string) {
 	out["phone_number"] = line.Number
 	if line.Carrier != "" {
 		out["operator"] = line.Carrier
 	}
 	out["sim_slots"] = []any{line.slot()}
-	return out
+	attachSignal(out, owner, time.Now())
+}
+
+func (s *server) readSIMStatus() simReading {
+	hc := s.hc
+	initial := currentOwner()
+	raw, err := hc.at("AT+CREG?", 1500)
+	if err != nil && raw == "" {
+		return simReading{}
+	}
+	out := deviceStatusIdentity(hc)
+	if text, state, ok := parseCREGStatus(raw); err == nil && ok {
+		out["reg_status_text"] = text
+		out["cellular_state"] = state
+	} else {
+		out["reg_status_text"] = "注册状态未知"
+	}
+	owner := currentOwner()
+	if initial != "" && owner != initial {
+		return simReading{}
+	}
+	// App 的 /api/status 会解码 signal_dbm / cellular_state 等字段用于显示信号强度。
+	if raw, err := hc.at("AT+CSQ", 2000); err == nil {
+		if dbm, ok := parseCSQSignal(raw); ok {
+			rememberSignal(owner, dbm, time.Now())
+			attachSignal(out, owner, time.Now())
+		}
+	}
+	d := hc.deviceInfo()
+	if d.iccid != "" && owner != smsDigest("SIM", d.iccid) {
+		return simReading{}
+	}
+	if d.imei != "" {
+		out["imei"] = d.imei
+	}
+	if d.manufacturer != "" {
+		out["modem_manufacturer"] = d.manufacturer
+	}
+	if d.model != "" {
+		out["modem_model"] = d.model
+	}
+	if d.firmware != "" {
+		out["firmware"] = d.firmware
+	}
+	if d.iccid != "" {
+		out["iccid"] = d.iccid
+	}
+	if d.imsi != "" {
+		out["imsi"] = d.imsi
+	}
+	if d.networkMode != "" {
+		out["network_mode"] = d.networkMode
+	}
+	if d.radioBand != "" {
+		out["radio_band"] = d.radioBand
+	}
+	out["sim_inserted"] = d.simInserted
+	out["sim_state"] = d.simState
+	if st, _ := out["cellular_state"].(string); st != "" {
+		if t := hc.lastRegistered(st); !t.IsZero() {
+			out["last_registered_at"] = t.UTC().Format(time.RFC3339)
+		}
+	}
+	return simReading{owner, out}
 }

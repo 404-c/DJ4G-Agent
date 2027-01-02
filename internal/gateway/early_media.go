@@ -47,7 +47,11 @@ type earlyGrant struct {
 }
 
 const earlyFormat = "s16le-8000-mono"
-const earlyLeaseSeconds = 30
+
+// The iOS grant validator caps the remaining lifetime at 30s using
+// second-resolution corrected time. Leave room for clock rounding and
+// skew, while allowing the normal 15s renewal before expiry.
+const earlyLeaseSeconds = 25
 
 // Configure before serving. Every stream still requires fresh, owned early
 // signaling evidence; providing a capture callback alone never starts audio.
@@ -134,7 +138,7 @@ func (g *Gateway) earlyMediaControl(w http.ResponseWriter, r *http.Request, key 
 			delete(lease.issued, expiry)
 		}
 	}
-	lease.issued[lease.expires] = true // integer seconds: at most 30 live issuance values
+	lease.issued[lease.expires] = true // integer seconds: bounded by earlyLeaseSeconds
 	grant := earlyGrant{1, g.id, call, lease.sessionID, lease.expires, "early_media", "recvonly", earlyFormat, ""}
 	g.mu.Unlock()
 	grant.Proof = Sign(key, strings.Join([]string{"AIRSIM-EARLY-MEDIA1", nonce, grant.AgentID, call, grant.SessionID, strconv.FormatInt(grant.ExpiresAt, 10), grant.State, grant.Direction, grant.Format}, "\n"))

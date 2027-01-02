@@ -40,6 +40,7 @@ var errCloudSession = errors.New("cloud session terminal")
 var mediaCredsMu sync.Mutex
 
 type creds struct {
+	Origin     string `json:"origin,omitempty"`
 	PeerID     string `json:"peer_call_id"`
 	Generation uint64 `json:"generation"`
 	CallUUID   string `json:"call_uuid"`
@@ -84,7 +85,7 @@ func runCloudMedia() {
 			continue
 		}
 		base := deviceRelayWSBaseURL()
-		if !strings.HasPrefix(base, "wss://") {
+		if !strings.HasPrefix(base, "wss://") || c.Origin != base || relayLocalModeBlocked() {
 			continue
 		}
 		running = c.CallUUID
@@ -256,8 +257,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 			if mt != websocket.BinaryMessage || len(data) == 0 || !mediaLive.Load() {
 				continue
 			}
-			network.Add(uint64((up.used + len(data)) / audio.FrameBytes))
-			up.push(data)
+			network.Add(up.pushAt(data, time.Now()))
 		}
 	}()
 
@@ -382,7 +382,16 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 	rec := newCloudRecorder(c.CallID)
 	defer rec.finish(logger)
 
-	go func() {
+	var recovery sync.WaitGroup
+	var delivered atomic.Int64
+	defer func() {
+		cancel()
+		recovery.Wait()
+		if a := recordingArchive.Load(); a != nil && (delivered.Load() > 0 || up.dropped.Load()+down.dropped.Load() > 0) {
+			a.saveQuality(c.CallID, audio.QualityReport{RecoveryHints: delivered.Load(), CloudDrops: int64(up.dropped.Load() + down.dropped.Load())})
+		}
+	}()
+	recovery.Go(func() {
 		ticks := 0
 		stall := cloudStall{budget: hints}
 		for {
@@ -394,8 +403,14 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 			keep, active := cloudCallState(ctx, c.CallID)
 			frames := network.Frames.Load()
 			if stall.due(time.Now(), frames, active && c.ownsMedia(ctx, credPath)) {
+				if sendRecovery(ctx, ws, c, credPath, &network, frames) {
+					delivered.Add(1)
+				} else {
+					// A resumed stream or lost ownership between checks is not an
+					// iOS recovery attempt. Keep its budget for a later real stall.
+					hints.Add(-1)
+				}
 				network.Hints.Store(hints.Load())
-				sendRecovery(ctx, ws, c, credPath, &network, frames)
 			}
 			if !keep {
 				logger.Printf("call ended locally, closing media session")
@@ -416,7 +431,7 @@ func runSession(c creds, credPath, base, pcmAddr string, pcmSign bool, keyPath s
 				return
 			}
 		}
-	}()
+	})
 
 	var workers sync.WaitGroup
 	defer func() {

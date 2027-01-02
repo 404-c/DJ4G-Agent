@@ -57,8 +57,22 @@ test('online and offline install examples agree and fail closed before opkg', ()
 });
 
 test('a preview must have local instructions and no unpublished download links', () => {
-  assert.match(version, /^\d+\.\d+\.\d+-r\d+$/);
+  assert.match(version, /^\d+\.\d+(?:\.\d+-r\d+)?$/);
   if (version === buildVersion) return;
+  if (/^\d+\.\d+$/.test(version)) {
+    assert.match(buildVersion, /^\d+\.\d+$/);
+    const [major, minor] = version.split('.').map(Number);
+    const [nextMajor, nextMinor] = buildVersion.split('.').map(Number);
+    assert.ok(nextMajor > major || (nextMajor === major && nextMinor > minor));
+    const preview = 'V' + buildVersion + '.md';
+    assert.ok(read('docs/dj4g-agent/' + preview).includes('本地测试'));
+    for (const text of [readme, install, read('docs/dj4g-agent/BUILD.md')]) {
+      assert.ok(text.includes(preview) && text.includes(buildVersion));
+      assert.ok(!text.includes(base + 'tag/v' + buildVersion));
+      assert.ok(!text.includes(base + 'download/v' + buildVersion));
+    }
+    return;
+  }
   const suffix = buildVersion.split('-r').pop();
   // Consecutive local builds need not each become a public release.
   // Keep the public baseline pinned and require notes for every revision.

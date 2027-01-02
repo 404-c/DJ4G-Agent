@@ -404,7 +404,9 @@ func (b *Bridge) serveQDC507(parent context.Context, c net.Conn, r io.Reader, se
 	var workers sync.WaitGroup
 	var saveQuality func(QualityReport)
 	if !selfTest {
-		saveQuality = bindReport(webID)
+		var releaseReport func()
+		saveQuality, releaseReport = beginReport(webID, stats)
+		defer releaseReport()
 	}
 	var playout *qdcPlayout
 	var pacer *downlinkPacer

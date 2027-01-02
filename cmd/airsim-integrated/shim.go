@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
-	"fmt"
+
 	"io"
 	"log"
 	"net"
@@ -41,42 +41,7 @@ func runShimStub() {
 		if strings.Contains(resp.Request.URL.Path, "early-media") {
 			logger.Printf("early-media status=%d", resp.StatusCode)
 		}
-		if resp.StatusCode != 200 || !(strings.HasSuffix(resp.Request.URL.Path, "/health")) {
-			return nil
-		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
-		if err != nil {
-			resp.Body = io.NopCloser(bytes.NewReader(body))
-			return nil
-		}
-		var health map[string]any
-		if json.Unmarshal(body, &health) != nil {
-			resp.Body = io.NopCloser(bytes.NewReader(body))
-			return nil
-		}
-		// 模组信号：健康接口本身不带，这里补上 App 需要的 sim_slots[].signal。
-		if sig, err := fetchSignal(); err == nil {
-			level := sig.level
-			if level > 4 {
-				level = 4
-			}
-			if slots, ok := health["sim_slots"].([]any); ok && len(slots) == 1 {
-				if slot, ok := slots[0].(map[string]any); ok {
-					slot["signal"] = map[string]any{"level": level, "observed_at_ms": sig.observedAtMS}
-				}
-			}
-			health["signal_dbm"] = sig.dbm
-			health["signal_observed_at_ms"] = sig.observedAtMS
-		}
-		merged, err := json.Marshal(health)
-		if err != nil {
-			resp.Body = io.NopCloser(bytes.NewReader(body))
-			return nil
-		}
-		resp.Body = io.NopCloser(bytes.NewReader(merged))
-		resp.ContentLength = int64(len(merged))
-		resp.Header.Set("Content-Length", fmt.Sprintf("%d", len(merged)))
+		// The signed gateway response already contains a SIM-bound signal.
 		return nil
 	}
 	proxy.FlushInterval = -1 // 事件/长轮询必须立即刷出
@@ -87,7 +52,8 @@ func runShimStub() {
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 推送注册/状态由云端 agent(8576) 处理，airsimd 对 /api/push/register 会返回 404。
-		if strings.HasPrefix(r.URL.Path, "/api/push/") {
+		// Keep the sealed command intact for signed gateway authentication.
+		if r.URL.Path != "/api/push/private" && strings.HasPrefix(r.URL.Path, "/api/push/") {
 			body, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 			// App 的配对记录里带着 relay IP，注册时会把它回写进 push.json，
 			// 从而绕过转发层（信号/电量/SIM 注入失效）。这里强制改写成 HTTPS 域名。
@@ -203,31 +169,6 @@ func runShimStub() {
 }
 
 var _ = bytes.MinRead
-
-// localRelayURL 返回转发层在本机 WAN 地址上的入口。
-type moduleSignal struct {
-	level        int
-	dbm          int
-	observedAtMS int64
-}
-
-func fetchSignal() (moduleSignal, error) {
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://127.0.0.1:8575/api/sim/signal")
-	if err != nil {
-		return moduleSignal{}, err
-	}
-	defer resp.Body.Close()
-	var out struct {
-		Level        int   `json:"level"`
-		DBM          int   `json:"dbm"`
-		ObservedAtMS int64 `json:"observed_at_ms"`
-	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&out) != nil || out.ObservedAtMS == 0 {
-		return moduleSignal{}, fmt.Errorf("no signal")
-	}
-	return moduleSignal{level: out.Level, dbm: out.DBM, observedAtMS: out.ObservedAtMS}, nil
-}
 
 func shimTruncate(s string, n int) string {
 	if len(s) <= n {

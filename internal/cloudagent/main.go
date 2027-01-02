@@ -154,6 +154,8 @@ func Run() {
 	}
 
 	service := newAgent(atDevice)
+	integratedPush.Store(service.push)
+	defer integratedPush.CompareAndSwap(service.push, nil)
 	if !service.profile.AndroidTelecom {
 		logger.Fatal("AirSIM 仅支持 android-avf 运行配置，不启动 QDC507 模块模式")
 	}

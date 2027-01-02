@@ -9,6 +9,10 @@ import (
 // QualityReport contains only per-call counters. Queue latency is local to
 // the bridge. No inference about cellular or speaker delay is made.
 type QualityReport struct {
+	EarlyFrames   int64 `json:"early_frames,omitempty"`
+	WaitingFrames int64 `json:"waiting_frames,omitempty"`
+	RecoveryHints int64 `json:"recovery_hints,omitempty"`
+	CloudDrops    int64 `json:"cloud_drops,omitempty"`
 	MatchedQuiet  int64 `json:"matched_quiet,omitempty"`
 	NonquietDrops int64 `json:"nonquiet_drops,omitempty"`
 	AECFallbacks  int64 `json:"aec_fallbacks,omitempty"`
@@ -33,6 +37,10 @@ type QualityReport struct {
 }
 
 func (q *QualityReport) Merge(b QualityReport) {
+	q.EarlyFrames += b.EarlyFrames
+	q.WaitingFrames += b.WaitingFrames
+	q.RecoveryHints += b.RecoveryHints
+	q.CloudDrops += b.CloudDrops
 	q.MatchedQuiet += b.MatchedQuiet
 	q.NonquietDrops += b.NonquietDrops
 	q.AECFallbacks += b.AECFallbacks
@@ -164,4 +172,37 @@ func softenDownlinkPeaks(p []byte) (count uint64) {
 		}
 	}
 	return count
+}
+
+type liveReport struct {
+	id    string
+	stats *uplinkStats
+}
+
+var live atomic.Pointer[liveReport]
+
+// A snapshot belongs to a single leg, never the last closed session.
+func LiveQuality(id string) *QualityReport {
+	l := live.Load()
+	if l == nil || l.id != id || id == "" {
+		return nil
+	}
+	q := l.stats.quality()
+	if live.Load() != l {
+		return nil
+	}
+	return &q
+}
+func beginReport(webID string, stats *uplinkStats) (func(QualityReport), func()) {
+	o := observer.Load()
+	if o == nil {
+		return nil, func() {}
+	}
+	id := o.current()
+	if id == "" || webID != "" && webID != id {
+		return nil, func() {}
+	}
+	l := &liveReport{id, stats}
+	live.Store(l)
+	return func(q QualityReport) { o.save(id, q) }, func() { live.CompareAndSwap(l, nil) }
 }

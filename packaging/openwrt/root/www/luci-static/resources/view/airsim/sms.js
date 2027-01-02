@@ -67,6 +67,7 @@ return baseclass.extend({
   var filterVersion=0, thread='', byPeer=false, unreadOnly=false, pushMode='', searchTimer;
   function filterChanged() {
    filterVersion++; page=1; signature=''; selected=''; full.hidden=true; fullBody.textContent='';
+   tools.replaceChildren(grouping,unread,refresh);
    list.replaceChildren(); listHint.textContent='正在查找…';
    grouping.textContent=thread?'返回会话':byPeer?'按时间查看':'按号码分组';
    unread.textContent=unreadOnly?'显示全部':'只看未读';
@@ -204,6 +205,7 @@ return baseclass.extend({
     listHint.textContent = (thread?thread+' · ':'')+'共 ' + (Number(result.total) || 0) + (byPeer?' 个会话':' 条')+' · 第 ' + page + ' / ' + pages + ' 页 · 自动刷新';
     var current = JSON.stringify([currentLine,result.revision, result.total, result.msgs]);
     if (current !== signature) {
+     tools.replaceChildren(grouping,unread,refresh);
      list.replaceChildren();
      result.msgs.forEach(function(m) {
       if (!/^(?:[0-9]{1,6}|[0-9a-f]{32})$/.test(String(m.id))) return;
@@ -244,7 +246,7 @@ return baseclass.extend({
      if (!result.msgs.length) list.appendChild(E('p', { 'class': 'as-caption' }, (thread||unreadOnly||search.value.trim())?'没有符合条件的短信。':'暂无短信。新短信由设备原生服务自动接收。'));
      else if (!thread&&!byPeer&&!unreadOnly&&!search.value.trim()&&/^[0-9a-f]{32}$/.test(result.revision) && Number.isSafeInteger(result.total) && result.total >= result.msgs.length) {
       var clear = button('清空全部短信', async function() {
-       if (clear.disabled || loading || current !== signature) return;
+       if (clear.disabled || loading || current !== signature || search.value.trim() || thread || byPeer || unreadOnly) return;
        if (!window.confirm('确定清空所有页面共 ' + result.total + ' 条短信？\n删除后无法恢复。如果短信列表有变化，本次清空会取消。')) return;
        clear.disabled = true;
        var cleared = false;
@@ -257,11 +259,11 @@ return baseclass.extend({
        await refreshList();
        if (!cleared) listHint.textContent = '未确认清空，列表可能有变化。请刷新核对，不会自动重试。';
       }, 'as-text-button');
-      list.appendChild(E('div', { 'class': 'as-buttons' }, [clear]));
+      tools.appendChild(clear);
      }
      signature = current;
     }
-   } catch (_) { listHint.textContent = '短信读取失败，请检查 DJ4G-Agent 服务后刷新。'; }
+   } catch (_) { signature=''; tools.replaceChildren(grouping,unread,refresh); listHint.textContent = '短信读取失败，请检查 DJ4G-Agent 服务后刷新。'; }
    finally { loading = false; lastList = Date.now(); update(); if(version!==filterVersion)refreshList(); }
   }
   async function openMessage(id, peer) {
@@ -372,12 +374,13 @@ return baseclass.extend({
   var next = button('下一页', function() { if (next.disabled) return; page++; signature = ''; return refreshList(); });
   var pager=E('div',{'class':'as-buttons as-sms-pages',hidden:true},[previous,next]);
   var refresh = button('刷新短信', refreshList, 'as-text-button');
+  var tools=E('div',{'class':'as-buttons as-sms-tools'},[grouping,unread,refresh]);
   var close = button('收起全文', function() { selected = ''; full.hidden = true; fullBody.textContent = ''; }, 'as-text-button');
   full.appendChild(E('div', { 'class': 'as-buttons' }, [copy, close]));
   var root = E('section', { 'class': 'as-card as-sms', 'aria-label': '短信' }, [
    E('div', { 'class': 'as-card-heading' }, [E('h3', {}, '短信'), count]),
    warning,
-   search,E('div',{'class':'as-buttons'},[grouping,unread,refresh]), listHint, list, pager, full,
+   search, tools, listHint, list, pager, full,
    E('div', { 'class': 'as-sms-compose' }, [
     E('h4', {}, '新短信'), E('label', { 'for': 'as-sms-number', 'class': 'as-field-label' }, '收件号码'), number,replyHint,detach,backToNew,rebind,
     E('label', { 'for': 'as-sms-text', 'class': 'as-field-label' }, '短信内容'), body, counter,

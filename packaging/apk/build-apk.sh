@@ -8,7 +8,7 @@ key="${APK_SIGN_KEY:?set APK_SIGN_KEY to a private signing key outside dist}"
 out="${OUT:-dist}"
 version="${VERSION:-$(cat VERSION)}"
 [ "$(id -u)" = 0 ] || { echo "Use a root or fakeroot build environment" >&2;exit 1; }
-printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$'
+printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+-r[0-9]+)?$'
 ipk="$out/dj4g-agent_${version}_aarch64_cortex-a53.ipk"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

@@ -134,7 +134,7 @@ return baseclass.extend({
    finally { pending = false; refresh(state); }
   }
   function showRelease(result) {
-   var valid = /^v\d+\.\d+\.\d+-r\d+$/.test(result.latest || '');
+   var valid = /^v\d+\.\d+(?:\.\d+-r\d+)?$/.test(result.latest || '');
    latest = result.status === 'available' && valid ? result.latest : '';
    var messages = {available:'发现新版本',current:'当前已是此频道最新版本',ahead:'当前构建领先于公开 Release',unknown_version:'当前开发版本无法自动比较',no_release:'此频道暂时没有可安装的发布版本'};
    if (result.package_format==='APK') messages.no_release='此频道暂无匹配的签名 APK，已跳过 IPK';
@@ -157,7 +157,7 @@ return baseclass.extend({
     var currentTag = 'v'+(info.current || config.version);
     jobResult.textContent = job.target===currentTag && source!=='local'
      ? '更新成功，已读取当前运行版本。'
-     : /^v\d+\.\d+\.\d+-r\d+$/.test(job.target || '') ? '上次在线更新至 '+job.target+'，当前版本见上方。' : '';
+     : /^v\d+\.\d+(?:\.\d+-r\d+)?$/.test(job.target || '') ? '上次在线更新至 '+job.target+'，当前版本见上方。' : '';
    } else jobResult.textContent = job.message || '';
    if (job.phase === 'succeeded' && job.target === latest && !sameBuild(latest)) latest = '';
   }

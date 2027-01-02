@@ -90,6 +90,8 @@ var qmiDrainMu sync.Mutex
 // 列举（不动 AT 串口，通话中也能收）。
 func handleQMIEvent(e manager.Event) {
 	switch e.Type {
+	case manager.EventVoiceCallStatus:
+		voiceBook.Load().observeVoice(e.VoiceCalls)
 	case manager.EventNewSMSRaw:
 		log.Printf("qmi sms ind: storage=%d index=%d format=%d pdu_len=%d",
 			e.StorageType, e.SMSIndex, e.SMSFormat, len(e.Pdu))

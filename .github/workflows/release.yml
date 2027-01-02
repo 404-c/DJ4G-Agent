@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '包版本（如 0.1.1-r1，仅构建不上传 Release）'
+        description: '包版本（如 1.3，仅构建不上传 Release）'
         required: true
 
 permissions:
@@ -30,7 +30,7 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then version="$INPUT_VERSION"; fi
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$ ]] || exit 1
+          [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+-r[0-9]+)?$ ]] || exit 1
           if [ "$GITHUB_EVENT_NAME" = push ]; then test "$version" = "$(cat VERSION)"; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -90,8 +90,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          notes="V${GITHUB_REF_NAME#v}.md"
+          if [[ "$GITHUB_REF_NAME" == *-r* ]]; then notes="R${GITHUB_REF_NAME##*-r}.md"; fi
+          test -s "docs/dj4g-agent/$notes"
           gh release create "$GITHUB_REF_NAME" \
             dist/*.ipk dist/*.apk dist/dj4g-agent-apk.pem dist/SHA256SUMS dist/SHA256SUMS.sig \
             --verify-tag \
-            --notes "版本说明与安装指南 https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/dj4g-agent/R${GITHUB_REF_NAME##*-r}.md" \
-            --title "DJ4G-Agent ${GITHUB_REF_NAME}"
+            --notes "版本说明与安装指南 https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/dj4g-agent/$notes" \
+            --title "DJ4G-Agent ${GITHUB_REF_NAME#v}"
